@@ -1,0 +1,163 @@
+# 澄文-AutoProof-自适应叙事精修与去AI味引擎
+
+> **LucidProse · AutoProof (`v1.39.0`)** —— 专为 [DSH Tavern](https://github.com/flizzywine/dsh-tavern) 打造的中文互动小说／长篇角色扮演 **生成前行为导航、纯本地 0-Token 净化、批次精编与可回溯校审引擎**。
+
+[![Version](https://img.shields.io/badge/version-v1.39.0-10b981)](#v1390-%E6%A0%B8%E5%BF%83%E6%9E%B6%E6%9E%84%E4%B8%8E%E8%83%BD%E5%8A%9B%E7%9F%A9%E9%98%B5)
+[![Platform](https://img.shields.io/badge/host-DSH%20Tavern-38bdf8)](#%E5%AE%89%E8%A3%85%E4%B8%8E%E5%B9%B3%E6%BB%91%E5%8D%87%E7%BA%A7)
+[![Dependency](https://img.shields.io/badge/dependencies-zero%20(Node%20ESM)-6ee7b7)](#%E6%B5%8B%E8%AF%95%E4%B8%8E%E8%AF%8A%E6%96%AD)
+
+> **语言切换**：[**繁體中文**](README.md) ｜ 简体中文（当前）
+
+---
+
+## 定位与设计哲学
+
+长篇互动小说与酒馆角色扮演在实战中最常遇到的，往往不是单纯错别字，而是模型在多轮生成后逐渐滑向**机械对举（“不是A，而是B”）、动作分镜膨胀、三明治对白模板、过度生理反应渲染、开场千篇一律，以及高成本的逐段重复润饰**。
+
+**澄文 · AutoProof** 秉持 **“最小干预、留住角色灵魂、纯本地优先、改后可审可退”** 四项核心原则，在不改动既有事件、因果与角色关系的前提下，通过四阶段自适应流水线把文本拉回真实、干净、有呼吸感的真人叙事。
+
+> **平滑升级保证**：为确保所有老用户零痛升级，底层插件识别 ID（`dsh-tavern-autoproof`）与事件通道维持不变；从旧版升级至 **v1.39.0** 后，既有**正面文风卡、写作范例、多角色语言基因卡、专名锁、白名单与历史校对数据**均完整继承，无需任何重新设置。
+
+---
+
+## 四阶段自适应精修流水线
+
+```mermaid
+flowchart LR
+  S1["1. 生成前牵引 (turnSection)<br/>近 3 轮行为自适应 · 修辞骨架衰减冷却<br/>StoryScope+ · 知而不言 · 文风与角色基因"] --> GEN["主模型生成回复"]
+  GEN --> S2["2. Tier 1 纯本地净化 (0 Token)<br/>白名单掩码 · 专名锁 · 繁简字词 · 双向引号<br/>废话起手预清 · 元数据泄漏清理 · 浓度评估"]
+  S2 --> S3["3. 低信号过滤 ＋ Tier 2 批次精编<br/>NSFW 本地分流 · 智能对白保护<br/>空转段 0-Token 跳过 · 5 段批次 ＋ 单段兜底"]
+  S3 --> S4["4. 多层防退化验收 ＋ 可回溯报告<br/>数字／年份／承诺保真 · 跨段去重 · 删减上限<br/>改前／改后 Diff 对比 · 一键还原原文锁定"]
+```
+
+---
+
+## v1.39.0 核心架构与能力矩阵
+
+### 一、v1.39 轻量模型精准化 ＋ 高效率批次精编与可回溯审稿
+
+- **L1 量化风格指纹 (`computeL1StyleFingerprint`) ＋ 规则冲突仲裁优先级（Flash 级模型专项强化）**
+  - 本地 0-Token 计算“短句（<=15字）与长句（>=50字）占比、段落平均句数、破折号／省略号／括号千字密度”，在萃取正面文风卡时自动写入简短【量化节奏基准】，帮助 Flash 级轻量模型准确抓到目标文体的实际句法呼吸。
+  - `buildRewriteSystem` 与 `turnSection` 新增明确的四阶 **规则冲突仲裁优先级**：`剧情事实 ＞ 本卡文风基准／角色基因 ＞ 已确诊 P0 病灶 ＞ 一般习惯提醒`；同时由 `deriveStyleDnaOverrides` 依文风基准自动放宽 `dashLimit` 或豁免 `telegraph_short_paras`，避免主模型学了原作风格后又在本地／Tier 2 被误判抹平。
+- **场景感知写作范例轮转 (`classifyAnchorScene` / `rotateSampleAnchors`)**
+  - 一键萃取自动帮每段范例标注轻量场景标签（`[对白交锋]`、`[动作紧张]`、`[心理张力]`、`[日常过场]`）；生成前 `turnSection` 依上一轮剧情场景（无损纯本地识别）优先抽取最贴近当下氛围的 2 段范例注入，取代单纯依回合数取余的盲抽。
+- **Tier 2 批次合并重写 ＋ 单段兜底 (`tier2BatchMode`: `'batch'` 默认 / `'single'`)**
+  - 多段候选自动按每 **5 段**合并为单一批次请求，显著压低重复的 System Prompt 与上下文 Token 消耗；内置 `[N]` 与 `<<<SEG_N>>>` 双格式安全边界与纯函数解析器 `parseBatchOutput`。
+  - 凡单批内出现漏段、防幻觉守门退回，或经 `targetSnippets` 判定模型偷懒原句照抄，自动落入 `fallbackQueue` 改由单段模式 (`runSingleSegment`) 独立精修。
+- **低信号空转过滤 (`skippedLowSignal`)**
+  - 在进入线上 Tier 2 前预先评估每段信号强度；若同时满足“无繁简字形修正需求”、“精准定位 `locatedSpans` 为空”、“未命中 `P0_PRIORITY_KEYS` 重病灶”且“本轮 AI 味综合浓度 `< 0.12`”，直接免送线上模型（报告标记 `low-signal-filtered`），杜绝无效 API 开销。
+- **报告内段落级 Diff 检视 ＋ 一键还原原文锁定 (`dsh-tavern-autoproof/undo`)**
+  - 每次成功写回正文时，自动以 `buildSegmentDiffs` 计算“改前／改后”差异与修改原因标签，并通过 `saveTurnData` 封存改前快照 (`originalRaw`)。
+  - 报告窗口内可直接展开 **改前／改后明细对比（`<details>`）**；第一层字级修复超过 `15` 种或总计超过 `25` 次时亦自动收合为明细面板。
+  - 若不满意当轮改写，点击报告底部 **“↩ 一键还原原文”** 即可通过 `editTurn` 瞬时还原最新一轮原文，并将该轮写入 `revertedTurns` 锁定集合——在重开酒馆或外部小幅改动后，非手动触发 **“重新校对本轮”** 绝不再度自动覆写。
+- **全皮肤自适应高定 UI ＋ 环形浓度仪 ＋ 连续旋转加载 (`client.js`)**
+  - 完整联动酒馆 `--dsh-tavern-*`／`--dsw-alias-*` 皮肤变量（兼容 `dsh-tavern-skin-engine` 主题包及深浅／纸白／羊皮纸外观即时变色），报告顶部配备 **环形 SVG AI 味浓度仪表**，设置采用滑动开关与盾牌打勾徽章，“重新校对”具备连续 360° 旋转加载动效。
+
+### 二、纯文字行为自适应与修辞骨架冷却
+
+- **近 3 轮纯文字行为自适应（停止靠后台模型猜测前台）**
+  - DSH Tavern API 的 `backgroundModel` 仅能取得后台校对／摘要模型，无法直接获知前台创作模型。自 **v1.38.0** 起，`modelFamilyAdapt` 全面转为纯文字实测驱动的 `'behavioral'` 模式（兼容旧版 `'auto'` 设置自动迁移）：
+  - 通过 `analyzeTurnBehavioralMetrics` 与 `deriveBehavioralAdaptation`，自动追踪最近 2～3 轮正文的**引号外破折号密度 (`dashPer1k`)、开局无对白前史字数 (`frontLoadChars`)、纯直引对白比例 (`directSpeechRatio`)、生理词命中数 (`embodiedHits`)**，以及 **连续 3 轮相同开场类型 (`openingMonotony`：`weather_time`／`character_micro`)**，据此动态调节破折号观察线并在 `turnSection` 注入精准的【行为自适应平衡】提示。
+  - `detectModelFamily` 保留作为后台诊断标识，并新增 `qwen` / `grok` / `glm` / `minimax` / `doubao` 家族识别（连同既有 `deepseek` / `claude` / `gpt` / `gemini` / `kimi`）。
+- **修辞骨架分群冷却 ＋ 指数衰减 (`0.72^age`)**
+  - 以 `extractRhetoricalSkeletons` 与 `isRhetoricalSkeleton` 取代容易误抓普通名词的字面 N-gram 抽取，只捕捉**比喻句架（“像…一样”“犹如…一般”）、量词感官／情绪架（“一抹冷笑”“一丝寒意”）、身体微表情与光影动词架**。
+  - 搭配 `computeDecayedCooldown` 按回合衰减权重（`0.72^age`），结合角色卡／世界书／战队／账号卡／正文语境四层专名排除机制，并在读取或追踪时自动清洗旧版缓存中的误收普通名词。
+
+### 三、纯本地 0-Token 深度净化与 AI 味综合评估
+
+| 模块 | 设置键 | 核心机制与保护边界（全部于本地零 Token 执行） |
+|---|---|---|
+| **后设与截断守门** | `metaLeakGuard` | 默认 `'clean'`；自动清理非对白与非白名单行内的出戏残留（`（未完待续）`、`【本节重点】`、`（字数统计：…）`、`[OOC: ...]` 等），并针对缺收尾标点或引号未闭合发出 `truncatedEnding` 告警。 |
+| **废话起手无损预清** | `preCleanFillers` | 仅作用于非对白叙事，直接移除零信息套话起手（如“不可否认的是，”“值得一提的是，”“显而易见的是，”）并自动修复残留逗号。 |
+| **实体专有名词锁** | `entityLockMode` | 优先订正自定义 `错词=正词` 对照与人物卡／世界书自动抽取的 `4～6` 字专有名词漏字错误。 |
+| **文风白名单掩码** | `styleWhitelist` | 支持普通关键词与 `regex:/.../`；扫描阶段进行等长 `\u0000` 遮罩，绝不篡改白名单涵盖的原文句法。 |
+| **知而不言边界** | `utteranceGate` | 检测熟人对话间突兀背诵公开设定的“设定集科普腔”（默认 `adaptive` 命中时提醒 2 轮）。 |
+| **AI 味综合浓度引擎** | `calcAiConcentration` | 串联 **200 字局部滑窗**、句法翻译腔（自动豁免口语“的时候”）、相邻句结构同构、列表感开头、双字伪词 MTLD、刻意同义换词、一句一段电报体 (`>= 45%`) 与言说宾语语病；若句内富含具体细节锚点或真人口语犹豫（“不对，其实…”“我想想”），自动给予浓度折扣以免误伤扎实描写。 |
+
+### 四、正面风格锚定与多角色一致性（区分“原创卡”与“同人／小说卡”）
+
+- **多角色语言基因卡 (`characterVoices`) ＋ 称谓混用监测（✨ 原创卡／同人卡皆适用）**
+  - 支持 `角色名 | 语气=... | 口头禅=... | 绝不说=...` 格式；生成前注入说话人语气锚点，生成后于子句边界检查是否误触人物禁忌词，并由 `checkAddressConsistency` 监测单一角色多种称谓变体混用。
+- **正面文风萃取 ＋ 写作范例轮转（📌 同人／小说改编卡适用，原创卡可留白跳过）**
+  - 在输入栏 **`校对设置 → 正面文风 ✨`** 上传原作 `.txt`／`.md`（自动识别 UTF-8 / UTF-16LE / UTF-16BE / GB18030 / Big5）或贴入范文，点击 **“一键萃取文风与基因”** 即可于单次请求同步填入：
+    1. **正面文风锚点 (`styleCardText`)**：130～240 字纯节奏指南（自动抽离原作人名地名）。
+    2. **写作范例轮转库 (`sampleAnchorsText`)**：精选叙事与对白平衡片段（每轮确定性轮转 2 段供主模型参考句法呼吸，并附严禁抄袭剧情警示）。
+    3. **多角色语言基因卡 (`characterVoices`)**：自动抽离主要出场人物的说话特征与禁忌词（无明确具名角色时保留既有设置）。
+- **破除模式坍塌 (`verbalizedSampling`)**：可选开启；引导主模型在思考区先比较两种对话切入角度再下笔，刻意避开高概率套路开局。
+
+### 五、智能对白保护、NSFW 安全分流与多层防退化护栏
+
+- **对话与角色口癖保护区 (`protectDialogue`: `'smart'` 推荐)**
+  - “我不擦！”“嗯。”类简短自然口癖与真实犹豫自动保护跳过；一旦台词命中翻译腔、对仗金句（`不X了。我Y。`、`V的是A。V的是B。`、`没错，错在…`）或“台词＋微动作＋台词”三明治结构，则精准放行至 Tier 2 改成真人自然口语，同时保留角色原有称呼与口癖。
+- **NSFW 安全分流 (`nsfwRouting`) ＋ 工具调用通道 (`tier2Route`)**
+  - 提供 **`bypass_local`（智能分流：含露骨词汇段落留守本地确定性微修，安全段落进 Tier 2）**、**`local_only`（全篇纯本地 0 Token）** 与 **`send_all`** 三档。
+  - 支持通过 **`submit_proofread`** 工具调用输出（`tool` / `tool_then_text`）及 **`Best-of-N`** 多路评分择优，有效规避部分上游模型的纯文字拒答或过度洁癖。
+- **写回前七道硬核护栏 (`hallucinationGuard` ＋ 全轮后验)**
+  1. **中／阿数字与年份保真**（自动豁免 `1900–2100` 年份与中文读法转换）。
+  2. **形近易混字守卫**（`CONFUSABLE_CHARS`，防止改出“戌／戊”“祗／祇”等错字）。
+  3. **Jaccard 双字相似度下限 (`>= 0.18`)** 与 45% 字数底线，杜绝离题重写或过度腰斩。
+  4. **承诺强度保真 (`commitment-drift`)**：原文带“也许／似乎／可能”且无强肯定词时，拒收偷改成“必然／绝对”的改写。
+  5. **防电报体退化 (`telegraph-regression`)** 与 **C 级反误伤豁免**（正常被动句、自然设问、口语“的时候”不强制改写）。
+  6. **跨段“替换不复用”去重 (`dedupReverted`)**：防止多段同时被塞入同一批常见套词（如“垂下眼”“扯了扯嘴角”）。
+  7. **全轮最大删减比例护栏**（保守 `15%`／标准 `25%`／积极 `35%`）与 **HTML 保护区／标签一致性校验暨抢救重拼**。
+
+---
+
+## 安装与平滑升级
+
+### 方式一：DSH Tavern 一键安装（推荐）
+打开 **DSH Tavern → 设置 → 酒馆插件**，在“粘贴插件作者的 GitHub 地址，或上传 ZIP 安装包”栏位贴入以下地址并点击安装：
+
+```text
+https://github.com/ufo5106/dsh-tavern-autoproof
+```
+
+### 方式二：Release ZIP / 手动更新
+- 自本项目 [Releases](https://github.com/ufo5106/dsh-tavern-autoproof/releases) 下载最新版本压缩包，于酒馆插件面板点 **“上传 ZIP”**，或手动解压覆盖至 `data/plugins/dsh-tavern-autoproof`。
+- **更新提醒**：通过面板升级或手动覆盖文件后，请在插件管理重载或**重启 DSH Tavern**，确保宿主侧 (`index.mjs`) 与浏览器侧 (`client.js`) 同步加载最新版本。
+
+---
+
+## 四大分页设置与场景推荐
+
+在对话输入栏上方点击 **`校對設定`**（`校对设置`），即可开启含响应式排版、各选项 **`?`** 说明、**“储存至本角色卡”** 与 **“设为全域默认”** 的四分页控制台：
+
+| 分页 | 代表设置项 | 原创角色卡推荐 | 同人／小说改编卡推荐 |
+|---|---|---|---|
+| **总控与安全分流** | `enabled`、`nsfwRouting`、`mode`、`script`、`metaLeakGuard` | `bypass_local` ＋ `standard` ＋ `metaLeakGuard: clean` | 同左（若原作简体或繁体固定，可锁定 `script`） |
+| **纯本地净化 🟢** | `entityLockMode`、`styleWhitelist`、`preCleanFillers`、`utteranceGate`、`cooldownPool`、`narrativeSteering` | 建议开启 `preCleanFillers`、`entityLockMode`、`utteranceGate: adaptive` 与 `cooldownPool: inject` | 同左；可于 `entityLockMode` 补入易错译名／技能名 |
+| **线上改写与保护 🟡** | `tier2`、`tier2BatchMode`、`protectDialogue`、`modelFamilyAdapt`、`hallucinationGuard`、`tier2Route`、`bestOfN` | `tier2BatchMode: batch` ＋ `protectDialogue: smart` ＋ `modelFamilyAdapt: behavioral` ＋ `hallucinationGuard: strict` | 同左；若遇特定模型偶发拒审可切 `tier2Route: tool_then_text` |
+| **正面文风 ✨** | `styleCardText`、`sampleAnchorsText`、`characterVoices`、`verbalizedSampling` | **萃取区留白**；仅填 `characterVoices` 区分多角色语气 | 上传原作 `.txt`/`.md` 执行 **一键萃取文风与基因**（三栏联动填入） |
+
+> 查看效果：生成结束后点消息下方 **`校對`** 可检视三分区报告、展开 **改前／改后 Diff** 或执行 **↩ 一键还原原文**；点输入栏 **`重新校對`** 可强制重新跑完整流程。
+
+---
+
+## 测试与诊断
+
+在插件根目录执行以下指令进行语法检查与单元／端到端 Mock 验证（无任何外部依赖）：
+
+```bash
+node --check lib/local-rules.mjs
+node --check index.mjs
+node --check client.js
+node --test tests/*.test.mjs
+```
+
+- 运行期日志文件为 `proof.log`（超过 256 KB 自动轮转截断保留最近 100 KB）。
+- 自动化测试通过 `_disableLog: true` 与模拟宿主上下文隔离，不会污染线上记录。
+
+---
+
+## 参考项目与致谢
+
+本引擎在设计与规则演进过程中深度参考并借鉴了以下开源项目与无微调生成研究：
+
+- [lieflat-less-ai-tone](https://github.com/larashero3-dotcom/lieflat-less-ai-tone) 与 [writing-dna-skill](https://github.com/larashero3-dotcom/writing-dna-skill)：句法翻译腔、相邻句结构同构、MTLD／同义换词与 X 级反误伤基准，以及 **L1 句长与标点量化指纹、文风 DNA 优先于去 AI 味规则的冲突仲裁、场景导向语料挑选** 等方法论借鉴。
+- [huangziyuan-general/dsh-novel-forge](https://github.com/huangziyuan-general/dsh-novel-forge)：白名单等长掩码、写作范例轮转、无词表动态意象思路、碎句稀释、多角色语言基因卡与形近字／言说语病规则。
+- [aeopress/novel-skills](https://github.com/aeopress/novel-skills)：零依赖中文 `ai_tells`、列表同开头、称谓变体一致性与段落 CV／六感平衡指标。
+- [wei125775-lab/deai](https://github.com/wei125775-lab/deai)：网文模板词库、“替换不复用”“动作后少解释一句”、C 级反误伤与最大删减比例护栏。
+- [taxueseek/plainspoken-writing](https://github.com/taxueseek/plainspoken-writing)：AI 味浓度抵销引擎、200 字滑窗、无损废话预清理、口语不完美保护与承诺保真守门。
+- [Nanako0129/sepia](https://github.com/Nanako0129/sepia)：中文语气词与双音节动词基准、叙事结构纠偏设计。
+- **修辞骨架分群与元文本守门思路**：借鉴自 `ProsePolisher`（修辞模板分群＋时间指数衰减冷却）与 `oh-story-claudecode`（后设／字数／OOC 泄漏清理与半截断尾检测）。
+- **无微调方法与宿主环境**：`RoleRAG`（实体规范化锚定）、`PersonaForge`（角色认知与台词边界分离）、`Verbalized Sampling`（ICML 2026 免训练去模式坍塌）、`StoryScope`（叙事结构指纹）及 [DSH Tavern](https://github.com/flizzywine/dsh-tavern)。
