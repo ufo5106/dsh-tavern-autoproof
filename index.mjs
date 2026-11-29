@@ -74,6 +74,12 @@ import {
   computeL1StyleFingerprint,
   classifyAnchorScene,
   deriveStyleDnaOverrides,
+  scanLedgerMetaphors,
+  extractConceptMotifs,
+  scanVagueMystique,
+  scanDetachedAndAphorism,
+  detectChronicleMontage,
+  computeMotifCooldown,
 } from './lib/local-rules.mjs'
 
 export const name = 'dsh-tavern-autoproof'
@@ -585,6 +591,70 @@ export const PHRASE_FIXES = Object.freeze([
   { from: '丢丑', to: '丟醜', kind: 'simp_phrase' },
   { from: '丑恶', to: '醜惡', kind: 'simp_phrase' },
   { from: '丑态', to: '醜態', kind: 'simp_phrase' },
+  // v1.40：高頻時間「后」、數量「几」、恢復類「复」與方位「里／昆」安全詞組（避免誤傷皇后／茶几／千里）
+  { from: '后来', to: '後來', kind: 'simp_phrase' },
+  { from: '后來', to: '後來', kind: 'simp_phrase' },
+  { from: '以后', to: '以後', kind: 'simp_phrase' },
+  { from: '事后', to: '事後', kind: 'simp_phrase' },
+  { from: '此后', to: '此後', kind: 'simp_phrase' },
+  { from: '日后', to: '日後', kind: 'simp_phrase' },
+  { from: '而后', to: '而後', kind: 'simp_phrase' },
+  { from: '爾后', to: '爾後', kind: 'simp_phrase' },
+  { from: '随后', to: '隨後', kind: 'simp_phrase' },
+  { from: '隨后', to: '隨後', kind: 'simp_phrase' },
+  { from: '然后', to: '然後', kind: 'simp_phrase' },
+  { from: '午后', to: '午後', kind: 'simp_phrase' },
+  { from: '过后', to: '過後', kind: 'simp_phrase' },
+  { from: '過后', to: '過後', kind: 'simp_phrase' },
+  { from: '几家', to: '幾家', kind: 'simp_phrase' },
+  { from: '几处', to: '幾處', kind: 'simp_phrase' },
+  { from: '几處', to: '幾處', kind: 'simp_phrase' },
+  { from: '几年', to: '幾年', kind: 'simp_phrase' },
+  { from: '几十', to: '幾十', kind: 'simp_phrase' },
+  { from: '几个', to: '幾個', kind: 'simp_phrase' },
+  { from: '几個', to: '幾個', kind: 'simp_phrase' },
+  { from: '几分', to: '幾分', kind: 'simp_phrase' },
+  { from: '几句', to: '幾句', kind: 'simp_phrase' },
+  { from: '几步', to: '幾步', kind: 'simp_phrase' },
+  { from: '几声', to: '幾聲', kind: 'simp_phrase' },
+  { from: '几聲', to: '幾聲', kind: 'simp_phrase' },
+  { from: '几回', to: '幾回', kind: 'simp_phrase' },
+  { from: '几遍', to: '幾遍', kind: 'simp_phrase' },
+  { from: '几日', to: '幾日', kind: 'simp_phrase' },
+  { from: '几月', to: '幾月', kind: 'simp_phrase' },
+  { from: '几番', to: '幾番', kind: 'simp_phrase' },
+  { from: '几次', to: '幾次', kind: 'simp_phrase' },
+  { from: '几乎', to: '幾乎', kind: 'simp_phrase' },
+  { from: '几人', to: '幾人', kind: 'simp_phrase' },
+  { from: '几名', to: '幾名', kind: 'simp_phrase' },
+  { from: '几道', to: '幾道', kind: 'simp_phrase' },
+  { from: '几件', to: '幾件', kind: 'simp_phrase' },
+  { from: '几笔', to: '幾筆', kind: 'simp_phrase' },
+  { from: '几筆', to: '幾筆', kind: 'simp_phrase' },
+  { from: '恢复', to: '恢復', kind: 'simp_phrase' },
+  { from: '回复', to: '回復', kind: 'simp_phrase' },
+  { from: '答复', to: '答覆', kind: 'simp_phrase' },
+  { from: '反复', to: '反覆', kind: 'simp_phrase' },
+  { from: '反復', to: '反覆', kind: 'simp_phrase' },
+  { from: '报复', to: '報復', kind: 'simp_phrase' },
+  { from: '報复', to: '報復', kind: 'simp_phrase' },
+  { from: '收复', to: '收復', kind: 'simp_phrase' },
+  { from: '修复', to: '修復', kind: 'simp_phrase' },
+  { from: '盒里', to: '盒裡', kind: 'simp_phrase' },
+  { from: '界里', to: '界裡', kind: 'simp_phrase' },
+  { from: '秘境里', to: '秘境裡', kind: 'simp_phrase' },
+  { from: '祕境里', to: '祕境裡', kind: 'simp_phrase' },
+  { from: '城里', to: '城裡', kind: 'simp_phrase' },
+  { from: '殿里', to: '殿裡', kind: 'simp_phrase' },
+  { from: '宗里', to: '宗裡', kind: 'simp_phrase' },
+  { from: '山里', to: '山裡', kind: 'simp_phrase' },
+  { from: '洞里', to: '洞裡', kind: 'simp_phrase' },
+  { from: '袋里', to: '袋裡', kind: 'simp_phrase' },
+  { from: '瓶里', to: '瓶裡', kind: 'simp_phrase' },
+  { from: '玉简里', to: '玉簡裡', kind: 'simp_phrase' },
+  { from: '玉簡里', to: '玉簡裡', kind: 'simp_phrase' },
+  { from: '昆仑', to: '崑崙', kind: 'simp_phrase' },
+  { from: '昆侖', to: '崑崙', kind: 'simp_phrase' },
 ])
 
 // 檢測並修正中文句子中夾雜的孤立英文動詞／名詞（排除 HTML 與大寫縮寫）
@@ -954,8 +1024,8 @@ export const REWRITE_CANDIDATES = [
     re: /(?:^|[。！？\n]\s*)(?:不是|並非|并非)[^。！？\n，,]{2,14}。/g },
 
   // ── 帳本化／元陳述 ──
-  { key: 'ledger_metaphor', label: '關係／情感帳本化',
-    re: /(?:一[笔筆]|記我[一]?[笔筆]|记我[一]?[笔筆]|小本本|算你[的上]|另算|清[算帳账賬]|人情[債债]|討[^。！？\n]{0,4}[債债]|讨[^。！？\n]{0,4}[债債]|把[^。！？\n]{0,8}(?:人情|感情|忠[誠诚]|忠诚)[^。！？\n]{0,8}算(?:在|到))/g },
+  { key: 'ledger_metaphor', label: '關係／情感帳本化（幾筆帳／還帳／人情帳／商管算計腔）',
+    re: /(?:[一兩两三四五六七八九十幾几這这那][筆笔][帳賬账]|這本[帳賬账]|这本[帳賬账]|往[後后]的[帳賬账]|(?:像在|[語语][氣气]如)[報报][帳賬账]|(?:[還还]|[報报]|[認认]|平|[對对]|清|[銷销]|算|入|欠)[帳賬账]|(?:[舊旧]|新|人情|恩怨|明|暗)[帳賬账]|一[筆笔]也不算|[記记](?:我|上)?一?[筆笔]|小本本|算你[的上]|另算|清[算帳賬账]|人情[債债]|[討讨][^。！？\n]{0,4}[債债]|把[^。！？\n]{0,8}(?:人情|感情|忠[誠诚]|恩情)[^。！？\n]{0,8}算(?:在|到)|性[價价]比|止[損损]|投[資资]回[報报])/g },
   { key: 'meta_claim', label: '自我標榜式元陳述',
     re: /我(?:在|是在|只)(?:[讲講][实實][话話]|[报報][数數]目|[说說][实實][话話])/g },
   { key: 'self_recall', label: '自證記性（我早上就說了）',
@@ -976,8 +1046,8 @@ export const REWRITE_CANDIDATES = [
   // ── 計數／字數元陳述 ──
   { key: 'paraphrase_count', label: '字數元陳述（只說了兩個字）',
     re: /(?:只)?[说說]了\s*[一两兩三二四五六七八九十几幾]+\s*[个個]?字|把[「『“][^」』”]{1,8}[」』”][^。！？\n]{0,4}[三两兩二四五六七八九几幾][个個]?字/g },
-  { key: 'exact_count', label: '精確次數／尺度癖（撥了三回／推了半尺）',
-    re: /[动動搬拨撥走看敲摸揉吹叹嘆笑推拉退進进]{1,2}了\s*[一两兩三二三四五六七八九十半几幾]+\s*[回遍次下尺寸步]|第\s*[一两兩三二三四五六七八九十几幾]+\s*[回遍次]/g },
+  { key: 'exact_count', label: '精確次數／尺度癖（撥了三回／見過三回／推了半尺）',
+    re: /[动動搬拨撥走看敲摸揉吹叹嘆笑推拉退進进]{1,2}了\s*[一两兩三二三四五六七八九十半几幾]+\s*[回遍次下尺寸步]|第\s*[一两兩三二三四五六七八九十几幾]+\s*[回遍次]|(?:[見见看聽听遇去來来問问提說说])[過过][\u4e00-\u9fff]{0,2}[一二兩两三四五六七八九十幾几半\d]+\s*[回遍次趟]/g },
 
   // ── 程度／評價尾巴 ──
   { key: 'degree_abstract', label: '抽象程度評價（得很有N／得極X）',
@@ -1036,6 +1106,14 @@ export const REWRITE_CANDIDATES = [
     re: /(?:(?:進行|进行)(?:了)?(?:討論|讨论|分析|溝通|沟通|對話|对话|調查|调查|解釋|解释|整理|處理|处理|觀察|观察|試探|试探)|(?:加以|予以)(?:說明|说明|處理|处理|安撫|安抚|制止|拒絕|拒绝)|(?:做出|作出)(?:了)?(?:決定|决定|選擇|选择|回應|回应|讓步|让步))/g },
   { key: 'dialogue_ai_tone', label: '對白書面／翻譯／說教腔或三明治模板',
     re: /(?:[「『“"][^「」『』“”"\n]{1,120}[」』”"]\s*(?:[^「」『』“”"\n]{2,45}[，,]\s*[「『“"]|(?:她|他|它)?(?:說話|说话|語氣|语气)很[平淡冷靜輕][^「」『』“”"\n]{2,36}[「『“"])|[「『“"][^「」『』“”"\n]{0,80}(?:別無選擇|别无选择|你必須明白|你必须明白|問題(?:並)?不在於|问题(?:并)?不在于|我向你保證|我向你保证|所謂的[^，。！？]{1,10}(?:就是|其實)|你永遠不會懂|你永远不会懂)[^「」『』“”"\n]{0,80}[」』”"])/g },
+  { key: 'vague_mystique_shell', label: '神秘空指代／敷衍代詞／空誇比較級',
+    re: /(?:(?:那|這|这|一)(?:份|股|[種种]|[點点]|道)(?:[壓压]不住|[說说]不清|[說说]不出|藏不住|抹不去|[揮挥]不去|道不明|莫名)的(?:[東东]西|感[覺觉]|[氣气]息)|[湊凑][數数]的[東东]西|比(?:什[麼么]|[誰谁])都[\u4e00-\u9fff]{1,3})/g },
+  { key: 'detached_echo', label: '高冷謎語人對偶回聲（V不出X，也不打算V）',
+    re: /([瞧看問问猜聽听管想究查探說说懂])(?:不[出透清懂明到著着]|沒[看瞧問问聽听]|没[看瞧问听])[^，。！？\n]{0,8}[，,]\s*(?:也)?(?:不打算|不想|不[願愿]|[懶懒]得|[沒没]打算)\1/g },
+  { key: 'character_aphorism', label: '格言式評人對偶（向來先A，轉身才B）',
+    re: /(?:他|她|[這这]人|此人)(?:[從从][來来]|向[來来]|[總总]是|[見见]人|逢人|遇事)先[^，。！？\n]{1,10}[，,]\s*(?:事[後后]|[轉转]身|回[頭头]|然[後后]|再|才|偏偏)[^，。！？\n]{1,14}/g },
+  { key: 'chronicle_summary', label: '史官流水帳快進過場句（上帝視角快進總結）',
+    re: /(?:(?:那[說说]法)?[後后][來来][辦办]了整整|自那以[後后]|自此以[後后]|傳開得比(?:什[麼么]|[誰谁])都|[無无][盡尽]的?[資资]源往|一步步挪了[過过]去|[這这]一[關关]竟也|真正走得[開开])/g },
 ]
 
 // 弱訊號不單輪觸發；只有同一類寫法在最近 6～10 輪中至少出現 3 輪（或在積極模式下），才交由模型複核。
@@ -1123,11 +1201,17 @@ export function candidateKeys(text, options = {}) {
     return []
   }
   const found = []
+  const handledExternally = new Set(['speech_obj_defect', 'ledger_metaphor', 'vague_mystique_shell', 'detached_echo', 'character_aphorism'])
   for (const rule of [...REWRITE_CANDIDATES, ...RECURRING_CANDIDATES]) {
-    if (rule.key === 'speech_obj_defect') continue
+    if (handledExternally.has(rule.key)) continue
     rule.re.lastIndex = 0
     if (rule.re.test(source)) found.push(rule.key)
   }
+  if (scanLedgerMetaphors(source).count > 0) found.push('ledger_metaphor')
+  if (scanVagueMystique(source).count > 0) found.push('vague_mystique_shell')
+  const da = scanDetachedAndAphorism(source)
+  if (da.detachedSamples.length > 0) found.push('detached_echo')
+  if (da.aphorismSamples.length > 0) found.push('character_aphorism')
   if (findSpeechObjDefects(source).length > 0) found.push('speech_obj_defect')
   const iso = calcSentenceIsomorphism(source)
   if (iso.tripleCount >= 1 || iso.pairCount >= 2) found.push('isomorphic_rhythm')
@@ -1146,7 +1230,7 @@ const MODE_KEYS = Object.freeze({
     'action_inflation', 'action_chain', 'ledger_metaphor', 'meta_claim', 'self_recall', 'concede_echo',
     'degree_abstract', 'tail_comment', 'silence_pad', 'no_turn_back',
     'repeat_degree', 'ordinal_list', 'cliche', 'stray_english', 'dialogue_ai_tone', 'speech_obj_defect',
-    'syntax_translationese', 'padding_verb_chain',
+    'syntax_translationese', 'padding_verb_chain', 'vague_mystique_shell', 'detached_echo', 'character_aphorism',
   ]),
   // P1：語氣／量化／節奏類
   standard: new Set([
@@ -1155,6 +1239,7 @@ const MODE_KEYS = Object.freeze({
     'degree_abstract', 'tail_comment', 'silence_pad', 'no_turn_back',
     'repeat_degree', 'ordinal_list', 'cliche', 'stray_english', 'dialogue_ai_tone', 'speech_obj_defect',
     'syntax_translationese', 'padding_verb_chain', 'isomorphic_rhythm', 'list_prefix_run',
+    'vague_mystique_shell', 'detached_echo', 'character_aphorism', 'chronicle_summary',
     'quantification', 'taxonomy_emotion', 'over_degree', 'litotes_steady', 'degree_cluster',
     'paraphrase_count', 'exact_count', 'comparative_virtue', 'self_reveal', 'reveal_prop',
     'reduplication_cluster', 'redundant_emotion', 'three_part_formula',
@@ -1172,6 +1257,54 @@ export function semanticHits(text, recurringKeys = [], options = {}) {
     if (allow && !allow.has(p.key)) continue
     const isSoft = RECURRING_CANDIDATES.includes(p)
     if (isSoft && !recurringKeys.includes(p.key) && mode !== 'aggressive') continue
+    if (p.key === 'ledger_metaphor') {
+      const lm = scanLedgerMetaphors(source)
+      if (lm.count > 0) {
+        out.push({
+          key: p.key,
+          label: `${p.label}（如「${lm.samples[0] || ''}」）`,
+          count: lm.count,
+          limit: 0,
+        })
+      }
+      continue
+    }
+    if (p.key === 'vague_mystique_shell') {
+      const vm = scanVagueMystique(source)
+      if (vm.count > 0) {
+        out.push({
+          key: p.key,
+          label: `${p.label}（如「${vm.samples[0] || ''}」）`,
+          count: vm.count,
+          limit: 0,
+        })
+      }
+      continue
+    }
+    if (p.key === 'detached_echo') {
+      const da = scanDetachedAndAphorism(source)
+      if (da.detachedSamples.length > 0) {
+        out.push({
+          key: p.key,
+          label: `${p.label}（如「${da.detachedSamples[0]}」）`,
+          count: da.detachedSamples.length,
+          limit: 0,
+        })
+      }
+      continue
+    }
+    if (p.key === 'character_aphorism') {
+      const da = scanDetachedAndAphorism(source)
+      if (da.aphorismSamples.length > 0) {
+        out.push({
+          key: p.key,
+          label: `${p.label}（如「${da.aphorismSamples[0]}」）`,
+          count: da.aphorismSamples.length,
+          limit: 0,
+        })
+      }
+      continue
+    }
     p.re.lastIndex = 0
     const m = source.match(p.re)
     if (m) {
@@ -1227,8 +1360,20 @@ function buildParagraphGuidance(keys) {
   if (keys.includes('dialogue_ai_tone')) {
     tips.push('此段對白或插敘帶有 AI 格言對仗感（「不X了。我Y。」「V的是A，V的是B」「沒錯，錯在…」「今天才明白」）、機械數字遞進（N個／第N+1個）、翻譯腔或「『台詞』＋微動作＋『台詞』」三明治格式；請保留角色原本稱呼、口癖與核心意思，直接拆掉對偶金句與無意義複位動作（如摘下又套回、推了半尺），改寫成普通人隨口說的自然口語。')
   }
+  if (keys.includes('ledger_metaphor')) {
+    tips.push('此段把人情、恩義、信任或語氣比喻成「幾筆帳／還帳／報帳／人情帳／一筆也不算／籌碼」；請保留人物原有的謹慎、距離感與守信本質，抽掉帳本與買賣話術，改以貼合語境的人情往來或克制舉動表達。')
+  }
+  if (keys.includes('vague_mystique_shell')) {
+    tips.push('本段出現神秘化空指代（「某種說不清的東西」）、現代敷衍代詞（「隨手應付的東西」）或空誇比較級（「比誰都快」），請改寫為符合題材質感的具體實詞與克制表述，避免同段反覆用「那副／這稱呼／這一關」虛指。')
+  }
+  if (keys.includes('detached_echo') || keys.includes('character_aphorism')) {
+    tips.push('此段帶有高冷謎語對偶（「V不出X，也不打算V」）或格言式評人（「向來先A，轉身才B」），請拆掉對仗架勢，改寫成自然平實的人物口吻與敘述。')
+  }
+  if (keys.includes('chronicle_summary')) {
+    tips.push('此段帶有現代白話史官快進流水帳（短段跳躍時間總結與生硬過場語句），請在不增刪時間／事件結果的前提下，潤飾為具小說敘事質感的凝練表述。')
+  }
   if (keys.includes('exact_count')) {
-    tips.push('避免同一段內重複寫「看了三遍」「推了半尺」「兩根手指」這類刻板精確次數或尺度，改為更自然流暢的日常描寫。')
+    tips.push('避免同一段內重複寫「看了三遍」「去過三回」「推了半尺」這類刻板精確次數或尺度，改為更自然流暢的日常描寫。')
   }
   if (keys.includes('speech_obj_defect')) {
     tips.push('本段把具體物件直接當成言說動詞（喊／說／嚷）的賓語，讀起來語病卡頓；請補全「要傳達的事情內容」再接喊／說。')
@@ -1250,6 +1395,7 @@ const P0_PRIORITY_KEYS = new Set([
   'action_inflation', 'action_chain', 'ledger_metaphor', 'taxonomy_emotion',
   'redundant_emotion', 'stray_english', 'dialogue_ai_tone', 'speech_obj_defect',
   'syntax_translationese', 'padding_verb_chain', 'isomorphic_rhythm',
+  'vague_mystique_shell', 'detached_echo', 'character_aphorism', 'chronicle_summary',
 ])
 
 const DEFAULT_MAX_SEGMENTS = Object.freeze({
@@ -1665,8 +1811,8 @@ export function buildRewriteSystem(toScript = 'trad', styleGuide = '', aesthetic
     ? '5. 語文純淨度：統一使用簡體中文，消除夾雜在中文句子裡的英文單詞（如 pull）與明顯漏字。'
     : '5. 語文純淨度：統一使用繁體中文，消除夾雜在中文句子裡的英文單詞（如 pull）與明顯漏字。'
   const parts = [
-    '你是中文小說的局部文體編輯（澄文 · AutoProof v1.39）。你的職責是修正被指出的「機械化敘事習慣與 AI 腔對白」，而不是替作者重寫故事。',
-    '請判斷候選是否構成機械模板：未命中的正常語句盡量保留原樣；但凡【精準定位命中】明確點出 `[對白AI腔]`、隱性對仗金句（「不X了。我Y。」「V的是A，V的是B」「沒錯，錯在…」）、機械數字遞進或無意義複位動作，屬於已確診病灶，務必實質改寫成真人隨口說的話，不得原句照抄。',
+    '你是中文小說的局部文體編輯（澄文 · AutoProof v1.40）。你的職責是修正被指出的「機械化敘事習慣與 AI 腔對白」，而不是替作者重寫故事。',
+    '請判斷候選是否構成機械模板：未命中的正常語句盡量保留原樣；但凡【精準定位命中】明確點出 `[對白AI腔]`、`[帳本算帳腔]`、`[高冷謎語腔]`、`[空指代／空誇]`、`[史官流水帳]`、隱性對仗金句（「不X了。我Y。」「V的是A，V的是B」「沒錯，錯在…」）、機械數字遞進或無意義複位動作，屬於已確診病灶，務必實質改寫成自然平實的小說敘述或真人隨口說的話，不得原句照抄。',
     '',
     '【規則衝突仲裁優先級（輕量模型執行序，務必按序裁決）】',
     '1. 劇情事實、時間因果與人物設定不可改動（最高邊界）。',
@@ -1688,6 +1834,8 @@ export function buildRewriteSystem(toScript = 'trad', styleGuide = '', aesthetic
     '2c. 同一段內若兩個人物輪流做同類動作（都低頭、都抬頭、都轉開視線），只留最具性格的一處，其餘刪去動作、只留對話。',
     '3. 疊詞與量詞骨架密度：當同一段落連續堆疊多個「一片一片、一道一道、一條一條、一根一根、一串一串」時，保留畫面感最強的一處，其餘改為自然流暢的敘述，消除刻意維持節奏的機械感。',
     '4. 畫面重複拆解：反覆來回描述同一物理動作的句子，收斂為精煉且保留畫面的描述。',
+    '4b. 去帳本算帳腔與高冷空指代：禁止把人情、恩義、信任或語氣一律寫成「幾筆帳／還帳／報帳／人情帳／一筆也不算／籌碼」；將模糊空泛的指代（「某種說不清的東西」「比誰都快」）換成具體實詞與克制表述，並拆掉「V不出X，也不打算V」「向來先A，轉身才B」類高冷謎語對偶。',
+    '4c. 史官過場去流水帳感：遇到上帝視角快進總結句，保留原有時間與結果事實，只潤飾掉現代匯報口吻與敷衍白話。',
     scriptRule,
   ]
   if (aestheticMode === 'deep') {
@@ -1781,6 +1929,7 @@ export function readCardStyleSpec(card) {
 export function buildTurnConstraintHint(recurringKeys = [], mode = 'standard', extra = {}) {
   const {
     cooldownWords = [],
+    motifCooldown = [],
     structuralFlags = [],
     includeStyleHints = true,
     utteranceGateActive = false,
@@ -1805,6 +1954,12 @@ export function buildTurnConstraintHint(recurringKeys = [], mode = 'standard', e
     if (recurringKeys.includes('soft_suspense_escalation')) {
       hints.push('注意敘事節奏呼吸，不必在每個小節結尾都套用「發現異常→人物反應→更大異常」的加碼公式，允許自然的人物交流與情緒緩衝。')
     }
+  }
+  if (recurringKeys.includes('ledger_metaphor') || (Array.isArray(motifCooldown) && motifCooldown.includes('ledger_motif'))) {
+    hints.push('【禁止帳本算帳母題】最近幾輪已多次把人情、關係或語氣寫成「算帳／還帳／報帳／幾筆帳／人情帳／一筆也不算」；本輪請透過具體舉動、留白或尋常禮數表現人物的謹慎與分寸，禁止再用帳本、籌碼或買賣隱喻概括關係與台詞。')
+  }
+  if (recurringKeys.includes('vague_mystique_shell') || recurringKeys.includes('detached_echo') || recurringKeys.includes('character_aphorism')) {
+    hints.push('【避免高冷謎語與空指代】少用「某種說不清的東西」「比誰都快」等模糊空殼與空誇比較級，直接寫具體感官或實物；對白避開「V不出X，也不打算V」「向來先A，轉身才B」類格言對偶。')
   }
   if (Array.isArray(cooldownWords) && cooldownWords.length > 0) {
     hints.push(`【高頻動作／意象冷卻】最近幾輪已重複出現「${cooldownWords.slice(0, 5).join('、')}」，本輪請改用其他具體感官或動作描寫，暫時避開上述詞彙。`)
@@ -1836,6 +1991,9 @@ export function buildTurnConstraintHint(recurringKeys = [], mode = 'standard', e
     }
     if (structuralFlags.includes('iso_rhythm')) {
       hints.push('【句拍變化提醒】避免連續兩三句採用一模一樣的字數與逗號切分結構，混用一口氣長句與乾脆短句。')
+    }
+    if (structuralFlags.includes('chronicle_montage')) {
+      hints.push('【避免史官流水帳快進】勿連續用短段上帝視角跳躍時間堆疊結果（如頻繁以「自那以後」「後來…整整數月」「轉眼過去」帶過大片經過）；需要過場時請只選一處具體小場景寫實，其餘一筆帶過並保留敘事質感。')
     }
   }
   if (modelPrior) {
@@ -2118,6 +2276,7 @@ export function apply(ctx) {
       keys: [...new Set(keys)],
       microActions: extra.microActions || {},
       skeletons: extra.skeletons || {},
+      motifs: extra.motifs || {},
       dynamicImages: extra.dynamicImages || {},
       structuralFlags: [...new Set(extra.structuralFlags || [])],
       behavior: extra.behavior || null,
@@ -2148,24 +2307,29 @@ export function apply(ctx) {
     }
     persistStyleHistory()
 
-    const recurringKeys = entry.keys.filter(key => history.filter(x => (x.keys || []).includes(key)).length >= 3)
+    const recurringKeys = entry.keys.filter((key) => {
+      const need = (key === 'ledger_metaphor') ? 2 : 3
+      const sliceHist = (key === 'ledger_metaphor') ? history.slice(-4) : history
+      return sliceHist.filter(x => (x.keys || []).includes(key)).length >= need
+    })
     const cooldownWords = computeDecayedCooldown(history, { decay: 0.72, excludeTerms, limit: 5 })
+    const motifCooldown = computeMotifCooldown(history)
     const structuralRecurring = pickRecurringStructuralFlags(history)
 
-    return { recurringKeys, cooldownWords, structuralRecurring }
+    return { recurringKeys, cooldownWords, motifCooldown, structuralRecurring }
   }
 
   function pickRecurringStructuralFlags(history = []) {
     const allStruct = [...new Set(history.flatMap(x => x.structuralFlags || []))]
     return allStruct.filter((f) => {
-      const need = (f === 'dialogue_sandwich' || f === 'verb_triple_parallel' || f === 'telegraph_short_paras' || f === 'embodied_overload' || f === 'cohesion_chain' || f === 'iso_rhythm') ? 2 : 3
+      const need = (f === 'dialogue_sandwich' || f === 'verb_triple_parallel' || f === 'telegraph_short_paras' || f === 'embodied_overload' || f === 'cohesion_chain' || f === 'iso_rhythm' || f === 'chronicle_montage') ? 2 : 3
       return history.filter(x => (x.structuralFlags || []).includes(f)).length >= need
     })
   }
 
   // 宿主 gameSettings 上限為 1–20 項；此處保留核心 12 項，完整分頁設定與 ? 說明請使用輸入列「校對設定」面板
   ctx.tavern.gameSettings({
-    title: '澄文 · AutoProof v1.39',
+    title: '澄文 · AutoProof v1.40',
     fields: [
       { key: 'enabled', type: 'boolean', label: '自動校對', description: '每輪生成後檢查可見正文；修正常見簡繁混用、英文殘留並對高可信候選做局部校對。完整分項設定與 ? 說明請點輸入列「校對設定」。', default: true },
       {
@@ -2269,10 +2433,15 @@ export function apply(ctx) {
             return ''
           }
 
-          const includeStyleHints = cfg.preHint !== false && history.length >= 3
+          const includeStyleHints = cfg.preHint !== false && history.length >= 2
           const allKeys = [...new Set(history.flatMap(h => h.keys || []))]
           const recurring = includeStyleHints
-            ? allKeys.filter(k => history.filter(h => (h.keys || []).includes(k)).length >= 3)
+            ? allKeys.filter((k) => {
+                if (k === 'ledger_metaphor') {
+                  return history.slice(-4).filter(h => (h.keys || []).includes(k)).length >= 2
+                }
+                return history.length >= 3 && history.filter(h => (h.keys || []).includes(k)).length >= 3
+              })
             : []
 
           let cooldownWords = []
@@ -2281,6 +2450,9 @@ export function apply(ctx) {
             const excludeHook = collectExcludedCooldownTerms(cfg, cardSpecHook)
             cooldownWords = computeDecayedCooldown(history, { decay: 0.72, excludeTerms: excludeHook, limit: 5 })
           }
+          const motifCooldown = (cfg.cooldownPool !== 'off' && history.length >= 1)
+            ? computeMotifCooldown(history)
+            : []
 
           let structuralFlags = []
           if (cfg.narrativeSteering === 'inject' && history.length >= 2) {
@@ -2298,6 +2470,7 @@ export function apply(ctx) {
 
           const built = buildTurnConstraintHint(recurring, cfg.mode || 'standard', {
             cooldownWords,
+            motifCooldown,
             structuralFlags,
             includeStyleHints,
             utteranceGateActive,
@@ -2323,6 +2496,7 @@ export function apply(ctx) {
               behaviorAdaptSummary: behaviorAdapt.summary,
               preHintActive: Boolean(built),
               cooldownWords,
+              motifCooldown,
               structuralFlags,
             })
           }
@@ -2590,10 +2764,18 @@ export function apply(ctx) {
         }
         const addressWarnings = aliasGroups.length ? checkAddressConsistency(visible, aliasGroups) : []
 
+        const conceptMotifs = extractConceptMotifs(scanVisible)
+        const ledgerRecentHits = historyBeforeTurn
+          .slice(-3)
+          .filter(h => (h.keys || []).includes('ledger_metaphor') || Number(h.motifs?.ledger_motif || 0) > 0)
+          .length
+        const ledgerRecurringStreak = ledgerRecentHits + (Number(conceptMotifs.ledger_motif || 0) > 0 ? 1 : 0)
+
         const concentration = calcAiConcentration(scanVisible, {
           tells: lexiconAudit,
           health: rhythmAudit,
           antithesisCount: narrative.antithesisCount || 0,
+          ledgerRecurringStreak,
         })
 
         const turnBehavior = analyzeTurnBehavioralMetrics(visible, rhythmAudit, metrics)
@@ -2615,6 +2797,7 @@ export function apply(ctx) {
         const historyRes = trackStyleHistory(gameId, turn, rawStyleKeys, windowSize, {
           microActions: microActionData.counts,
           skeletons: skeletonCounts,
+          motifs: conceptMotifs,
           structuralFlags: combinedStructFlags,
           behavior: turnBehavior,
           sceneKind: turnSceneKind,
@@ -2622,6 +2805,7 @@ export function apply(ctx) {
         })
         const recurringStyleKeys = historyRes.recurringKeys
         const cooldownWords = cfg.cooldownPool !== 'off' ? historyRes.cooldownWords : []
+        const motifCooldown = cfg.cooldownPool !== 'off' ? historyRes.motifCooldown : []
         const structuralRecurring = cfg.narrativeSteering !== 'off' ? historyRes.structuralRecurring : []
 
         const protectMode = cfg.protectDialogue === false
@@ -2665,6 +2849,7 @@ export function apply(ctx) {
             lexicon: lexiconAudit,
             rhythm: rhythmAudit,
             cooldownWords,
+            motifCooldown,
             structuralRecurring,
             infoDump: infoDumpAudit,
           },
@@ -2818,12 +3003,7 @@ export function apply(ctx) {
             if (polished !== seg.content) seg.rewrite = polished
           }
 
-          // 低訊號空轉過濾：無 P0 病灶 + 無精準命中 + AI 濃度 < 0.12 且非簡繁修正，直接免送 Tier 2
-          const P0_PRIORITY_KEYS = new Set([
-            'paired_reversal', 'omitted_antithesis', 'flip_inversion', 'negated_opener',
-            'action_inflation', 'action_chain', 'dialogue_ai_tone', 'speech_obj_defect',
-            'syntax_translationese', 'padding_verb_chain',
-          ])
+          // 低訊號空轉過濾：無 P0 病灶 + 無精準命中 + AI 濃度 < 0.12 且非簡繁修正，直接免送 Tier 2（複用頂層 P0_PRIORITY_KEYS）
           const numbered = []
           if (tier2On) {
             for (const seg of safeNumbered) {
@@ -2836,7 +3016,7 @@ export function apply(ctx) {
                   })
                 : []
               const targetSnippets = locatedSpans
-                .map((sp) => sp.replace(/^\[(?:對白AI腔|語病定位|句法譯製腔)\]\s*/, '').trim())
+                .map((sp) => sp.replace(/^\[(?:對白AI腔|語病定位|句法譯製腔|帳本算帳腔|高冷謎語腔|空指代／空誇|史官流水帳)\]\s*/, '').trim())
                 .filter((sp) => sp.length >= 3 && !sp.startsWith('['))
               const exemplars = cfg.contrastiveExemplars !== false
                 ? pickContrastiveExemplars(findings, {
@@ -3884,4 +4064,10 @@ export const __test = Object.freeze({
   computeL1StyleFingerprint,
   classifyAnchorScene,
   deriveStyleDnaOverrides,
+  scanLedgerMetaphors,
+  extractConceptMotifs,
+  scanVagueMystique,
+  scanDetachedAndAphorism,
+  detectChronicleMontage,
+  computeMotifCooldown,
 })

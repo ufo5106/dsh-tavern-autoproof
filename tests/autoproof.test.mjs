@@ -1414,3 +1414,130 @@ test('v1.39 借鑑升級：L1 量化語言指紋、文風 DNA 優先仲裁與閾
   assert.ok(injected.includes('[動作緊張]'))
   assert.ok(injected.includes('【正面文風參考'))
 })
+
+test('v1.40 升級：帳本算帳腔全管線治理、高冷對偶／格言評人／空指代／史官流水帳與詞組補漏', async () => {
+  const {
+    scanLedgerMetaphors,
+    extractConceptMotifs,
+    scanVagueMystique,
+    scanDetachedAndAphorism,
+    detectChronicleMontage,
+    computeMotifCooldown,
+    calcAiConcentration,
+    locateParagraphIssues,
+    analyzeDialogueAiFlavor,
+    isDialogueProtectedParagraph,
+    analyzeTurnNarrativeFingerprint,
+    candidateKeys,
+    buildTurnConstraintHint,
+    pickContrastiveExemplars,
+    buildRewriteSystem,
+  } = __test
+
+  // 1. 算帳腔案例 + 實體帳房零誤傷 + 濃度計分 + 概念母題冷卻 + 煞車提示
+  const ledgerSample = [
+    '「去年借屋、今春搭手，兩筆帳我都記著，還帳從不含糊。」',
+    '他語氣仍平，像在報帳，只說往後的賬，他一筆也不算了。',
+  ].join('\n')
+  const lm = scanLedgerMetaphors(ledgerSample)
+  assert.ok(lm.count >= 4, `expected >=4 ledger hits, got ${lm.count}`)
+  assert.ok(lm.samples.some((x) => /兩筆帳|還帳/.test(x)))
+  assert.ok(lm.samples.some((x) => /報帳|往後的賬|一筆也不算/.test(x)))
+
+  const bizText = '掌櫃從鋪子帳房裡捧出銀兩收支明細冊，逐頁對帳並算清了庫房本月帳目。'
+  const lmBiz = scanLedgerMetaphors(bizText)
+  assert.equal(lmBiz.count, 0, `physical ledger room should not trigger: ${JSON.stringify(lmBiz)}`)
+
+  const ledgerConcSingle = calcAiConcentration(ledgerSample)
+  const ledgerConcStreak = calcAiConcentration(ledgerSample, { ledgerRecurringStreak: 2 })
+  assert.ok(ledgerConcSingle.score >= 0.35, `ledger concentration too low: ${ledgerConcSingle.score}`)
+  assert.ok(ledgerConcStreak.score > ledgerConcSingle.score)
+
+  const ledgerSpans = locateParagraphIssues(ledgerSample, ['ledger_metaphor'], { protectDialogue: 'smart' })
+  assert.ok(ledgerSpans.some((s) => s.startsWith('[帳本算帳腔]')))
+  assert.ok(pickContrastiveExemplars(['ledger_metaphor'], { toScript: 'trad' }).some((e) => e.includes('還帳')))
+
+  const motifCd = computeMotifCooldown([
+    { turn: 10, motifs: extractConceptMotifs('往後的賬，我一筆也不算了。') },
+    { turn: 12, motifs: extractConceptMotifs('兩筆帳我都記著，還帳從不含糊。') },
+  ])
+  assert.ok(motifCd.includes('ledger_motif'))
+  const ledgerHint = buildTurnConstraintHint(['ledger_metaphor'], 'standard', { motifCooldown: motifCd })
+  assert.ok(ledgerHint.includes('【禁止帳本算帳母題】'))
+
+  // 2. 精確次數＋格言評人＋方位詞組補漏
+  const case2 = '那個姓沈的掌櫃，我在西街茶館里去過四回。他見人先笑著讓座，轉身才開口談價錢。'
+  const case2Fixed = applyCharFixes(case2, 'trad')
+  const keys2 = candidateKeys(case2Fixed.text)
+  assert.ok(keys2.includes('exact_count'))
+  assert.ok(keys2.includes('character_aphorism'))
+  const spans2 = locateParagraphIssues(case2Fixed.text, keys2)
+  assert.ok(spans2.some((s) => s.includes('[高冷謎語腔]')))
+  assert.ok(spans2.some((s) => s.includes('去過四回')))
+
+  // 3. 史官快進流水帳＋空指代＋空誇比較級＋簡繁詞組補漏
+  const chronicleSample = [
+    '來迎候的是南北兩院的幾名管事。周先生站在門廊下，仍是那副沉靜樣子，叮囑了一句進門；李管事遞來一疊禮單，說遠客既已返鄉，城南這邊該有個章程。',
+    '那章程后來撐了整整半年。東西兩廂同席，南街、北坊、几家商號都送了帖。',
+    '阿青恢复了本來的名姓，又在酒席上被眾人喚回舊名，她說這稱呼她聽了十几年，改不過來。',
+    '自那以后，兩處的人便喚他一聲東家，喚阿青一聲女掌櫃。這名號不出半月便傳開得比誰都快。',
+    '大批貨物往宅裡堆，轉眼便過了數月。商路在繁盛的界里才真正走得開，每月的帳面都有銀錢補底。',
+    '單憑手藝在行會這道門檻上碰的是南北合流難題，他隨便找來湊數的東西補齊單子，加上底下人齊心，這一關竟也一步步捱了過來。',
+  ].join('\n\n')
+  const fixedChron = applyCharFixes(chronicleSample, 'trad')
+  for (const expected of ['後來', '幾家', '恢復', '幾年', '以後', '界裡']) {
+    assert.ok(fixedChron.text.includes(expected), `Tier1 missed phrase fix: ${expected}`)
+  }
+  assert.equal(detectChronicleMontage(fixedChron.text).triggered, true)
+  const vmChron = scanVagueMystique(fixedChron.text)
+  assert.ok(vmChron.samples.some((s) => s.includes('湊數的東西')))
+  assert.ok(vmChron.samples.some((s) => s.includes('比誰都快')))
+  const fpChron = analyzeTurnNarrativeFingerprint(fixedChron.text)
+  assert.ok(fpChron.flags.includes('chronicle_montage'))
+  const chronConc = calcAiConcentration(fixedChron.text)
+  assert.ok(chronConc.score >= 0.35, `chronicle concentration too low: ${chronConc.score}`)
+
+  // 4. 高冷謎語對偶＋神秘空指代短對白突破 smart 對白保護
+  const shortDial = '「你身上那股說不清的東西，我看不透底細，也不打算看。」'
+  const dlgFlavor = analyzeDialogueAiFlavor(shortDial)
+  assert.equal(dlgFlavor.hasAiFlavor, true)
+  assert.ok(dlgFlavor.reasons.includes('dialogue_detached_echo'))
+  assert.ok(dlgFlavor.reasons.includes('dialogue_vague_mystique'))
+  assert.equal(isDialogueProtectedParagraph(shortDial, 'smart'), false)
+  const dialSpans = locateParagraphIssues(shortDial, ['detached_echo', 'vague_mystique_shell'], { protectDialogue: 'smart' })
+  assert.ok(dialSpans.some((s) => s.startsWith('[高冷謎語腔]')))
+  assert.ok(dialSpans.some((s) => s.startsWith('[空指代／空誇]')))
+  assert.ok(buildRewriteSystem('trad').includes('去帳本算帳腔'))
+
+  // 5. E2E Mock：連續兩輪命中 ledger_metaphor + chronicle_montage 後，turnSection 自動注入主動煞車
+  const handlers = new Map()
+  let turnSectionSpec = null
+  const mockHistory = [
+    '去年借屋與今春搭手，這兩筆帳我都記著，還帳從不含糊。\n\n自那以後消息傳得飛快。',
+    '人情欠得越多，往後的賬越難平，他說這話時像在報帳，只說這本帳一筆也不算。',
+  ]
+  apply({
+    _disableLog: true,
+    tavern: {
+      apiVersion: 8,
+      gameSettings() {},
+      turnSection(spec) { turnSectionSpec = spec },
+      onTurnSettled() {},
+      onTimelineChanged() {},
+      onGameRemoved() {},
+      handle(name, fn) { handlers.set(name, fn) },
+      async getGameSettings() { return { enabled: true, tier2: false, preHint: true } },
+      async getTurn({ turn }) {
+        return { turn, textVersion: `v${turn}`, rawText: mockHistory[turn - 1] }
+      },
+      async readTurnData() { return null },
+      async saveTurnData() {},
+    },
+  })
+  const rptT1 = await handlers.get('dsh-tavern-autoproof/proof')({ gameId: 'g-v140', turn: 1 })
+  const rptT2 = await handlers.get('dsh-tavern-autoproof/proof')({ gameId: 'g-v140', turn: 2 })
+  assert.ok(rptT1.features.concentration.score >= 0.25)
+  assert.ok(rptT2.features.concentration.score >= 0.45)
+  const preGenT3 = await turnSectionSpec.text({ gameId: 'g-v140', turn: 3 })
+  assert.ok(preGenT3.includes('【禁止帳本算帳母題】'))
+})

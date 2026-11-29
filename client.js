@@ -1,4 +1,4 @@
-// dsh-tavern-autoproof v1.39.0 瀏覽器側模組（澄文 · AutoProof：L1 量化風格指紋 + 文風 DNA 優先仲裁 + 場景感知輪轉 + 全皮膚自適應高定 UI）
+// dsh-tavern-autoproof v1.40.0 瀏覽器側模組（澄文 · AutoProof：帳本算帳腔全管線治理 + 高質感 AI 腔偵測 + L1 量化風格指紋 + 全皮膚自適應高定 UI）
 window.__ModuleLoader__.load({
   id: 'dsh-tavern-autoproof',
   factory: (require) => {
@@ -8,11 +8,11 @@ window.__ModuleLoader__.load({
     function ensureAutoProofStyles() {
       if (typeof document === 'undefined' || !document.head) return
       const existing = document.getElementById('dsh-autoproof-ui-style')
-      if (existing && existing.dataset.ver === '1.39-adaptive') return
+      if (existing && existing.dataset.ver === '1.40-adaptive') return
       if (existing) existing.remove()
       const style = document.createElement('style')
       style.id = 'dsh-autoproof-ui-style'
-      style.dataset.ver = '1.39-adaptive'
+      style.dataset.ver = '1.40-adaptive'
       style.textContent = `
         @keyframes ap-spin {
           from { transform: rotate(0deg); }
@@ -700,7 +700,7 @@ window.__ModuleLoader__.load({
             h(
               'div',
               { style: { minWidth: 0 } },
-              h('h3', { className: 'ap-title' }, '澄文 · AutoProof v1.39 設定'),
+              h('h3', { className: 'ap-title' }, '澄文 · AutoProof v1.40 設定'),
               h('div', { className: 'ap-sub' }, '點擊各項目 ? 查看細節 · 配色自動跟隨酒館皮膚')
             )
           ),
@@ -1774,7 +1774,7 @@ window.__ModuleLoader__.load({
             h(
               'div',
               { style: { minWidth: 0 } },
-              h('h3', { className: 'ap-title', style: { fontSize: '15px' } }, `澄文 · AutoProof v1.39 校對報告`),
+              h('h3', { className: 'ap-title', style: { fontSize: '15px' } }, `澄文 · AutoProof v1.40 校對報告`),
               h('div', { className: 'ap-sub' }, `第 ${turn} 輪 · 配色與字體自動跟隨酒館皮膚`)
             )
           ),

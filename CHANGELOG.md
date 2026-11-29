@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.40.0
+
+### 帳本算帳腔全管線治理 ＋ 高質感敘事 AI 腔專項偵測與煞車
+- **帳本／算帳母題全管線打通 (`scanLedgerMetaphors` / `extractConceptMotifs` / `computeMotifCooldown`)**：
+  - 擴充 `ledger_metaphor` 繁簡異體規則（覆蓋 `帳/賬/账`、`幾筆帳／還帳／報帳／認帳／平帳／人情帳／往後的帳／一筆也不算` 與商管算計腔 `性價比／止損／回本／籌碼`），並新增**實體帳房商業帳務防誤傷豁免**（不誤殺真正的掌櫃對帳或貨款收支描寫）。
+  - 打通此前斷鏈的 5 個關鍵環節：
+    1. 納入 `calcAiConcentration` 濃度權重，並在跨輪連發 (`ledgerRecurringStreak >= 2`) 時追加計分，修正「人際帳本化反覆出現但 AI 味濃度長期顯示低風險」的盲區。
+    2. 新增跨輪**概念母題冷卻 (`motifCooldown`)**，把同母題異字變體（`還帳` → `報帳` → `幾筆帳`）統一歸併追蹤，連續 2 輪或單輪爆發 ≥3 次即觸發。
+    3. 接入 `buildTurnConstraintHint` 與 `turnSection` 生成前主動煞車（近 4 輪命中 2 輪即提前警示前台禁止再用帳本隱喻）。
+    4. 接入 `locateParagraphIssues`（跨對白與旁白精準定位 `[帳本算帳腔]`，不再受 `stripDialogueSpans` 遮蔽）、`buildParagraphGuidance`、`buildRewriteSystem` 及繁簡對照範例庫 (`EXEMPLAR_BANK_TRAD` / `SIMP`)。
+    5. 消除 `proofTurn` 內部重複定義的局部 `P0_PRIORITY_KEYS`，統一複用頂層表，確保 `ledger_metaphor` 等重病灶不被 `skippedLowSignal` 略過。
+- **高質感隱性 AI 腔三合一偵測 (`scanVagueMystique` / `scanDetachedAndAphorism` / `detectChronicleMontage`)**：
+  - **`vague_mystique_shell`**：捕捉神秘化空指代（「某種說不清的東西」）、敷衍代詞、空誇比較級（「比誰都快」）與同段「這／那＋抽象殼」聚簇。
+  - **`detached_echo` ＆ `character_aphorism`**：捕捉高冷謎語人對偶回聲（「V不出X，也不打算V」）與格言式評人（「向來先A，轉身才B」），並接入 `analyzeDialogueAiFlavor`，使 `protectDialogue: 'smart'` 不再把短對白裡的對偶／算帳台詞當成自然口語保護放過。
+  - **`chronicle_summary` / `chronicle_montage`**：捕捉多段連續無引號短段搭配上帝視角快進語句（「後來辦了整整…」「自那以後…」「轉眼過去…」），同步計入結構指紋與 `calcAiConcentration`。
+- **精確次數正則擴展 ＋ Tier 1 簡繁安全詞組補漏 (`PHRASE_FIXES`)**：
+  - `exact_count` 補入「見／聽／去／來過 N 回／遍／次／趟」類跨全段精準定位。
+  - `PHRASE_FIXES` 增補高頻時間 `后`（`後來／以後／事後／此後…`）、數量 `几`（`幾家／幾處／幾年／幾乎…`）、恢復類 `复`（`恢復／回復／反覆…`）與常見方位詞組（`盒裡／界裡／城裡／山裡…`）共 63 組無歧義規則。
+
 ## 1.39.0
 
 ### Flash 級輕量模型精準化與風格衝突仲裁（借鑑 `writing-dna-skill` 方法論）

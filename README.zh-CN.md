@@ -1,8 +1,8 @@
 # 澄文-AutoProof-自适应叙事精修与去AI味引擎
 
-> **LucidProse · AutoProof (`v1.39.0`)** —— 专为 [DSH Tavern](https://github.com/flizzywine/dsh-tavern) 打造的中文互动小说／长篇角色扮演 **生成前行为导航、纯本地 0-Token 净化、批次精编与可回溯校审引擎**。
+> **LucidProse · AutoProof (`v1.40.0`)** —— 专为 [DSH Tavern](https://github.com/flizzywine/dsh-tavern) 打造的中文互动小说／长篇角色扮演 **生成前行为导航、纯本地 0-Token 净化、批次精编与可回溯校审引擎**。
 
-[![Version](https://img.shields.io/badge/version-v1.39.0-10b981)](#v1390-%E6%A0%B8%E5%BF%83%E6%9E%B6%E6%9E%84%E4%B8%8E%E8%83%BD%E5%8A%9B%E7%9F%A9%E9%98%B5)
+[![Version](https://img.shields.io/badge/version-v1.40.0-10b981)](#v1400-%E6%A0%B8%E5%BF%83%E6%9E%B6%E6%9E%84%E4%B8%8E%E8%83%BD%E5%8A%9B%E7%9F%A9%E9%98%B5)
 [![Platform](https://img.shields.io/badge/host-DSH%20Tavern-38bdf8)](#%E5%AE%89%E8%A3%85%E4%B8%8E%E5%B9%B3%E6%BB%91%E5%8D%87%E7%BA%A7)
 [![Dependency](https://img.shields.io/badge/dependencies-zero%20(Node%20ESM)-6ee7b7)](#%E6%B5%8B%E8%AF%95%E4%B8%8E%E8%AF%8A%E6%96%AD)
 
@@ -16,7 +16,7 @@
 
 **澄文 · AutoProof** 秉持 **“最小干预、留住角色灵魂、纯本地优先、改后可审可退”** 四项核心原则，在不改动既有事件、因果与角色关系的前提下，通过四阶段自适应流水线把文本拉回真实、干净、有呼吸感的真人叙事。
 
-> **平滑升级保证**：为确保所有老用户零痛升级，底层插件识别 ID（`dsh-tavern-autoproof`）与事件通道维持不变；从旧版升级至 **v1.39.0** 后，既有**正面文风卡、写作范例、多角色语言基因卡、专名锁、白名单与历史校对数据**均完整继承，无需任何重新设置。
+> **平滑升级保证**：为确保所有老用户零痛升级，底层插件识别 ID（`dsh-tavern-autoproof`）与事件通道维持不变；从旧版升级至 **v1.40.0** 后，既有**正面文风卡、写作范例、多角色语言基因卡、专名锁、白名单与历史校对数据**均完整继承，无需任何重新设置。
 
 ---
 
@@ -32,7 +32,12 @@ flowchart LR
 
 ---
 
-## v1.39.0 核心架构与能力矩阵
+## v1.40.0 核心架构与能力矩阵
+
+### 零、v1.40 账本算账腔全管线治理 ＋ 高质感隐性 AI 腔专项防线
+- **账本／算账母题治理 (`scanLedgerMetaphors` ＋ `computeMotifCooldown`)**：全面捕获繁简异体 `帳/賬/账` 隐喻（几笔账／还账／报账／人情账／往后的账／一笔也不算／筹码止损）并豁免实体账房交易；纳入 `calcAiConcentration` 评分、概念母题跨轮冷却、`turnSection` 两轮连发主动刹车，以及对白／旁白全区 `[帳本算帳腔]` 精准定位与对照改写。
+- **高质感隐性 AI 腔捕手 (`vague_mystique_shell` / `detached_echo` / `character_aphorism` / `chronicle_montage`)**：精准识破模糊空指代（“某种说不清的东西”“比谁都快”）、高冷对偶（“V不出X，也不打算V”“向来先A，转身才B”）及多段史官快进流水账，突破短对白保护并同步回馈浓度分数与 Tier 2 指引。
+- **精确次数与 Tier 1 安全词组补漏**：`exact_count` 扩及“见过／去过 N 回”，并新增 63 组无歧义 `后／几／复／里／昆` 繁简词组规则。
 
 ### 一、v1.39 轻量模型精准化 ＋ 高效率批次精编与可回溯审稿
 
