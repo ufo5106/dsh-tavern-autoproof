@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.40.1
+
+### Bugfix：修復 DSH Tavern v3.5+ 下 Tier 2 與文風萃取報 400 錯誤
+- **隔離背景模型呼叫 `sessionId` (`autoproofSessionId` / `callHostModel`)**：
+  - 修復 DSH Tavern v3.5+ 新增 `installPlayContextPolicy` 後，因插件 `callHostModel` 直接傳遞前台遊戲 `sessionId` 且未帶 `purpose`，導致宿主誤判為前台劇情生成、過濾掉插件 `user` 訊息與 `system` 提示詞並送出 `messages: []` 觸發上游 `400 invalid_parameter_error`（同時污染前台請求紀錄）的問題。
+  - 新增 `autoproofSessionId()` 將背景呼叫隔離為 `dsh-autoproof:<gameId>`，並於 [tests/autoproof.test.mjs](tests/autoproof.test.mjs) 補充回歸測試（16 項全數通過）。
+
 ## 1.40.0
 
 ### 帳本算帳腔全管線治理 ＋ 高質感敘事 AI 腔專項偵測與煞車

@@ -1,4 +1,4 @@
-// dsh-tavern-autoproof v1.40.0 瀏覽器側模組（澄文 · AutoProof：帳本算帳腔全管線治理 + 高質感 AI 腔偵測 + L1 量化風格指紋 + 全皮膚自適應高定 UI）
+// dsh-tavern-autoproof v1.40.1 瀏覽器側模組（澄文 · AutoProof：帳本算帳腔全管線治理 + 高質感 AI 腔偵測 + L1 量化風格指紋 + 全皮膚自適應高定 UI）
 window.__ModuleLoader__.load({
   id: 'dsh-tavern-autoproof',
   factory: (require) => {

@@ -1,8 +1,8 @@
 # 澄文-AutoProof-自適應敘事精修與去AI味引擎
 
-> **LucidProse · AutoProof (`v1.40.0`)** —— 專為 [DSH Tavern](https://github.com/flizzywine/dsh-tavern) 打造的中文互動小說／長篇角色扮演 **生成前行為導航、純本地 0-Token 淨化、批次精編與可回溯校審引擎**。
+> **LucidProse · AutoProof (`v1.40.1`)** —— 專為 [DSH Tavern](https://github.com/flizzywine/dsh-tavern) 打造的中文互動小說／長篇角色扮演 **生成前行為導航、純本地 0-Token 淨化、批次精編與可回溯校審引擎**。
 
-[![Version](https://img.shields.io/badge/version-v1.40.0-10b981)](#v1400-%E6%A0%B8%E5%BF%83%E6%9E%B6%E6%A7%8B%E8%88%87%E8%83%BD%E5%8A%9B%E7%9F%A9%E9%99%A3)
+[![Version](https://img.shields.io/badge/version-v1.40.1-10b981)](#v1401-%E6%A0%B8%E5%BF%83%E6%9E%B6%E6%A7%8B%E8%88%87%E8%83%BD%E5%8A%9B%E7%9F%A9%E9%99%A3)
 [![Platform](https://img.shields.io/badge/host-DSH%20Tavern-38bdf8)](#%E5%AE%89%E8%A3%9D%E8%88%87%E5%B9%B3%E6%BB%91%E5%8D%87%E7%B4%9A)
 [![Dependency](https://img.shields.io/badge/dependencies-zero%20(Node%20ESM)-6ee7b7)](#%E6%B8%AC%E8%A9%A6%E8%88%87%E8%A8%BA%E6%96%B7)
 
@@ -16,7 +16,7 @@
 
 **澄文 · AutoProof** 秉持 **「最小干預、留住角色靈魂、純本地優先、改後可審可退」** 四項核心原則，在不更動既有事件、因果與角色關係的前提下，透過四階段自適應流水線把文本拉回真實、乾淨、有呼吸感的真人敘事。
 
-> **平滑升級保證**：為確保所有老用戶零痛升級，底層套件識別 ID（`dsh-tavern-autoproof`）與事件通道維持不變；從舊版升級至 **v1.40.0** 後，既有**正面文風卡、寫作範例、多角色語言基因卡、專名鎖、白名單與歷史校對資料**均完整繼承，無需任何重新設定。
+> **平滑升級保證**：為確保所有老用戶零痛升級，底層套件識別 ID（`dsh-tavern-autoproof`）與事件通道維持不變；從舊版升級至 **v1.40.1** 後，既有**正面文風卡、寫作範例、多角色語言基因卡、專名鎖、白名單與歷史校對資料**均完整繼承，無需任何重新設定。
 
 ---
 
@@ -32,9 +32,10 @@ flowchart LR
 
 ---
 
-## v1.40.0 核心架構與能力矩陣
+## v1.40.1 核心架構與能力矩陣
 
 ### 零、v1.40 帳本算帳腔全管線治理 ＋ 高質感隱性 AI 腔專項防線
+- **v1.40.1 Bugfix（宿主策略相容性）**：新增 `autoproofSessionId()` 將 `callHostModel` 呼叫隔離為 `dsh-autoproof:<gameId>`，修復 DSH Tavern v3.5+ 的 `installPlayContextPolicy` 誤過濾插件訊息導致 Tier 2 與文風萃取報 `400 invalid_parameter_error` 的問題。
 - **帳本／算帳母題治理 (`scanLedgerMetaphors` ＋ `computeMotifCooldown`)**：全面捕獲繁簡異體 `帳/賬/账` 隱喻（幾筆帳／還帳／報帳／人情帳／一筆也不算／籌碼止損）並豁免實體帳房交易；納入 `calcAiConcentration` 評分、概念母題跨輪冷卻、`turnSection` 兩輪連發主動煞車，以及對白／旁白全區 `[帳本算帳腔]` 精準定位與對照改寫。
 - **高質感隱性 AI 腔捕手 (`vague_mystique_shell` / `detached_echo` / `character_aphorism` / `chronicle_montage`)**：精準識破模糊空指代（「某種說不清的東西」「比誰都快」）、高冷對偶（「V不出X，也不打算V」「向來先A，轉身才B」）及多段史官快進流水帳，突破短對白保護並同步回饋濃度分數與 Tier 2 指引。
 - **精確次數與 Tier 1 安全詞組補漏**：`exact_count` 擴及「見過／去過 N 回」，並新增 63 組無歧義 `后／几／复／里／昆` 簡繁詞組規則。

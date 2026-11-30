@@ -1,7 +1,7 @@
 {
   "name": "dsh-tavern-autoproof",
-  "version": "1.40.0",
-  "description": "澄文-AutoProof-自適應敘事精修與去AI味引擎（v1.40.0：帳本算帳腔全管線治理＋概念母題冷卻、高冷謎語對偶／空指代／史官快進流水帳偵測、高質感濃度評分加權與 Tier 1 詞組補漏）",
+  "version": "1.40.1",
+  "description": "澄文-AutoProof-自適應敘事精修與去AI味引擎（v1.40.1：修復 DSH Tavern v3.5+ 下 Tier 2 與文風萃取因 sessionId 衝突觸發 400 錯誤；含帳本算帳腔全管線治理＋隱性 AI 腔專項偵測）",
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.mjs"
