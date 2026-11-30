@@ -1541,3 +1541,84 @@ test('v1.40 升級：帳本算帳腔全管線治理、高冷對偶／格言評�
   const preGenT3 = await turnSectionSpec.text({ gameId: 'g-v140', turn: 3 })
   assert.ok(preGenT3.includes('【禁止帳本算帳母題】'))
 })
+
+test('callHostModel 使用隔離的 plugin sessionId 避免觸發 DSH Tavern 前台 play-context 過濾', async () => {
+  const gameId = 'session-game-123'
+  const handlers = new Map()
+  const capturedReqs = []
+  let turnText = '不可否認的是，這不是他的錯，而是無可奈何的選擇，他低頭看著文件。'
+  let curVer = 'v1'
+
+  apply({
+    _disableLog: true,
+    llm: {
+      async prepareCall() {
+        return {
+          config: {},
+          async *stream(req) {
+            capturedReqs.push(req)
+            if (typeof req?.system === 'string' && req.system.includes('===STYLE_CARD===')) {
+              yield {
+                type: 'text-delta',
+                text: '===STYLE_CARD===\n【量化節奏基準】短句佔比50%。節奏明快，動作具體克制。\n===CHARACTER_VOICES===\nNONE',
+              }
+            } else {
+              yield {
+                type: 'text-delta',
+                text: '屋裡燈還亮著，他低頭翻過桌上的文件。',
+              }
+            }
+          },
+        }
+      },
+    },
+    tavern: {
+      apiVersion: 8,
+      gameSettings() {},
+      turnSection() {},
+      onTurnSettled() {},
+      onTimelineChanged() {},
+      onGameRemoved() {},
+      handle(name, fn) { handlers.set(name, fn) },
+      async backgroundModel() { return { provider: 'mock', model: 'qwen3.8-flash' } },
+      async getGameSettings() {
+        return {
+          enabled: true,
+          tier2: true,
+          mode: 'standard',
+          script: 'trad',
+          tier2Route: 'text',
+        }
+      },
+      async getCard() { return { name: '林硯', description: '現代日常故事。' } },
+      async getTurnState() { return { turn: 1 } },
+      async getTurn({ turn }) { return { turn, textVersion: curVer, rawText: turnText } },
+      async readTurnData() { return null },
+      async saveTurnData() {},
+      async editTurn({ text }) {
+        turnText = text
+        curVer = 'v2'
+        return { textVersion: curVer, text }
+      },
+    },
+  })
+
+  const extRes = await handlers.get('dsh-tavern-autoproof/extract-style')({
+    gameId,
+    sampleText: '雨落進巷口青石板縫裡，他收起傘走進茶館，掌櫃把銅壺擱上炭爐。\n\n「老樣子？」掌櫃抬眼。',
+  })
+  assert.equal(extRes.ok, true)
+
+  const proofRes = await handlers.get('dsh-tavern-autoproof/proof')({ gameId, turn: 1 })
+  assert.equal(proofRes.tier2.ran, true)
+  assert.ok(capturedReqs.length >= 2)
+  for (const req of capturedReqs) {
+    assert.notEqual(req.sessionId, gameId)
+    assert.equal(req.sessionId, `dsh-autoproof:${gameId}`)
+    assert.equal(Array.isArray(req.messages), true)
+    assert.equal(req.messages.length, 1)
+    assert.equal(req.messages[0].role, 'user')
+    assert.equal(typeof req.system, 'string')
+    assert.ok(req.system.trim().length > 0)
+  }
+})

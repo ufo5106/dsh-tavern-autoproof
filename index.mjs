@@ -2079,6 +2079,14 @@ function combineSignals(a, b) {
   return ctrl.signal
 }
 
+function autoproofSessionId(sessionId) {
+  const id = String(sessionId ?? '').trim()
+  if (!id) return ''
+  // 不可將前台遊戲原始 sessionId 直接傳進 llm/stream，否則 DSH Tavern v3.5+ 的
+  // installPlayContextPolicy 會誤判為前台劇情請求並清空 plugin 訊息與 system，導致 messages: [] 報 400。
+  return id.startsWith('dsh-autoproof:') ? id : `dsh-autoproof:${id}`
+}
+
 // v1.21：宿主 llm 服务没有 chat()，必须走 prepareCall + stream。
 // 带超时，避免卡死后 running 锁永不释放；v1.29 綁定 versionSignal，回退／重生成立即中止。
 async function callHostModel({ llm, provider, model, reasoningEffort, temperature, system, user, sessionId, signal: externalSignal, timeoutMs = 120000, asTool = false }) {
@@ -2093,6 +2101,7 @@ async function callHostModel({ llm, provider, model, reasoningEffort, temperatur
     if (typeof temperature === 'number' && provider !== 'openai-codex') cfg.temperature = temperature
     const prepared = await llm.prepareCall(cfg, signal)
     if (signal.aborted) throw signal.reason || new Error('aborted')
+    const scopedSessionId = autoproofSessionId(sessionId)
     const req = Object.assign({}, prepared.config, {
       system,
       messages: [{
@@ -2101,7 +2110,7 @@ async function callHostModel({ llm, provider, model, reasoningEffort, temperatur
         content: [{ type: 'text', text: user }],
         source: { kind: 'plugin', plugin: name },
       }],
-      sessionId,
+      ...(scopedSessionId ? { sessionId: scopedSessionId } : {}),
       signal,
     })
     if (asTool) {
