@@ -81,6 +81,11 @@ import {
   scanDetachedAndAphorism,
   detectChronicleMontage,
   computeMotifCooldown,
+  classifyModelFailure,
+  DEFAULT_PLUGIN_DATA_LIMIT_BYTES,
+  formatBytes,
+  utf8ByteLength,
+  prunePluginDataToBudget,
 } from './lib/local-rules.mjs'
 
 export const name = 'dsh-tavern-autoproof'
@@ -2203,7 +2208,7 @@ async function callHostModel({ llm, provider, model, reasoningEffort, temperatur
   try {
     if (signal.aborted) throw signal.reason || new Error('aborted')
     const cfg = { provider, model }
-    if (reasoningEffort !== undefined) cfg.reasoningEffort = reasoningEffort
+    if (reasoningEffort !== undefined && reasoningEffort !== '') cfg.reasoningEffort = reasoningEffort
     if (typeof temperature === 'number' && provider !== 'openai-codex') cfg.temperature = temperature
     const prepared = await llm.prepareCall(cfg, signal)
     if (signal.aborted) throw signal.reason || new Error('aborted')
@@ -2227,23 +2232,44 @@ async function callHostModel({ llm, provider, model, reasoningEffort, temperatur
       }]
     }
     const stream = prepared.stream(req)
-    let text = ''
-    let toolArgs = ''
-    let toolBlockArgs = ''
+    const textByIndex = new Map()
+    const toolArgsByIndex = new Map()
+    const toolBlockArgsByIndex = new Map()
+    let hasReasoning = false
     let failure = null
     for await (const chunk of stream) {
       if (signal.aborted) throw signal.reason || new Error('aborted')
-      if (chunk.type === 'text-delta') text += chunk.text
-      else if (chunk.type === 'tool-call-delta' && typeof chunk.argumentsDelta === 'string') toolArgs += chunk.argumentsDelta
-      else if (chunk.type === 'block-end' && chunk.block?.type === 'tool-call' && typeof chunk.block.arguments === 'string') toolBlockArgs = chunk.block.arguments
-      else if (chunk.type === 'finish' && chunk.reason && chunk.reason.kind !== 'stop' && chunk.reason.kind !== 'tool-calls') failure = chunk.reason
+      const idx = chunk.index ?? 0
+      if (chunk.type === 'text-delta') {
+        textByIndex.set(idx, (textByIndex.get(idx) || '') + (chunk.text || ''))
+      } else if (chunk.type === 'tool-call-delta' && typeof chunk.argumentsDelta === 'string') {
+        toolArgsByIndex.set(idx, (toolArgsByIndex.get(idx) || '') + chunk.argumentsDelta)
+      } else if (chunk.type === 'block-end' && chunk.block?.type === 'tool-call') {
+        const argStr = typeof chunk.block.arguments === 'string'
+          ? chunk.block.arguments
+          : (chunk.block.arguments && typeof chunk.block.arguments === 'object' ? JSON.stringify(chunk.block.arguments) : '')
+        if (argStr) toolBlockArgsByIndex.set(idx, argStr)
+      } else if (chunk.type === 'reasoning-delta' || (chunk.type === 'block-end' && chunk.block?.type === 'reasoning')) {
+        hasReasoning = true
+      } else if (chunk.type === 'finish' && chunk.reason && chunk.reason.kind !== 'stop' && chunk.reason.kind !== 'tool-calls') {
+        failure = chunk.reason
+      }
     }
-    if (failure && failure.kind === 'error') {
-      throw new Error('模型调用失败: ' + String(failure.failure?.message || failure.failure?.code || 'error'))
+    if (failure) {
+      const info = classifyModelFailure(failure.failure || failure, { finishReason: failure.kind })
+      throw Object.assign(new Error(info.message), { autoproofError: info })
     }
-    if (failure && failure.kind === 'max-tokens') throw new Error('模型输出被截断（max-tokens）')
+    const text = [...textByIndex.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v).join('')
+    const rawArgs = (
+      [...toolBlockArgsByIndex.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v.trim()).find(Boolean)
+      || [...toolArgsByIndex.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v.trim()).find(Boolean)
+      || ''
+    )
+    if (!text.trim() && !rawArgs && hasReasoning) {
+      const info = classifyModelFailure(null, { reasoningOnly: true })
+      throw Object.assign(new Error(info.message), { autoproofError: info })
+    }
     if (asTool) {
-      const rawArgs = (toolBlockArgs || toolArgs).trim()
       if (rawArgs) {
         let parsed
         try { parsed = JSON.parse(rawArgs) } catch { parsed = null }
@@ -2263,6 +2289,16 @@ async function callHostModel({ llm, provider, model, reasoningEffort, temperatur
       throw new Error('模型未調用 submit_proofread')
     }
     return text.trim()
+  } catch (err) {
+    if (
+      err?.autoproofError
+      || err?.name === 'AbortError'
+      || /^(?:模型未調用 submit_proofread|submit_proofread |llm 服务不可用)/.test(String(err?.message || ''))
+    ) {
+      throw err
+    }
+    const info = classifyModelFailure(err)
+    throw Object.assign(new Error(info.message), { autoproofError: info, cause: err })
   } finally {
     clearTimeout(timer)
   }
@@ -2378,7 +2414,65 @@ export function apply(ctx) {
     return await pluginDataLoadPromise
   }
 
-  function persistStyleHistory({ throwOnError = false } = {}) {
+  async function readPluginStorageLimit() {
+    if (typeof ctx.tavern.getPluginDataLimits !== 'function') {
+      return { maxBytes: DEFAULT_PLUGIN_DATA_LIMIT_BYTES, legacy: true }
+    }
+    try {
+      const value = await ctx.tavern.getPluginDataLimits()
+      if (Number.isSafeInteger(value?.maxBytes) && value.maxBytes >= 1) {
+        return { maxBytes: value.maxBytes, legacy: false }
+      }
+    } catch {
+      // ignore host limit read failure
+    }
+    return { maxBytes: DEFAULT_PLUGIN_DATA_LIMIT_BYTES, legacy: true }
+  }
+
+  function buildPluginDataPayload() {
+    const out = {}
+    for (const [gid, arr] of styleHistory.entries()) {
+      if (Array.isArray(arr) && arr.length) out[gid] = arr
+    }
+    const perGame = {}
+    for (const [gid, cfg] of settingsByGame.entries()) {
+      if (cfg && typeof cfg === 'object') perGame[gid] = cfg
+    }
+    const perCard = {}
+    for (const [ck, cfg] of settingsByCard.entries()) {
+      if (cfg && typeof cfg === 'object') perCard[ck] = cfg
+    }
+    const perHostBase = {}
+    for (const [gid, snap] of hostBaselineByGame.entries()) {
+      if (snap && typeof snap === 'object') perHostBase[gid] = snap
+    }
+    return {
+      styleHistory: out,
+      globalSettings,
+      globalHostBaseline,
+      settingsByGame: perGame,
+      hostBaselineByGame: perHostBase,
+      settingsByCard: perCard,
+    }
+  }
+
+  async function getStorageStatus() {
+    const limit = await readPluginStorageLimit()
+    const usedBytes = utf8ByteLength(JSON.stringify(buildPluginDataPayload()))
+    const remainingBytes = Math.max(0, limit.maxBytes - usedBytes)
+    const ratio = limit.maxBytes > 0 ? Number((usedBytes / limit.maxBytes).toFixed(3)) : 0
+    return {
+      usedBytes,
+      maxBytes: limit.maxBytes,
+      remainingBytes,
+      ratio,
+      legacy: limit.legacy,
+      savedCardCount: settingsByCard.size,
+      savedGameCount: settingsByGame.size,
+    }
+  }
+
+  function persistStyleHistory({ throwOnError = false, activeGameId = '' } = {}) {
     if (typeof ctx.tavern.savePluginData !== 'function') return Promise.resolve(false)
     if (!pluginDataReady) {
       if (throwOnError) {
@@ -2387,36 +2481,48 @@ export function apply(ctx) {
       return Promise.resolve(false)
     }
     const runWrite = persistQueue.then(async () => {
-      const out = {}
-      for (const [gid, arr] of styleHistory.entries()) {
-        if (Array.isArray(arr) && arr.length) out[gid] = arr
+      const limit = await readPluginStorageLimit()
+      const rawPayload = buildPluginDataPayload()
+      const pruned = prunePluginDataToBudget(rawPayload, limit.maxBytes, { activeGameId })
+      if (pruned.exceeded) {
+        throw new Error(
+          `插件設定總容量（${formatBytes(pruned.bytes)}）超過宿主上限（${formatBytes(limit.maxBytes)}），請精簡部分角色卡的寫作範例或白名單後再儲存`
+        )
       }
-      const perGame = {}
-      for (const [gid, cfg] of settingsByGame.entries()) {
-        if (cfg && typeof cfg === 'object') perGame[gid] = cfg
+      if (pruned.prunedHistoryEntries > 0) {
+        styleHistory.clear()
+        for (const [gid, arr] of Object.entries(pruned.data.styleHistory || {})) {
+          if (Array.isArray(arr) && arr.length) styleHistory.set(gid, arr)
+        }
+        hostBaselineByGame.clear()
+        for (const [gid, snap] of Object.entries(pruned.data.hostBaselineByGame || {})) {
+          if (snap && typeof snap === 'object') hostBaselineByGame.set(gid, snap)
+        }
       }
-      const perCard = {}
-      for (const [ck, cfg] of settingsByCard.entries()) {
-        if (cfg && typeof cfg === 'object') perCard[ck] = cfg
-      }
-      const perHostBase = {}
-      for (const [gid, snap] of hostBaselineByGame.entries()) {
-        if (snap && typeof snap === 'object') perHostBase[gid] = snap
-      }
-      await ctx.tavern.savePluginData({
-        data: {
-          styleHistory: out,
-          globalSettings,
-          globalHostBaseline,
-          settingsByGame: perGame,
-          hostBaselineByGame: perHostBase,
-          settingsByCard: perCard,
-        },
-      })
+      await ctx.tavern.savePluginData({ data: pruned.data })
       return true
     })
     persistQueue = runWrite.catch(() => false)
     return throwOnError ? runWrite : runWrite.catch(() => false)
+  }
+
+  async function resolveProofModel(gameId, cfg = {}) {
+    const provider = String(cfg?.customModelProvider || '').trim()
+    const model = String(cfg?.customModelId || '').trim()
+    const effort = String(cfg?.customModelReasoningEffort || '').trim()
+    if (provider && model) {
+      return {
+        provider,
+        model,
+        ...(effort ? { reasoningEffort: effort } : {}),
+        source: 'custom',
+      }
+    }
+    const bg = typeof ctx.tavern.backgroundModel === 'function'
+      ? await ctx.tavern.backgroundModel({ gameId }).catch(() => null)
+      : null
+    if (bg?.model) return { ...bg, source: 'host' }
+    return null
   }
 
   async function getEffectiveSettings(gameId) {
@@ -2796,9 +2902,7 @@ export function apply(ctx) {
         const cardSpec = await getCardSpec(gameId)
         const scriptMode = cfg.script || 'auto'
         const toScript = scriptMode === 'simp' ? 'simp' : (scriptMode === 'trad' ? 'trad' : cardSpec.script)
-        const prefBgModel = typeof ctx.tavern.backgroundModel === 'function'
-          ? await ctx.tavern.backgroundModel({ gameId }).catch(() => null)
-          : null
+        const prefBgModel = await resolveProofModel(gameId, cfg)
         const modelMeta = detectModelFamily(prefBgModel?.model || '')
         const historyBeforeTurn = (styleHistory.get(gameId) || []).filter(h => Number(h.turn) < Number(turn))
         const behaviorAdapt = (cfg.modelFamilyAdapt !== 'off')
@@ -3174,6 +3278,9 @@ export function apply(ctx) {
             ok: false,
             segments: 0,
             error: '',
+            errorCode: '',
+            modelSource: '',
+            reasoningEffort: '',
             guardRejected: 0,
             refusedCount: 0,
             nsfwAttempted: 0,
@@ -3308,9 +3415,9 @@ export function apply(ctx) {
             report.tier2.ran = true
             let llmApplied = false
             const llm = ctx.llm || (typeof ctx.get === 'function' ? ctx.get('llm') : null)
-            const bgModel = typeof ctx.tavern.backgroundModel === 'function'
-              ? await ctx.tavern.backgroundModel({ gameId }).catch(() => null)
-              : null
+            const bgModel = prefBgModel || await resolveProofModel(gameId, cfg)
+            report.tier2.modelSource = bgModel?.source || ''
+            report.tier2.reasoningEffort = bgModel?.reasoningEffort || ''
 
             if (llm && bgModel?.model) {
               const verSignal = (currentVersion && typeof ctx.tavern.versionSignal === 'function')
@@ -3395,7 +3502,10 @@ export function apply(ctx) {
                     onTextFallback: () => { report.tier2.routeFallbacks += 1 },
                   })
                 } catch (toolErr) {
-                  if (route !== 'tool_then_text') throw toolErr
+                  const errCode = toolErr?.autoproofError?.code
+                  if (route !== 'tool_then_text' || ['REQUEST_ABORTED', 'AUTH_FAILED', 'QUOTA_EXCEEDED', 'MODEL_GONE', 'CONTENT_FILTERED'].includes(errCode)) {
+                    throw toolErr
+                  }
                   report.tier2.routeFallbacks += 1
                   return await callHostModel({ ...baseCall, system: sysText, user: segPrompt })
                 }
@@ -3525,9 +3635,10 @@ export function apply(ctx) {
                   }
                 } catch (err) {
                   failedSegs.push(seg.num)
-                  const errMsg = String(err?.message || err).slice(0, 160)
-                  report.tier2.error = errMsg
-                  if (seg._isNsfw && /(?:data_inspection_failed|content_filter|inappropriate|safety|nsfw|blocked|policy|refus)/i.test(errMsg)) {
+                  const errInfo = err?.autoproofError || classifyModelFailure(err)
+                  report.tier2.error = errInfo.message
+                  report.tier2.errorCode = errInfo.code
+                  if (seg._isNsfw && (errInfo.isModeration || /(?:data_inspection_failed|content_filter|inappropriate|safety|nsfw|blocked|policy|refus)/i.test(String(err?.message || err)))) {
                     seg._refused = true
                     report.tier2.refusedCount = (report.tier2.refusedCount || 0) + 1
                     report.tier2.nsfwRefused = (report.tier2.nsfwRefused || 0) + 1
@@ -3600,12 +3711,16 @@ export function apply(ctx) {
                     let parsedMaps = []
                     try {
                       report.tier2.batchCalls += temps.length
+                      let batchErr = null
                       const rawOutputs = await Promise.all(
-                        temps.map((t) => callOnce(batchPrompt, t, true).catch(() => ''))
+                        temps.map((t) => callOnce(batchPrompt, t, true).catch((e) => { batchErr = e; return '' }))
                       )
+                      if (batchErr && rawOutputs.every((o) => !o)) throw batchErr
                       parsedMaps = rawOutputs.map((out) => parseBatchOutput(out, batch))
                     } catch (err) {
-                      report.tier2.error = String(err?.message || err).slice(0, 160)
+                      const errInfo = err?.autoproofError || classifyModelFailure(err)
+                      report.tier2.error = errInfo.message
+                      report.tier2.errorCode = errInfo.code
                       fallbackQueue.push(...batch)
                       return
                     }
@@ -3967,6 +4082,9 @@ export function apply(ctx) {
           unchanged: report.tier2.unchanged || 0,
           failed: (report.tier2.failedSegments || []).length,
           tier2Error: report.tier2.error || '',
+          tier2ErrorCode: report.tier2.errorCode || '',
+          modelSource: report.tier2.modelSource || '',
+          reasoningEffort: report.tier2.reasoningEffort || '',
           recurring: recurringStyleKeys,
         })
         return report
@@ -4142,15 +4260,74 @@ export function apply(ctx) {
     return { ok: true, edited: Boolean(report?.edited) }
   })
 
+  ctx.tavern.handle('dsh-tavern-autoproof/list-models', async () => {
+    const llm = ctx.llm || (typeof ctx.get === 'function' ? ctx.get('llm') : null)
+    if (!llm || typeof llm.listProviders !== 'function' || typeof llm.listModels !== 'function') {
+      return { ok: true, supported: false, groups: [] }
+    }
+    try {
+      const providers = await llm.listProviders()
+      const groups = await Promise.all((Array.isArray(providers) ? providers : []).map(async (provider) => {
+        const group = { provider: provider.id, providerName: provider.name || provider.id, models: [] }
+        try {
+          const models = await llm.listModels(provider.id)
+          group.models = (Array.isArray(models) ? models : [])
+            .filter((m) => !Array.isArray(m.inputModalities) || m.inputModalities.includes('text'))
+            .map((m) => ({
+              id: m.id,
+              name: m.name || m.id,
+              efforts: Array.isArray(m?.reasoning?.efforts)
+                ? m.reasoning.efforts.map((e) => ({ id: e.id, name: e.name || e.id }))
+                : [],
+            }))
+        } catch {
+          group.error = '模型列表讀取失敗'
+        }
+        return group
+      }))
+      return { ok: true, supported: true, groups }
+    } catch (err) {
+      return { ok: false, supported: true, groups: [], error: String(err?.message || err).slice(0, 140) }
+    }
+  })
+
+  ctx.tavern.handle('dsh-tavern-autoproof/model-reasoning', async ({ provider, model } = {}) => {
+    const p = String(provider || '').trim()
+    const m = String(model || '').trim()
+    if (!p || !m) return { ok: true, efforts: [] }
+    const llm = ctx.llm || (typeof ctx.get === 'function' ? ctx.get('llm') : null)
+    if (!llm) return { ok: true, efforts: [] }
+    try {
+      let info = null
+      if (typeof llm.resolveModelInfo === 'function') {
+        info = await llm.resolveModelInfo(p, m)
+      } else if (typeof llm.listModels === 'function') {
+        const models = await llm.listModels(p)
+        info = (Array.isArray(models) ? models : []).find((x) => x.id === m) || null
+      }
+      const efforts = Array.isArray(info?.reasoning?.efforts)
+        ? info.reasoning.efforts.map((e) => ({ id: e.id, name: e.name || e.id }))
+        : []
+      return { ok: true, efforts }
+    } catch (err) {
+      return { ok: false, efforts: [], error: String(err?.message || err).slice(0, 140) }
+    }
+  })
+
   ctx.tavern.handle('dsh-tavern-autoproof/get-settings', async ({ gameId } = {}) => {
     const settings = await getEffectiveSettings(gameId)
     const cardSpec = (gameId && settingsByCard.size > 0) ? await getCardSpec(gameId) : null
     const cardKey = cardSpec?.cardKey || ''
+    const hostBg = typeof ctx.tavern.backgroundModel === 'function'
+      ? await ctx.tavern.backgroundModel({ gameId }).catch(() => null)
+      : null
     return {
       schema: SETTINGS_SCHEMA,
       settings,
       hasGameOverride: Boolean((gameId && settingsByGame.has(gameId)) || (cardKey && settingsByCard.has(cardKey))),
       hasGlobalOverride: Boolean(globalSettings),
+      hostBgModel: hostBg?.model ? `${hostBg.provider ? `${hostBg.provider}/` : ''}${hostBg.model}` : '',
+      storage: await getStorageStatus(),
     }
   })
 
@@ -4164,6 +4341,18 @@ export function apply(ctx) {
     const cardKey = cardSpec?.cardKey || ''
     const hostCfg = (await ctx.tavern.getGameSettings?.({ gameId }).catch(() => null)) || {}
     const hostSnap = extractHostBaseline(hostCfg)
+
+    const prevState = {
+      globalSettings,
+      globalHostBaseline,
+      hasGame: Boolean(gameId && settingsByGame.has(gameId)),
+      gameVal: gameId ? settingsByGame.get(gameId) : undefined,
+      hasBase: Boolean(gameId && hostBaselineByGame.has(gameId)),
+      baseVal: gameId ? hostBaselineByGame.get(gameId) : undefined,
+      hasCard: Boolean(cardKey && settingsByCard.has(cardKey)),
+      cardVal: cardKey ? settingsByCard.get(cardKey) : undefined,
+    }
+
     if (scope === 'global') {
       globalSettings = normalized
       globalHostBaseline = hostSnap
@@ -4183,9 +4372,21 @@ export function apply(ctx) {
       globalHostBaseline = hostSnap
     }
     try {
-      await persistStyleHistory({ throwOnError: true })
+      await persistStyleHistory({ throwOnError: true, activeGameId: gameId || '' })
     } catch (err) {
-      const errMsg = String(err?.message || err).slice(0, 160)
+      globalSettings = prevState.globalSettings
+      globalHostBaseline = prevState.globalHostBaseline
+      if (gameId) {
+        if (prevState.hasGame) settingsByGame.set(gameId, prevState.gameVal)
+        else settingsByGame.delete(gameId)
+        if (prevState.hasBase) hostBaselineByGame.set(gameId, prevState.baseVal)
+        else hostBaselineByGame.delete(gameId)
+      }
+      if (cardKey) {
+        if (prevState.hasCard) settingsByCard.set(cardKey, prevState.cardVal)
+        else settingsByCard.delete(cardKey)
+      }
+      const errMsg = String(err?.message || err).slice(0, 180)
       emitLog({ evt: 'save-settings', gameId: gameId || '', scope, ok: false, error: errMsg })
       return { ok: false, error: errMsg }
     }
@@ -4196,12 +4397,18 @@ export function apply(ctx) {
       scope,
       ok: true,
       nsfwRouting: normalized.nsfwRouting,
+      customModel: normalized.customModelId ? `${normalized.customModelProvider}/${normalized.customModelId}` : '',
       styleCardChars: (normalized.styleCardText || '').length,
       sampleAnchorsChars: (normalized.sampleAnchorsText || '').length,
       characterVoicesChars: (normalized.characterVoices || '').length,
     })
     const effective = await getEffectiveSettings(gameId)
-    return { ok: true, settings: effective, savedCardName: cardSpec?.cardName || '' }
+    return {
+      ok: true,
+      settings: effective,
+      savedCardName: cardSpec?.cardName || '',
+      storage: await getStorageStatus(),
+    }
   })
 
   ctx.tavern.handle('dsh-tavern-autoproof/reset-settings', async ({ gameId, scope = 'game' } = {}) => {
@@ -4225,24 +4432,22 @@ export function apply(ctx) {
       if (cardKey) settingsByCard.delete(cardKey)
     }
     try {
-      await persistStyleHistory({ throwOnError: true })
+      await persistStyleHistory({ throwOnError: true, activeGameId: gameId || '' })
     } catch (err) {
-      return { ok: false, error: String(err?.message || err).slice(0, 160) }
+      return { ok: false, error: String(err?.message || err).slice(0, 180) }
     }
     const effective = await getEffectiveSettings(gameId)
-    return { ok: true, settings: effective }
+    return { ok: true, settings: effective, storage: await getStorageStatus() }
   })
 
   ctx.tavern.handle('dsh-tavern-autoproof/extract-style', async ({ gameId, sampleText = '', bookStatsSummary = '', fileName = '' } = {}) => {
     const raw = String(sampleText || '').trim()
     if (raw.length < 30) return { ok: false, error: '請貼上至少 30 字的小說或對話範文，或上傳 .txt / .md 小說檔。' }
     const llm = ctx.llm || (typeof ctx.get === 'function' ? ctx.get('llm') : null)
-    const bgModel = typeof ctx.tavern.backgroundModel === 'function'
-      ? await ctx.tavern.backgroundModel({ gameId }).catch(() => null)
-      : null
-    if (!llm || !bgModel?.model) return { ok: false, error: '沒有可用的後台模型（llm / backgroundModel）' }
-
     const cfg = await getEffectiveSettings(gameId)
+    const bgModel = await resolveProofModel(gameId, cfg)
+    if (!llm || !bgModel?.model) return { ok: false, error: '沒有可用的後台或專用校對模型（llm / backgroundModel）' }
+
     const cardSpec = await getCardSpec(gameId)
     const scriptPref = cfg.script || 'auto'
     const toScript = scriptPref === 'simp' ? 'simp' : (scriptPref === 'trad' ? 'trad' : cardSpec.script)
@@ -4330,9 +4535,10 @@ export function apply(ctx) {
         toScript,
       }
     } catch (e) {
-      const errMsg = String(e?.message || e).slice(0, 180)
-      emitLog({ evt: 'extract-style', gameId, fileName, toScript, inputChars: raw.length, ok: false, error: errMsg })
-      return { ok: false, error: errMsg }
+      const errInfo = e?.autoproofError || classifyModelFailure(e)
+      const errMsg = errInfo.message
+      emitLog({ evt: 'extract-style', gameId, fileName, toScript, inputChars: raw.length, ok: false, error: errMsg, errorCode: errInfo.code })
+      return { ok: false, error: errMsg, errorCode: errInfo.code }
     }
   })
 
@@ -4436,4 +4642,9 @@ export const __test = Object.freeze({
   scanDetachedAndAphorism,
   detectChronicleMontage,
   computeMotifCooldown,
+  classifyModelFailure,
+  DEFAULT_PLUGIN_DATA_LIMIT_BYTES,
+  formatBytes,
+  utf8ByteLength,
+  prunePluginDataToBudget,
 })

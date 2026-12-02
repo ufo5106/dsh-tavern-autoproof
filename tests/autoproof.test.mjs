@@ -2051,3 +2051,239 @@ test('v1.40.3 深度體檢修復：同構/列表/詞庫/語病打通、設定基
   const tier1Diff = rpt.diffs.find(d => d.index === 0)
   assert.ok(tier1Diff && tier1Diff.reasons.includes('字級校對'))
 })
+
+test('v1.41.0 獨立校對模型/推理強度、結構化錯誤與純思考偵測、存儲容量預算保護', async () => {
+  const {
+    normalizeSettings,
+    classifyModelFailure,
+    formatBytes,
+    prunePluginDataToBudget,
+  } = __test
+
+  // 1. normalizeSettings 專模欄位與半配置清理不變式
+  const halfCustom = normalizeSettings({
+    customModelProvider: 'openrouter',
+    customModelId: '',
+    customModelReasoningEffort: 'low',
+  })
+  assert.equal(halfCustom.customModelProvider, '')
+  assert.equal(halfCustom.customModelId, '')
+  assert.equal(halfCustom.customModelReasoningEffort, '')
+
+  const fullCustom = normalizeSettings({
+    customModelProvider: ' openrouter ',
+    customModelId: ' deepseek/deepseek-v3 ',
+    customModelReasoningEffort: ' minimal ',
+  })
+  assert.equal(fullCustom.customModelProvider, 'openrouter')
+  assert.equal(fullCustom.customModelId, 'deepseek/deepseek-v3')
+  assert.equal(fullCustom.customModelReasoningEffort, 'minimal')
+
+  // 2. classifyModelFailure 完整覆蓋各種錯誤分類
+  assert.equal(classifyModelFailure(null, { reasoningOnly: true }).code, 'REASONING_ONLY')
+  const modFinish = classifyModelFailure(null, { finishReason: 'content_filter' })
+  assert.equal(modFinish.code, 'CONTENT_FILTERED')
+  assert.equal(modFinish.isModeration, true)
+  assert.equal(classifyModelFailure(new Error('400 data_inspection_failed')).code, 'CONTENT_FILTERED')
+  assert.equal(classifyModelFailure(null, { finishReason: 'max-tokens' }).code, 'OUTPUT_LIMIT')
+  assert.equal(classifyModelFailure({ code: 'context_length_exceeded', message: 'too long' }).code, 'CONTEXT_OVERFLOW')
+  assert.equal(classifyModelFailure(new Error('410 model deprecated and end of life')).code, 'MODEL_GONE')
+  assert.equal(classifyModelFailure({ status: 401, message: 'invalid api key' }).code, 'AUTH_FAILED')
+  assert.equal(classifyModelFailure({ code: 'insufficient_quota' }).code, 'QUOTA_EXCEEDED')
+  assert.equal(classifyModelFailure({ status: 429 }).code, 'RATE_LIMITED')
+  assert.equal(classifyModelFailure(new Error('model-timeout')).code, 'REQUEST_TIMEOUT')
+  assert.equal(classifyModelFailure(null, { finishReason: 'malformed_function_call' }).code, 'TOOL_PROTOCOL')
+  assert.equal(classifyModelFailure({ status: 503 }).code, 'PROVIDER_UNAVAILABLE')
+  assert.equal(classifyModelFailure({ code: 'ECONNRESET', message: 'socket hang up' }).code, 'NETWORK_ERROR')
+
+  // 3. prunePluginDataToBudget 與 formatBytes：優先淘汰冷 styleHistory，絕不丟失 settingsByCard
+  assert.equal(formatBytes(512), '512 B')
+  assert.equal(formatBytes(2048), '2 KiB')
+  const bigHistory = {
+    styleHistory: {
+      'old-game-1': Array.from({ length: 12 }, (_, i) => ({ turn: i + 1, keys: ['action_inflation', 'comma_chain', 'extra_' + 'x'.repeat(80)] })),
+      'active-game': [{ turn: 99, keys: ['paired_reversal'] }],
+    },
+    globalSettings: { mode: 'standard' },
+    globalHostBaseline: { mode: 'standard' },
+    settingsByGame: { 'active-game': { mode: 'aggressive' } },
+    hostBaselineByGame: { 'old-game-1': { mode: 'standard' }, 'active-game': { mode: 'standard' } },
+    settingsByCard: { 'id:card-vip': { styleCardText: '珍貴萃取文風卡', nsfwRouting: 'send_all' } },
+  }
+  const pruned = prunePluginDataToBudget(bigHistory, 1024, { activeGameId: 'active-game' })
+  assert.equal(pruned.exceeded, false)
+  assert.ok(pruned.prunedHistoryEntries >= 1)
+  assert.ok(!pruned.data.styleHistory['old-game-1'] || pruned.data.styleHistory['old-game-1'].length < 12)
+  assert.equal(pruned.data.styleHistory['active-game'].length, 1)
+  assert.equal(pruned.data.settingsByCard['id:card-vip'].styleCardText, '珍貴萃取文風卡')
+  assert.equal(pruned.data.settingsByGame['active-game'].mode, 'aggressive')
+
+  const tinyLimit = prunePluginDataToBudget(bigHistory, 120, { activeGameId: 'active-game' })
+  assert.equal(tinyLimit.exceeded, true)
+  assert.equal(tinyLimit.data.settingsByCard['id:card-vip'].styleCardText, '珍貴萃取文風卡')
+
+  // 4. 整合測試：list-models / model-reasoning、專用模型覆寫、REASONING_ONLY、CONTENT_FILTERED、容量保護與回滾
+  let streamMode = 'normal'
+  const prepareCalls = []
+  let diskLimitsMaxBytes = 250 * 1024
+  let diskData = {
+    styleHistory: {
+      'cold-session': Array.from({ length: 15 }, (_, i) => ({ turn: i + 1, keys: ['x'.repeat(120)] })),
+    },
+    globalSettings: null,
+    settingsByGame: {},
+    settingsByCard: {},
+  }
+  let curText = '這不是誰的錯，而是情難自禁，他不由自主地含住她的乳頭，一絲難以言喻的熱意順著陰道漫開。'
+  let curVer = 'v1'
+  const handlers = new Map()
+
+  apply({
+    _disableLog: true,
+    llm: {
+      async listProviders() {
+        return [{ id: 'p-uncensored', name: '無審查通道' }, { id: 'p-vision', name: '純圖片' }]
+      },
+      async listModels(pid) {
+        if (pid === 'p-vision') {
+          return [{ id: 'img-gen', name: 'ImgGen', inputModalities: ['image'] }]
+        }
+        return [
+          {
+            id: 'deepseek-rp',
+            name: 'DeepSeek RP',
+            inputModalities: ['text'],
+            reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] },
+          },
+        ]
+      },
+      async resolveModelInfo(pid, mid) {
+        if (pid === 'p-uncensored' && mid === 'deepseek-rp') {
+          return {
+            id: 'deepseek-rp',
+            reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] },
+          }
+        }
+        return null
+      },
+      async prepareCall(cfg) {
+        prepareCalls.push(cfg)
+        return {
+          config: {},
+          async *stream(req) {
+            if (streamMode === 'reasoning_only') {
+              yield { type: 'reasoning-delta', text: '思考很久但沒有輸出正文…' }
+              yield { type: 'finish', reason: { kind: 'stop' } }
+              return
+            }
+            if (streamMode === 'content_filter') {
+              yield { type: 'finish', reason: { kind: 'content_filter' } }
+              return
+            }
+            if (typeof req?.system === 'string' && req.system.includes('===STYLE_CARD===')) {
+              yield { type: 'text-delta', text: '===STYLE_CARD===\n【量化節奏基準】短句佔比50%。\n===CHARACTER_VOICES===\nNONE' }
+              return
+            }
+            yield { type: 'text-delta', text: '他情難自禁地俯身含住她的乳頭，一絲熱意順著陰道漫開。' }
+          },
+        }
+      },
+    },
+    tavern: {
+      apiVersion: 11,
+      gameSettings() {},
+      turnSection() {},
+      onTurnSettled() {},
+      onTimelineChanged() {},
+      onGameRemoved() {},
+      handle(name, fn) { handlers.set(name, fn) },
+      async getPluginDataLimits() { return { maxBytes: diskLimitsMaxBytes } },
+      async readPluginData() { return structuredClone(diskData) },
+      async savePluginData({ data }) { diskData = structuredClone(data) },
+      async backgroundModel() { return { provider: 'host-default', model: 'qwen3.8-flash' } },
+      async getGameSettings() { return {} },
+      async getCard() { return { id: 'card-v1410', name: '測試專屬卡', description: '繁體設定。' } },
+      async getTurnState() { return { turn: 1 } },
+      async getTurn({ turn }) { return { turn, textVersion: curVer, rawText: curText } },
+      async readTurnData() { return null },
+      async saveTurnData() {},
+      async editTurn({ text }) { curText = text; curVer = 'v_' + Math.random().toString(36).slice(2, 6); return { textVersion: curVer, text } },
+    },
+  })
+
+  // 4a. list-models & model-reasoning
+  const listRes = await handlers.get('dsh-tavern-autoproof/list-models')()
+  assert.equal(listRes.supported, true)
+  assert.equal(listRes.groups.find(g => g.provider === 'p-vision').models.length, 0)
+  assert.equal(listRes.groups.find(g => g.provider === 'p-uncensored').models[0].id, 'deepseek-rp')
+  const reasRes = await handlers.get('dsh-tavern-autoproof/model-reasoning')({ provider: 'p-uncensored', model: 'deepseek-rp' })
+  assert.equal(reasRes.efforts.length, 2)
+
+  // 4b. save-settings 設定專用模型 + 在緊張容量下自動修剪 cold styleHistory 保存成功
+  diskLimitsMaxBytes = 2800
+  const saveOk = await handlers.get('dsh-tavern-autoproof/save-settings')({
+    gameId: 'g-v1410',
+    scope: 'game',
+    settings: {
+      nsfwRouting: 'send_all',
+      customModelProvider: 'p-uncensored',
+      customModelId: 'deepseek-rp',
+      customModelReasoningEffort: 'low',
+      styleCardText: '簡潔克制。',
+    },
+  })
+  assert.equal(saveOk.ok, true)
+  assert.ok(saveOk.storage && saveOk.storage.maxBytes === 2800)
+  assert.ok(!diskData.styleHistory['cold-session'] || diskData.styleHistory['cold-session'].length < 15)
+
+  // 4c. 真正超限時回絕並回滾記憶體（不覆蓋先前有效儲存）
+  diskLimitsMaxBytes = 200
+  const saveTooBig = await handlers.get('dsh-tavern-autoproof/save-settings')({
+    gameId: 'g-v1410',
+    scope: 'game',
+    settings: {
+      nsfwRouting: 'send_all',
+      customModelProvider: 'p-uncensored',
+      customModelId: 'deepseek-rp',
+      styleCardText: '超長文風'.repeat(80),
+    },
+  })
+  assert.equal(saveTooBig.ok, false)
+  assert.ok(saveTooBig.error.includes('超過宿主上限'))
+  const gsAfterFail = await handlers.get('dsh-tavern-autoproof/get-settings')({ gameId: 'g-v1410' })
+  assert.equal(gsAfterFail.settings.styleCardText, '簡潔克制。')
+  assert.equal(gsAfterFail.hostBgModel, 'host-default/qwen3.8-flash')
+  diskLimitsMaxBytes = 250 * 1024
+
+  // 4d. extract-style 與 proofTurn 皆使用專用模型與推理強度
+  const extCustom = await handlers.get('dsh-tavern-autoproof/extract-style')({
+    gameId: 'g-v1410',
+    sampleText: '風起於巷口，他推門走進茶館，掌櫃把銅壺擱上炭爐。\n\n「老樣子？」掌櫃問。',
+  })
+  assert.equal(extCustom.ok, true)
+  assert.deepEqual(prepareCalls.at(-1), { provider: 'p-uncensored', model: 'deepseek-rp', reasoningEffort: 'low' })
+
+  streamMode = 'reasoning_only'
+  const rptReasoningOnly = await handlers.get('dsh-tavern-autoproof/proof')({ gameId: 'g-v1410', turn: 1 })
+  assert.equal(rptReasoningOnly.tier2.errorCode, 'REASONING_ONLY')
+  assert.equal(rptReasoningOnly.tier2.modelSource, 'custom')
+  assert.equal(rptReasoningOnly.tier2.bgModel, 'deepseek-rp')
+  assert.equal(rptReasoningOnly.tier2.reasoningEffort, 'low')
+
+  // 4e. CONTENT_FILTERED 精準歸類並計入 nsfwRefused + 本地兜底微修
+  curText = '這不是誰的錯，而是情難自禁，他不由自主地含住她的乳頭，一絲難以言喻的熱意順著陰道漫開。'
+  streamMode = 'content_filter'
+  const rptFiltered = await handlers.get('dsh-tavern-autoproof/proof')({ gameId: 'g-v1410', turn: 1 })
+  assert.equal(rptFiltered.tier2.errorCode, 'CONTENT_FILTERED')
+  assert.equal(rptFiltered.tier2.nsfwRefused, 1)
+  assert.equal(rptFiltered.nsfwLocalPolishedCount, 1)
+  assert.ok(!curText.includes('不由自主地'))
+
+  // 4f. 專用模型正常放行時成功改寫 NSFW
+  curText = '這不是誰的錯，而是情難自禁，他不由自主地含住她的乳頭，一絲難以言喻的熱意順著陰道漫開。'
+  streamMode = 'normal'
+  const rptOk = await handlers.get('dsh-tavern-autoproof/proof')({ gameId: 'g-v1410', turn: 1 })
+  assert.equal(rptOk.tier2.errorCode, '')
+  assert.equal(rptOk.tier2.nsfwRewritten, 1)
+  assert.equal(rptOk.tier2.modelSource, 'custom')
+})

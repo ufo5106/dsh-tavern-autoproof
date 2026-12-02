@@ -397,6 +397,13 @@ window.__ModuleLoader__.load({
       return { totalChars, statsSummary, previewText }
     }
 
+    const formatBytes = (bytes) => {
+      const n = Math.max(0, Number(bytes) || 0)
+      if (n < 1024) return `${n} B`
+      const unit = n >= 1024 * 1024 ? 1024 * 1024 : 1024
+      return `${Number((n / unit).toFixed(2))} ${unit === 1024 ? 'KiB' : 'MiB'}`
+    }
+
     function SettingsOverlay({ ui, gameId, close }) {
       ensureAutoProofStyles()
       const [loading, setLoading] = React.useState(true)
@@ -409,6 +416,10 @@ window.__ModuleLoader__.load({
       const [sampleText, setSampleText] = React.useState('')
       const [uploadedBookMeta, setUploadedBookMeta] = React.useState('')
       const [extracting, setExtracting] = React.useState(false)
+      const [hostBgModel, setHostBgModel] = React.useState('')
+      const [storageInfo, setStorageInfo] = React.useState(null)
+      const [modelCatalog, setModelCatalog] = React.useState({ supported: true, loading: false, groups: [], error: '' })
+      const [reasoningState, setReasoningState] = React.useState({ key: '', efforts: [], loading: false, error: '' })
       const fileInputRef = React.useRef(null)
 
       const runExtractStyle = async (textOverride, meta = {}) => {
@@ -484,14 +495,42 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const refreshModelCatalog = async () => {
+        setModelCatalog((prev) => ({ ...prev, loading: true, error: '' }))
+        try {
+          const res = await ui.callHost('dsh-tavern-autoproof/list-models', {})
+          setModelCatalog({
+            supported: res?.supported !== false,
+            loading: false,
+            groups: Array.isArray(res?.groups) ? res.groups : [],
+            error: res?.error || '',
+          })
+        } catch (e) {
+          setModelCatalog((prev) => ({ ...prev, loading: false, error: String(e?.message || e).slice(0, 100) }))
+        }
+      }
+
       React.useEffect(() => {
         let alive = true
         ;(async () => {
           try {
-            const res = await ui.callHost('dsh-tavern-autoproof/get-settings', { gameId })
+            const [res, modelRes] = await Promise.all([
+              ui.callHost('dsh-tavern-autoproof/get-settings', { gameId }),
+              ui.callHost('dsh-tavern-autoproof/list-models', {}).catch(() => null),
+            ])
             if (!alive) return
             setSchema(Array.isArray(res?.schema) ? res.schema : [])
             setDraft(res?.settings && typeof res.settings === 'object' ? res.settings : {})
+            setHostBgModel(res?.hostBgModel || '')
+            setStorageInfo(res?.storage || null)
+            if (modelRes) {
+              setModelCatalog({
+                supported: modelRes?.supported !== false,
+                loading: false,
+                groups: Array.isArray(modelRes?.groups) ? modelRes.groups : [],
+                error: modelRes?.error || '',
+              })
+            }
           } catch (e) {
             if (alive) setStatusMsg('讀取設定失敗：' + String(e?.message || e).slice(0, 120))
           } finally {
@@ -500,6 +539,42 @@ window.__ModuleLoader__.load({
         })()
         return () => { alive = false }
       }, [])
+
+      const selectedModelKey = (draft.customModelProvider && draft.customModelId)
+        ? JSON.stringify({ provider: draft.customModelProvider, model: draft.customModelId })
+        : ''
+
+      React.useEffect(() => {
+        if (!selectedModelKey) {
+          setReasoningState({ key: '', efforts: [], loading: false, error: '' })
+          return
+        }
+        let alive = true
+        setReasoningState({ key: selectedModelKey, efforts: [], loading: true, error: '' })
+        ;(async () => {
+          try {
+            const sel = JSON.parse(selectedModelKey)
+            const res = await ui.callHost('dsh-tavern-autoproof/model-reasoning', sel)
+            if (!alive) return
+            setReasoningState({
+              key: selectedModelKey,
+              efforts: Array.isArray(res?.efforts) ? res.efforts : [],
+              loading: false,
+              error: res?.error || '',
+            })
+          } catch (e) {
+            if (alive) {
+              setReasoningState({
+                key: selectedModelKey,
+                efforts: [],
+                loading: false,
+                error: String(e?.message || e).slice(0, 100),
+              })
+            }
+          }
+        })()
+        return () => { alive = false }
+      }, [selectedModelKey])
 
       const updateField = (key, value) => {
         setDraft((prev) => ({ ...prev, [key]: value }))
@@ -520,6 +595,7 @@ window.__ModuleLoader__.load({
             return
           }
           if (res?.settings) setDraft(res.settings)
+          if (res?.storage) setStorageInfo(res.storage)
           setStatusMsg(
             scope === 'global'
               ? '✓ 已設為全域預設（所有角色卡共用）'
@@ -542,6 +618,7 @@ window.__ModuleLoader__.load({
             return
           }
           if (res?.settings) setDraft(res.settings)
+          if (res?.storage) setStorageInfo(res.storage)
           setStatusMsg('✓ 已恢復為預設設定')
         } catch (e) {
           setStatusMsg('重設失敗：' + String(e?.message || e).slice(0, 120))
@@ -550,7 +627,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const tabFields = schema.filter((f) => (f.group || 'core') === activeTab)
+      const tabFields = schema.filter((f) => !f.hidden && (f.group || 'core') === activeTab)
 
       const renderControl = (field) => {
         const val = draft[field.key] ?? field.default
@@ -866,9 +943,165 @@ window.__ModuleLoader__.load({
                       })
                     )
                   : null,
+                activeTab === 'core'
+                  ? (() => {
+                      const flatCatalogKeys = new Set()
+                      for (const g of modelCatalog.groups) {
+                        for (const m of (g.models || [])) {
+                          flatCatalogKeys.add(JSON.stringify({ provider: g.provider, model: m.id }))
+                        }
+                      }
+                      const selectedInCatalog = !selectedModelKey || flatCatalogKeys.has(selectedModelKey)
+                      const catalogModel = selectedModelKey
+                        ? modelCatalog.groups
+                            .find((g) => g.provider === draft.customModelProvider)
+                            ?.models?.find((m) => m.id === draft.customModelId)
+                        : null
+                      const efforts = (reasoningState.key === selectedModelKey && reasoningState.efforts.length > 0)
+                        ? reasoningState.efforts
+                        : (catalogModel?.efforts || [])
+                      const savedEffort = String(draft.customModelReasoningEffort || '')
+                      const savedEffortInList = !savedEffort || efforts.some((ef) => ef.id === savedEffort)
+
+                      return h(
+                        'div',
+                        {
+                          style: {
+                            padding: '10px 12px',
+                            borderRadius: 'var(--ap-radius-md)',
+                            background: 'var(--ap-panel)',
+                            border: '1px solid var(--ap-border)',
+                            marginBottom: '8px',
+                          },
+                        },
+                        h(
+                          'div',
+                          { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' } },
+                          h(
+                            'div',
+                            { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
+                            h('span', { style: { fontSize: '13px', fontWeight: 600, color: 'var(--ap-ink)' } }, '專用校對模型與推理強度（可選）'),
+                            h('span', { className: 'ap-pill', style: { color: 'var(--ap-accent)', background: 'var(--ap-accent-soft)', borderColor: 'var(--ap-accent-border)' } }, '🔵 線上校對／萃取')
+                          ),
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              disabled: saving || modelCatalog.loading || !modelCatalog.supported,
+                              onClick: refreshModelCatalog,
+                              className: 'ap-btn',
+                              style: {
+                                padding: '3px 9px',
+                                fontSize: '11px',
+                                border: '1px solid var(--ap-border)',
+                                background: 'transparent',
+                                color: 'var(--ap-muted)',
+                              },
+                            },
+                            modelCatalog.loading ? '讀取中…' : '重新整理模型'
+                          )
+                        ),
+                        h(
+                          'div',
+                          { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' } },
+                          h(
+                            'select',
+                            {
+                              'aria-label': '專用校對模型',
+                              className: 'ap-select',
+                              disabled: saving || (!modelCatalog.supported && !selectedModelKey),
+                              value: selectedModelKey,
+                              onChange: (e) => {
+                                const val = e.target.value
+                                if (!val) {
+                                  setDraft((prev) => ({
+                                    ...prev,
+                                    customModelProvider: '',
+                                    customModelId: '',
+                                    customModelReasoningEffort: '',
+                                  }))
+                                } else {
+                                  const parsed = JSON.parse(val)
+                                  setDraft((prev) => ({
+                                    ...prev,
+                                    customModelProvider: parsed.provider,
+                                    customModelId: parsed.model,
+                                    customModelReasoningEffort: '',
+                                  }))
+                                }
+                                setStatusMsg('')
+                              },
+                              style: { flex: '2 1 220px', minWidth: '170px', padding: '6px 8px', cursor: 'pointer' },
+                            },
+                            h('option', { value: '' }, `跟隨酒館後台模型${hostBgModel ? `（目前：${hostBgModel}）` : ''}`),
+                            !selectedInCatalog
+                              ? h('option', { value: selectedModelKey }, `${draft.customModelProvider}/${draft.customModelId}（目前清單未列出）`)
+                              : null,
+                            ...modelCatalog.groups
+                              .filter((g) => (g.models || []).length > 0)
+                              .map((g) =>
+                                h(
+                                  'optgroup',
+                                  { key: g.provider, label: g.providerName || g.provider },
+                                  ...(g.models || []).map((m) => {
+                                    const val = JSON.stringify({ provider: g.provider, model: m.id })
+                                    return h('option', { key: val, value: val }, m.name || m.id)
+                                  })
+                                )
+                              )
+                          ),
+                          h(
+                            'select',
+                            {
+                              'aria-label': '專用校對模型推理強度',
+                              className: 'ap-select',
+                              disabled: saving || !selectedModelKey || (reasoningState.loading && !efforts.length && !savedEffort),
+                              value: savedEffort,
+                              onChange: (e) => updateField('customModelReasoningEffort', e.target.value),
+                              style: { flex: '1 1 130px', minWidth: '120px', padding: '6px 8px', cursor: 'pointer' },
+                            },
+                            h('option', { value: '' }, reasoningState.loading ? '讀取推理等級…' : '推理：模型預設'),
+                            !savedEffortInList
+                              ? h('option', { value: savedEffort }, `${savedEffort}（未在清單中找到）`)
+                              : null,
+                            ...efforts.map((ef) => h('option', { key: ef.id, value: ef.id }, `推理：${ef.name || ef.id}`))
+                          )
+                        ),
+                        h(
+                          'div',
+                          { style: { fontSize: '11px', color: 'var(--ap-muted)', marginTop: '6px', lineHeight: 1.45 } },
+                          modelCatalog.error
+                            ? `模型列表讀取失敗：${modelCatalog.error}`
+                            : (!modelCatalog.supported
+                              ? '目前宿主介面不支援動態列出模型，將沿用酒館設定的後台模型。'
+                              : '可為 Tier 2 局部改寫與文風萃取單獨指定無審查或關閉思考鏈的模型，不影響酒館其他功能。')
+                        )
+                      )
+                    })()
+                  : null,
                 ...tabFields.map(renderFieldRow)
               )
         ),
+        storageInfo
+          ? h(
+              'div',
+              {
+                style: {
+                  marginTop: '8px',
+                  fontSize: '11px',
+                  color: storageInfo.ratio >= 0.9
+                    ? 'var(--ap-bad)'
+                    : (storageInfo.ratio >= 0.75 ? 'var(--ap-warn)' : 'var(--ap-muted)'),
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  gap: '8px',
+                  flexWrap: 'wrap',
+                },
+              },
+              h('span', null, `💾 插件儲存：${formatBytes(storageInfo.usedBytes)} / ${formatBytes(storageInfo.maxBytes)}（${Math.round((storageInfo.ratio || 0) * 100)}%）`),
+              h('span', null, `已保存 ${storageInfo.savedCardCount || 0} 張角色卡文風${storageInfo.ratio >= 0.75 ? ' · 超限時將自動優先清理舊輪統計' : ''}`)
+            )
+          : null,
         statusMsg
           ? h(
               'div',
@@ -1653,6 +1886,22 @@ window.__ModuleLoader__.load({
             ].join(' · ')
           )
         )
+        if (report.tier2.bgModel) {
+          const srcLabel = report.tier2.modelSource === 'custom'
+            ? '（插件專用）'
+            : (report.tier2.modelSource === 'host' ? '（跟隨酒館後台）' : '')
+          const effLabel = report.tier2.reasoningEffort ? ` · 推理=${report.tier2.reasoningEffort}` : ''
+          rows.push(item('Tier 2 使用模型', `${report.tier2.bgModel}${srcLabel}${effLabel}`))
+        }
+        if (report.tier2.errorCode === 'REASONING_ONLY') {
+          rows.push(
+            item(
+              '純思考無正文提醒',
+              '所選校對模型將輸出額度全耗在思考過程，建議到「校對設定」調低推理強度（如 low／minimal）或改用非推理模型。',
+              'var(--ap-warn)'
+            )
+          )
+        }
         if (report.tier2.route) {
           const routeName = report.tier2.route === 'tool' ? '工具調用' : report.tier2.route === 'tool_then_text' ? '工具調用（失敗退回文字）' : '一般文字'
           const fb = report.tier2.routeFallbacks ? `，退回文字 ${report.tier2.routeFallbacks} 次` : ''

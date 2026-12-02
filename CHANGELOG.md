@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.41.0
+
+### Feature：借鑑 STcontext 強化架構（獨立模型解耦、結構化錯誤／純思考偵測、存儲容量保護）
+- **獨立校對模型與推理強度選擇 (`customModelProvider` / `customModelId` / `customModelReasoningEffort`)**：
+  - 新增 `dsh-tavern-autoproof/list-models` 與 `dsh-tavern-autoproof/model-reasoning` RPC 介面（嚴格過濾支援文本輸入的模型，絕不暴露服務商憑證／金鑰），並在「校對設定」核心分頁提供分組選單與推理強度選擇器。
+  - `proofTurn`（Tier 2 校對）與 `extract-style`（文風萃取）透過 `resolveProofModel()` 優先使用專用校對模型與推理強度，未設定時無縫跟隨酒館後台模型 (`backgroundModel`)，並於報告頁與日誌標註實際使用模型來源與推理等級。
+- **結構化模型錯誤分類與純思考無正文偵測 (`classifyModelFailure` / `callHostModel`)**：
+  - `callHostModel` 串流改依 `chunk.index` 分桶組裝正文與工具參數，並監聽 `reasoning-delta`／`reasoning` 區塊，精準捕捉「只思考未吐正文（`REASONING_ONLY`）」並在報告頁顯示調降推理強度建議。
+  - 統一歸類 `CONTENT_FILTERED`（含 `data_inspection_failed` 與 `finishReason: content_filter`）、`OUTPUT_LIMIT`、`CONTEXT_OVERFLOW`、`MODEL_GONE`（410/404）、`AUTH_FAILED`（401）、`QUOTA_EXCEEDED`、`RATE_LIMITED`（429）、`REQUEST_TIMEOUT`、`TOOL_PROTOCOL`、`PROVIDER_UNAVAILABLE`（5xx）與 `NETWORK_ERROR`，其中 `CONTENT_FILTERED` 自動計入 `nsfwRefused` 並觸發純本地兜底微修。
+- **插件存儲容量監控與冷資料保護 (`getPluginDataLimits` / `prunePluginDataToBudget` / `getStorageStatus`)**：
+  - 讀取宿主 `ctx.tavern.getPluginDataLimits()`（舊宿主預設 250 KiB），於「校對設定」面板即時顯示已用空間與已保存角色卡文風數量。
+  - 寫入 `savePluginData` 前先檢查容量預算；接近上限時優先淘汰最久未使用的 `styleHistory`（與可重建的 `hostBaselineByGame`），**完整保護所有 `settingsByCard`／`settingsByGame`／`globalSettings` 文風精華不遺失**；若設定自身仍超限則回滾記憶體狀態並回報清楚容量提示。
+
 ## 1.40.3
 
 ### Bugfix：全鏈路深度體檢修復（管線斷鏈、雙設定衝突、工具回退重發、開場誤判與前端體驗）
