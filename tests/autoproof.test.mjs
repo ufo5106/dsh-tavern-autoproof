@@ -2567,7 +2567,11 @@ test('v1.42.0 模組拆分、版本號單一來源、統一 Tier 1 管線與 tur
       async editTurn({ text }) { curText = text; return { textVersion: 'v2', text } },
     },
   })
+  assert.ok(capturedGameSettings.title.length <= 20, 'gameSettings.title 不得超過 DSH Tavern 20 字上限')
   assert.ok(capturedGameSettings.title.includes(`v${pkg.version}`))
+  for (const field of capturedGameSettings.fields) {
+    assert.ok(field.label.length <= 40, `field ${field.key} label 不得超過 40 字`)
+  }
   const gs = await handlers.get('dsh-tavern-autoproof/get-settings')({ gameId: 'g-1420' })
   assert.equal(gs.pluginVersion, pkg.version)
   const injectedText = await turnSectionProvider.text({ gameId: 'g-1420' })

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.42.1
+
+### Bugfix：修復宿主 `gameSettings.title` 超出 20 字上限導致插件啟動失敗
+- 修復 [index.mjs](index.mjs) 中 `ctx.tavern.gameSettings({ title })` 在版號升為三位數後產生 `'澄文 · AutoProof v1.42.0'`（22 字 > 宿主上限 20 字），造成插件在啟動階段拋出 `title 最多 20 字` 並未註冊 `get-settings` 等 `handle` 的問題；改為 `` `澄文 · 校對 v${PLUGIN_VERSION}`.slice(0, 20) ``（13 字，附單元測試嚴格把關）。
+- 同時為 `apply(ctx)` 掛上 Cordis `ctx.on('dispose', disposePlugin)` 冪等釋放鉤子，確保熱重載與卸載穩定。
+
 ## 1.42.0
 
 ### Feature & Refactor：工具殘片守門、跨插件併發安全、管線統一與架構模組拆分

@@ -1976,9 +1976,9 @@ export function apply(ctx) {
     })
   }
 
-  // 宿主 gameSettings 上限為 1–20 項；此處保留核心 12 項，完整分頁設定與 ? 說明請使用輸入列「校對設定」面板
+  // 宿主 gameSettings title 上限 20 字、fields 1–20 項；完整分頁設定與 ? 說明請使用輸入列「校對設定」面板
   track(ctx.tavern.gameSettings({
-    title: `澄文 · AutoProof v${PLUGIN_VERSION}`,
+    title: `澄文 · 校對 v${PLUGIN_VERSION}`.slice(0, 20),
     fields: [
       { key: 'enabled', type: 'boolean', label: '自動校對', description: '每輪生成後檢查可見正文；修正常見簡繁混用、英文殘留並對高可信候選做局部校對。完整分項設定與 ? 說明請點輸入列「校對設定」。', default: true },
       {
@@ -3893,7 +3893,10 @@ export function apply(ctx) {
     return { ok: true }
   }))
 
-  return () => {
+  let disposed = false
+  const disposePlugin = () => {
+    if (disposed) return
+    disposed = true
     for (const dispose of disposers.splice(0)) {
       try { dispose() } catch {}
     }
@@ -3917,6 +3920,10 @@ export function apply(ctx) {
     pluginDataReady = false
     pluginDataLoadPromise = null
   }
+  if (typeof ctx.on === 'function') {
+    try { ctx.on('dispose', disposePlugin) } catch {}
+  }
+  return disposePlugin
 }
 
 export default { name, inject, apply }
