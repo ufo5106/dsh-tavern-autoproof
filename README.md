@@ -168,4 +168,6 @@ node --test tests/*.test.mjs
 - [taxueseek/plainspoken-writing](https://github.com/taxueseek/plainspoken-writing)：AI 味濃度抵銷引擎、200 字滑窗、無損廢話預清理、口語不完美保護與承諾保真守門。
 - [Nanako0129/sepia](https://github.com/Nanako0129/sepia)：中文語氣詞與雙音節動詞基準、敘事結構糾偏設計。
 - **修辭骨架分群與元文本守門思路**：借鑑自 `ProsePolisher`（修辭模板分群＋時間指數衰減冷卻）與 `oh-story-claudecode`（後設／字數／OOC 洩漏清理與半截斷尾檢測）。
+- [koabop/dsh-tavern-STcontext](https://github.com/koabop/dsh-tavern-STcontext)：獨立校對模型與推理強度選擇、結構化錯誤分類／純思考無正文偵測，以及插件存儲容量預算保護設計。
+- [bigmalove/dsh-tavern-tool-trace-cleaner](https://github.com/bigmalove/dsh-tavern-tool-trace-cleaner)：正文工具殘片與過程過渡句保守清理、`editTurn` 顯式 `polish: false`、熱重載生命週期清理與 `onGameSettingsChanged` 同步思路。
 - **無微調方法與宿主環境**：`RoleRAG`（實體規範化錨定）、`PersonaForge`（角色認知與台詞邊界分離）、`Verbalized Sampling`（ICML 2026 免訓練去模式坍塌）、`StoryScope`（敘事結構指紋）及 [DSH Tavern](https://github.com/flizzywine/dsh-tavern)。

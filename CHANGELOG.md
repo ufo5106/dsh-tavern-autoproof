@@ -3,7 +3,7 @@
 ## 1.42.0
 
 ### Feature & Refactor：工具殘片守門、跨插件併發安全、管線統一與架構模組拆分
-- **擴充 `metaLeakGuard` 覆蓋工具調用殘片（借鑑 `dsh-tavern-tool-trace-cleaner`）**：
+- **擴充 `metaLeakGuard` 覆蓋工具調用殘片**：
   - [local-rules.mjs](lib/local-rules.mjs) 新增 `TOOL_XML_TRACE_PATTERNS`、`FENCED_TOOL_JSON_RE`、`TOOL_META_PREFIX_LINE_RE`、`isFencedToolJsonBlock()` 與 `isProtectedToolTraceHtml()`，於本地 0-Token 清理 `<tool_call>`／`<function_calls>`／`<invoke>`／`<skill_content>`、fenced 工具 JSON 塊與開頭過程過渡句（跳過引號對白，並附全空護欄防誤清整段）；帶屬性 HTML 工具標籤則保守不刪改並於報告提示診斷。
 - **跨插件 `onTurnSettled` 併發重排 ＋ `editTurn(..., { polish: false })`**：
   - [index.mjs](index.mjs) 新增 `runningVersion`／`pendingSettled`／`requeueCounts`（上限 2 次），當 `proofTurn` 執行期間其他插件先行更新 `textVersion` 或造成版本衝突時，自動排入最新版重校並濾除自寫回循環；全部 `editTurn` 寫回與一鍵還原皆顯式帶 `polish: false`。
@@ -17,7 +17,7 @@
 
 ## 1.41.0
 
-### Feature：借鑑 STcontext 強化架構（獨立模型解耦、結構化錯誤／純思考偵測、存儲容量保護）
+### Feature：獨立模型解耦、結構化錯誤／純思考偵測與存儲容量保護
 - **獨立校對模型與推理強度選擇 (`customModelProvider` / `customModelId` / `customModelReasoningEffort`)**：
   - 新增 `dsh-tavern-autoproof/list-models` 與 `dsh-tavern-autoproof/model-reasoning` RPC 介面（嚴格過濾支援文本輸入的模型，絕不暴露服務商憑證／金鑰），並在「校對設定」核心分頁提供分組選單與推理強度選擇器。
   - `proofTurn`（Tier 2 校對）與 `extract-style`（文風萃取）透過 `resolveProofModel()` 優先使用專用校對模型與推理強度，未設定時無縫跟隨酒館後台模型 (`backgroundModel`)，並於報告頁與日誌標註實際使用模型來源與推理等級。
