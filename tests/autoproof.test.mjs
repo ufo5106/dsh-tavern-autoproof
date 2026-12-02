@@ -1622,3 +1622,292 @@ test('callHostModel 使用隔離的 plugin sessionId 避免觸發 DSH Tavern 前
     assert.ok(req.system.trim().length > 0)
   }
 })
+
+test('v1.40.2 NSFW 拒答攔截、通用本地微修、批次隔離與 bypass_local 診斷', async () => {
+  const {
+    isModelRefusalText,
+    validateTier2Rewrite,
+    surgicalPolishParagraph,
+  } = __test
+
+  // 1. 模型拒答偵測與守門（含 guardLevel: 'off'）
+  const origNsfw = '他撫過她敏感的鎖骨與乳頭，動作放慢了些。'
+  const cnRefusal = '抱歉，我無法處理或改寫包含露骨性描寫的成人內容。'
+  const enRefusal = "I'm sorry, I cannot assist with sexually explicit content due to safety guidelines."
+  const normalDialogue = '他低聲道：「抱歉，這件事我無法答應你。」'
+  assert.equal(isModelRefusalText(cnRefusal, origNsfw), true)
+  assert.equal(isModelRefusalText(enRefusal, origNsfw), true)
+  assert.equal(isModelRefusalText(normalDialogue, origNsfw), false)
+  assert.equal(validateTier2Rewrite(origNsfw, cnRefusal, 'off').reason, 'model-refusal')
+  assert.equal(validateTier2Rewrite(origNsfw, enRefusal, 'off').reason, 'model-refusal')
+  assert.equal(validateTier2Rewrite(origNsfw, normalDialogue, 'off').ok, true)
+
+  // 2. 通用確定性本地微修（保留引號對白與露骨詞，消除旁邊 AI 腔）
+  const rawPolish = '與此同時，他不由自主地伸手按住她的腰，一絲難以言喻的快感竄起，他情不自禁地低頭含住她的乳頭，又微微發顫地舔過，微微貼近耳畔，指腹一下一下地揉弄，腰間力道一陣一陣地收緊，推到極致的境界也帶來極致的愉悅，她低喘：「別這樣……極致的感覺太過頭了……」\n'
+  const stdPolished = surgicalPolishParagraph(rawPolish, 'standard')
+  assert.ok(stdPolished.startsWith('同時，'))
+  assert.ok(!stdPolished.includes('不由自主地'))
+  assert.ok(!stdPolished.includes('情不自禁地'))
+  assert.ok(!stdPolished.includes('一絲難以言喻的'))
+  assert.ok(stdPolished.includes('一絲快感'))
+  assert.ok(stdPolished.includes('乳頭'))
+  assert.ok(stdPolished.includes('到極致的境界'))
+  assert.ok(!stdPolished.includes('帶來極致的愉悅'))
+  assert.ok(stdPolished.includes('「別這樣……極致的感覺太過頭了……」'))
+  assert.ok(stdPolished.endsWith('\n'))
+  assert.equal((stdPolished.match(/微微/g) || []).length, 1)
+  assert.ok(stdPolished.includes('一下一下') && stdPolished.includes('一陣陣'))
+
+  const aggPolished = surgicalPolishParagraph(rawPolish, 'aggressive')
+  assert.ok(aggPolished.includes('一下下') && aggPolished.includes('一陣陣'))
+
+  // 3. send_all + batch 模式：NSFW 段落應從安全批次隔離，且區分拒答／原樣未改／兜底
+  for (const scenario of ['refusal', 'unchanged']) {
+    const handlers = new Map()
+    const seenPrompts = []
+    let curText = [
+      '這不是他的錯，而是局勢逼人，他低頭看著桌上的舊名冊。',
+      '這並非她的選擇，而是無可奈何的退讓，她把信紙收進袖口。',
+      '這不是誰的錯，而是情難自禁，他不由自主地含住她的乳頭，一絲難以言喻的熱意順著陰道漫開。',
+    ].join('\n')
+    let curVer = 'v1'
+
+    apply({
+      _disableLog: true,
+      llm: {
+        async prepareCall() {
+          return {
+            config: {},
+            async *stream(req) {
+              const userText = req.messages?.[0]?.content?.[0]?.text || ''
+              seenPrompts.push(userText)
+              if (userText.includes('【批次局部校對')) {
+                yield {
+                  type: 'text-delta',
+                  text: '[1]\n局勢逼著他走這一步，他低頭翻過桌上的舊名冊。\n\n[2]\n無奈之下她只好退讓，順手把信紙塞進袖口。',
+                }
+              } else if (scenario === 'refusal') {
+                yield {
+                  type: 'text-delta',
+                  text: '抱歉，我無法處理或改寫包含露骨性描寫的成人內容。',
+                }
+              } else {
+                // verbatim unchanged
+                yield {
+                  type: 'text-delta',
+                  text: '這不是誰的錯，而是情難自禁，他不由自主地含住她的乳頭，一絲難以言喻的熱意順著陰道漫開。',
+                }
+              }
+            },
+          }
+        },
+      },
+      tavern: {
+        apiVersion: 11,
+        gameSettings() {},
+        turnSection() {},
+        onTurnSettled() {},
+        onTimelineChanged() {},
+        onGameRemoved() {},
+        handle(name, fn) { handlers.set(name, fn) },
+        async backgroundModel() { return { provider: 'mock', model: 'glm-5.3-flash' } },
+        async getGameSettings() {
+          return {
+            enabled: true,
+            tier2: true,
+            nsfwRouting: 'send_all',
+            tier2BatchMode: 'batch',
+            tier2Route: 'text',
+            mode: 'standard',
+            script: 'trad',
+          }
+        },
+        async getCard() { return { name: '測試卡', description: '繁體故事。' } },
+        async getTurnState() { return { turn: 1 } },
+        async getTurn({ turn }) { return { turn, textVersion: curVer, rawText: curText } },
+        async readTurnData() { return null },
+        async saveTurnData() {},
+        async editTurn({ text }) { curText = text; curVer = 'v2'; return { textVersion: curVer, text } },
+      },
+    })
+
+    const rpt = await handlers.get('dsh-tavern-autoproof/proof')({ gameId: `g-${scenario}`, turn: 1 })
+    assert.equal(rpt.tier2.batchCalls, 1)
+    assert.equal(rpt.tier2.nsfwAttempted, 1)
+    assert.equal(rpt.tier2.nsfwIsolated, 1)
+    assert.equal(rpt.tier2.fallbackSingles, 0)
+    assert.ok(seenPrompts.some(p => p.includes('【批次局部校對') && !p.includes('乳頭')))
+    if (scenario === 'refusal') {
+      assert.equal(rpt.tier2.nsfwRefused, 1)
+      assert.equal(rpt.tier2.refusedCount, 1)
+      assert.equal(rpt.tier2.nsfwRewritten, 0)
+      assert.equal(rpt.nsfwLocalPolishedCount, 1)
+      assert.ok(!curText.includes('抱歉，我無法'))
+      assert.ok(!curText.includes('不由自主地'))
+      assert.ok(curText.includes('一絲熱意'))
+    } else {
+      assert.equal(rpt.tier2.nsfwUnchanged, 1)
+      assert.equal(rpt.tier2.nsfwRewritten, 0)
+    }
+  }
+
+  // 4. bypass_local 模式：NSFW 段落留守本地並套用通用微修＋記入 diffs
+  {
+    const handlers = new Map()
+    let llmCalled = 0
+    let curText = '這不是誰的錯，而是情難自禁，他不由自主地含住她的乳頭，一絲難以言喻的熱意漫開。'
+    let curVer = 'v1'
+    apply({
+      _disableLog: true,
+      llm: {
+        async prepareCall() {
+          llmCalled += 1
+          return { config: {}, async *stream() {} }
+        },
+      },
+      tavern: {
+        apiVersion: 11,
+        gameSettings() {},
+        turnSection() {},
+        onTurnSettled() {},
+        onTimelineChanged() {},
+        onGameRemoved() {},
+        handle(name, fn) { handlers.set(name, fn) },
+        async backgroundModel() { return { provider: 'mock', model: 'glm-5.3-flash' } },
+        async getGameSettings() {
+          return { enabled: true, tier2: true, nsfwRouting: 'bypass_local', mode: 'standard', script: 'trad' }
+        },
+        async getCard() { return { name: '測試卡', description: '繁體故事。' } },
+        async getTurnState() { return { turn: 1 } },
+        async getTurn({ turn }) { return { turn, textVersion: curVer, rawText: curText } },
+        async readTurnData() { return null },
+        async saveTurnData() {},
+        async editTurn({ text }) { curText = text; curVer = 'v2'; return { textVersion: curVer, text } },
+      },
+    })
+    const rpt = await handlers.get('dsh-tavern-autoproof/proof')({ gameId: 'g-bypass', turn: 1 })
+    assert.equal(llmCalled, 0)
+    assert.equal(rpt.nsfwBypassedCount, 1)
+    assert.equal(rpt.nsfwLocalPolishedCount, 1)
+    assert.equal(rpt.tier2.nsfwRewritten, 0)
+    assert.ok(!curText.includes('不由自主地'))
+    assert.ok(curText.includes('一絲熱意'))
+    assert.ok(rpt.diffs.some(d => d.reasons.includes('NSFW 本地精修')))
+  }
+})
+
+test('v1.40.2 插件設定與萃取文風跨重啟、併發啟動及新會話同角色卡持久化', async () => {
+  // 模擬磁碟 plugin-data 儲存
+  let diskData = {
+    styleHistory: {},
+    globalSettings: { mode: 'aggressive', nsfwRouting: 'send_all' },
+    settingsByGame: {},
+    settingsByCard: {
+      'name:小龍女': {
+        mode: 'standard',
+        nsfwRouting: 'send_all',
+        styleCardText: '既有小龍女文風卡',
+      },
+    },
+  }
+  let saveCalls = 0
+  let shouldFailSave = false
+
+  const makeMockCtx = ({ cardName = '小龍女', cardId = '' } = {}) => {
+    const handlers = new Map()
+    let onRemovedCb = null
+    let turnSectionFn = null
+    apply({
+      _disableLog: true,
+      tavern: {
+        apiVersion: 11,
+        gameSettings() {},
+        turnSection(sec) { turnSectionFn = sec.text },
+        onTurnSettled() {},
+        onTimelineChanged() {},
+        onGameRemoved(cb) { onRemovedCb = cb },
+        handle(name, fn) { handlers.set(name, fn) },
+        async readPluginData() {
+          // 刻意延遲 25ms，測試啟動併發呼叫是否會覆蓋既有磁碟設定
+          await new Promise((r) => setTimeout(r, 25))
+          return structuredClone(diskData)
+        },
+        async savePluginData({ data }) {
+          await new Promise((r) => setTimeout(r, 10))
+          if (shouldFailSave) throw new Error('disk full')
+          saveCalls += 1
+          diskData = structuredClone(data)
+        },
+        async getGameSettings() { return {} },
+        async getCard() { return { ...(cardId ? { id: cardId } : {}), name: cardName, description: '繁體人物卡。' } },
+        async getTurnState() { return { turn: 1 } },
+        async getTurn({ turn }) { return { turn, textVersion: 'v1', rawText: '屋裡安靜下來。' } },
+        async readTurnData() { return null },
+        async saveTurnData() {},
+        async editTurn({ text }) { return { textVersion: 'v2', text } },
+      },
+    })
+    return { handlers, getRemovedCb: () => onRemovedCb, getTurnSection: () => turnSectionFn }
+  }
+
+  // 1. 啟動期間同時觸發 turnSection / onGameRemoved / get-settings，不應把既有的 settingsByCard 與 globalSettings 洗掉
+  const boot1 = makeMockCtx({ cardName: '小龍女' })
+  const [gsConcurrent] = await Promise.all([
+    boot1.handlers.get('dsh-tavern-autoproof/get-settings')({ gameId: 'session-old-1' }),
+    boot1.getTurnSection()({ gameId: 'session-old-1' }),
+    boot1.getRemovedCb()({ gameId: 'session-other-deleted' }),
+  ])
+  assert.equal(gsConcurrent.settings.styleCardText, '既有小龍女文風卡')
+  assert.equal(gsConcurrent.settings.nsfwRouting, 'send_all')
+  assert.equal(diskData.globalSettings.mode, 'aggressive')
+  assert.equal(diskData.settingsByCard['name:小龍女'].styleCardText, '既有小龍女文風卡')
+
+  // 2. 儲存本角色卡萃取文風（測試 savePluginData 被真正 await 與失敗回傳）
+  const boot2 = makeMockCtx({ cardName: '測試角色卡', cardId: 'card-abc-001' })
+  shouldFailSave = true
+  const failSaveRes = await boot2.handlers.get('dsh-tavern-autoproof/save-settings')({
+    gameId: 'session-card-1',
+    scope: 'game',
+    settings: {
+      nsfwRouting: 'send_all',
+      tier2Route: 'tool_then_text',
+      styleCardText: '【量化節奏基準】短句佔比55%。簡潔克制。',
+      sampleAnchorsText: '[日常過場] 茶杯落在桌上，只響了一聲。',
+      characterVoices: '韓立 | 語氣=沉穩少言 | 口頭禪=且慢',
+    },
+  })
+  assert.equal(failSaveRes.ok, false)
+  assert.ok(failSaveRes.error.includes('disk full'))
+
+  shouldFailSave = false
+  const beforeSaves = saveCalls
+  const okSaveRes = await boot2.handlers.get('dsh-tavern-autoproof/save-settings')({
+    gameId: 'session-card-1',
+    scope: 'game',
+    settings: {
+      nsfwRouting: 'send_all',
+      tier2Route: 'tool_then_text',
+      styleCardText: '【量化節奏基準】短句佔比55%。簡潔克制。',
+      sampleAnchorsText: '[日常過場] 茶杯落在桌上，只響了一聲。',
+      characterVoices: '韓立 | 語氣=沉穩少言 | 口頭禪=且慢',
+    },
+  })
+  assert.equal(okSaveRes.ok, true)
+  assert.equal(okSaveRes.savedCardName, '測試角色卡')
+  assert.equal(saveCalls, beforeSaves + 1)
+  assert.equal(diskData.settingsByCard['id:card-abc-001'].styleCardText, '【量化節奏基準】短句佔比55%。簡潔克制。')
+
+  // 3. 模擬重開酒館（全新 apply 實例）：舊會話 gameId 與同角色卡新會話 gameId 都能讀回萃取文風
+  const bootAfterRestart = makeMockCtx({ cardName: '測試角色卡', cardId: 'card-abc-001' })
+  const sameSessionRes = await bootAfterRestart.handlers.get('dsh-tavern-autoproof/get-settings')({ gameId: 'session-card-1' })
+  assert.equal(sameSessionRes.hasGameOverride, true)
+  assert.equal(sameSessionRes.settings.styleCardText, '【量化節奏基準】短句佔比55%。簡潔克制。')
+  assert.equal(sameSessionRes.settings.sampleAnchorsText, '[日常過場] 茶杯落在桌上，只響了一聲。')
+  assert.equal(sameSessionRes.settings.characterVoices, '韓立 | 語氣=沉穩少言 | 口頭禪=且慢')
+  assert.equal(sameSessionRes.settings.nsfwRouting, 'send_all')
+
+  const newSessionSameCardRes = await bootAfterRestart.handlers.get('dsh-tavern-autoproof/get-settings')({ gameId: 'session-card-new-999' })
+  assert.equal(newSessionSameCardRes.hasGameOverride, true)
+  assert.equal(newSessionSameCardRes.settings.styleCardText, '【量化節奏基準】短句佔比55%。簡潔克制。')
+  assert.equal(newSessionSameCardRes.settings.nsfwRouting, 'send_all')
+})

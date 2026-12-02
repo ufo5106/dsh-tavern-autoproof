@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.40.2
+
+### Bugfix：NSFW 校對全鏈路修復 ＋ 文風萃取「保存至本角色卡」重啟持久化修復
+- **根治 NSFW 內容原樣照搬與分流盲區 (`surgicalPolishParagraph` / `isModelRefusalText` / 批次隔離)**：
+  - 重寫 `surgicalPolishParagraph` 為通用確定性純本地微修器（切分旁白與引號對白，僅潤飾旁白）：支援清除邊界廢話起手、量詞後空泛修飾殼（「一絲難以言喻的…」）、空洞「極致的」、機械反射副詞（「不由自主地／情不自禁地／下意識地」）、同段重複「微微／輕輕／緩緩」、過密「一X一X」疊詞壓縮與句首轉折膠水殼，讓 `bypass_local` 与本地兜底真正發揮作用且 100% 保留對白與成人詞彙。
+  - 批次模式 (`batch`) 下自動將含露骨詞段落從 5 段安全批次中隔離出來獨立單段送審 (`nsfwIsolated`)，避免單段 NSFW 敏感拖垮整批或混批未改。
+  - 新增 `isModelRefusalText` 並接入 `validateTier2Rewrite`（即使 `hallucinationGuard: 'off'` 亦強制攔截中英文審查拒答模板，防止拒答覆蓋正文），失敗時自動觸發純本地兜底精修。
+  - 拆清統計口徑：`nsfwRewritten` 僅計入 Tier 2 成功改寫段數，新增 `nsfwAttempted`、`nsfwIsolated`、`nsfwRefused`、`nsfwUnchanged`、`nsfwLocalPolishedCount` 並在報告介面 (`client.js`) 顯示明確分流／拒答／原樣未改診斷提醒。
+- **修復文風萃取「儲存至本角色卡」重開酒館後遺失 (`index.mjs` / `client.js`)**：
+  - 修復 `ensureStyleHistoryLoaded()` 在 `readPluginData()` 尚未返回前就同步設為已載入、導致啟動併發呼叫 (`turnSection` / `tick` / `onGameRemoved`) 讀到空設定並以空物件反寫覆蓋磁碟檔的競態問題；改採單飛載入鎖 (`pluginDataLoadPromise`) 與載入未就緒寫入保護，失敗時可重試且絕不覆蓋既有檔案。
+  - 序列化並真正 `await` `persistStyleHistory()` 寫入佇列；`save-settings` / `reset-settings` 若寫入失敗會明確回傳錯誤給前端提示，不再靜默成功。
+  - 新增以穩定角色卡識別碼／名稱為鍵的 `settingsByCard` 雙鍵持久化（跨重啟與新建會話仍能自動帶回該角色卡的文風卡、寫作範例、角色聲紋與 `nsfwRouting` 等設定），且 `onGameRemoved` 刪除單一會話時不再清掉角色卡層級設定。
+
 ## 1.40.1
 
 ### Bugfix：修復 DSH Tavern v3.5+ 下 Tier 2 與文風萃取報 400 錯誤

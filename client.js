@@ -515,8 +515,16 @@ window.__ModuleLoader__.load({
             settings: draft,
             scope,
           })
+          if (res?.ok === false) {
+            setStatusMsg('儲存失敗：' + String(res.error || '寫入插件資料失敗'))
+            return
+          }
           if (res?.settings) setDraft(res.settings)
-          setStatusMsg(scope === 'global' ? '✓ 已設為全域預設（所有角色卡共用）' : '✓ 已儲存至本角色卡')
+          setStatusMsg(
+            scope === 'global'
+              ? '✓ 已設為全域預設（所有角色卡共用）'
+              : `✓ 已儲存至本角色卡${res?.savedCardName ? `（${res.savedCardName}）` : ''}`
+          )
         } catch (e) {
           setStatusMsg('儲存失敗：' + String(e?.message || e).slice(0, 120))
         } finally {
@@ -529,6 +537,10 @@ window.__ModuleLoader__.load({
         setStatusMsg('')
         try {
           const res = await ui.callHost('dsh-tavern-autoproof/reset-settings', { gameId, scope: 'game' })
+          if (res?.ok === false) {
+            setStatusMsg('重設失敗：' + String(res.error || '寫入插件資料失敗'))
+            return
+          }
           if (res?.settings) setDraft(res.settings)
           setStatusMsg('✓ 已恢復為預設設定')
         } catch (e) {
@@ -1247,6 +1259,19 @@ window.__ModuleLoader__.load({
         item('對話伴隨動作比例', m.dialogueActionRatio != null ? `${Math.round(m.dialogueActionRatio * 100)}%` : '-'),
       ]
 
+      if (report.nsfwRouting === 'bypass_local' && (report.nsfwBypassedCount || 0) > 0) {
+        const localDone = report.nsfwLocalPolishedCount || 0
+        rows.splice(
+          2,
+          0,
+          item(
+            'NSFW 分流提醒',
+            `本輪有 ${report.nsfwBypassedCount} 段含露骨詞已留守本地（未送 Tier 2 模型，僅本地微修 ${localDone} 段）。若希望由模型潤飾露骨段落，請到「校對設定」將 NSFW 分流改為「全部送交 Tier 2」並搭配「工具調用（失敗退回文字）」。`,
+            'var(--ap-warn)'
+          )
+        )
+      }
+
       if (report.quoteConverted > 0) {
         rows.push(item('雙向引號規範化', `已統一 ${report.quoteConverted} 處引號`))
       }
@@ -1612,8 +1637,49 @@ window.__ModuleLoader__.load({
           rows.push(item('Tier 2 輸出方式', routeName + fb))
           rows.push(item('改寫成功 / 有改動 / 失敗', `${report.tier2.applied ?? 0} / ${report.tier2.changed ?? 0} / ${(report.tier2.failedSegments || []).length} 段`))
         }
-        if (report.tier2.nsfwRewritten != null) {
-          rows.push(item('含露骨詞段落改寫成功', `${report.tier2.nsfwRewritten} 段`))
+        const nsfwAtt = report.tier2.nsfwAttempted || 0
+        const nsfwRew = report.tier2.nsfwRewritten || 0
+        const nsfwUnc = report.tier2.nsfwUnchanged || 0
+        const nsfwRef = report.tier2.nsfwRefused || 0
+        const nsfwIso = report.tier2.nsfwIsolated || 0
+        if (nsfwAtt > 0) {
+          const isoTxt = nsfwIso > 0 ? `（批次隔離單送 ${nsfwIso} 段）` : ''
+          rows.push(
+            item(
+              '含露骨詞段落',
+              `已送審 ${nsfwAtt} 段${isoTxt}｜改寫成功 ${nsfwRew} / 原樣未改 ${nsfwUnc} / 拒答攔截 ${nsfwRef}`
+            )
+          )
+        } else if (report.tier2.nsfwRewritten != null) {
+          rows.push(item('含露骨詞段落改寫成功', `${nsfwRew} 段`))
+        }
+        if (report.nsfwRouting === 'send_all' && nsfwRef > 0) {
+          const localFb = report.nsfwLocalPolishedCount || 0
+          rows.push(
+            item(
+              'NSFW 模型拒答／審查攔截',
+              `有 ${nsfwRef} 段露骨內容遭後台模型拒答或審查攔截${localFb > 0 ? `（已自動執行本地兜底微修 ${localFb} 段）` : '（已保留原文防覆蓋）'}，建議切換「工具調用 submit_proofread」或改用無審查／破限模型。`,
+              'var(--ap-warn)'
+            )
+          )
+        }
+        if (report.nsfwRouting === 'send_all' && nsfwUnc > 0 && nsfwRew === 0) {
+          rows.push(
+            item(
+              'NSFW 原樣未改提示',
+              `後台模型已接收 ${nsfwUnc} 段露骨段落但原文照抄返回（無實質改動），建議改用「工具調用（失敗退回文字）」或將校對力道調為「積極模式」。`,
+              'var(--ap-warn)'
+            )
+          )
+        }
+        if (report.nsfwRouting === 'send_all' && report.tier2.route === 'text' && nsfwAtt > 0 && nsfwRew === 0) {
+          rows.push(
+            item(
+              'NSFW 通道建議',
+              '目前使用「一般文字」通道且露骨段落 0 段改寫成功，建議在「校對設定」將「Tier 2 輸出方式」改為「工具調用（失敗退回文字）」以提升通過率。',
+              'var(--ap-warn)'
+            )
+          )
         }
       } else {
         const skipMap = {
@@ -1651,6 +1717,8 @@ window.__ModuleLoader__.load({
         const pills = []
         if ((report.tier2?.batchCalls || 0) > 0) pills.push(`${report.tier2.batchCalls} 批合併`)
         if ((report.tier2?.skippedLowSignal || 0) > 0) pills.push(`略過空轉 ${report.tier2.skippedLowSignal} 段`)
+        if ((report.nsfwBypassedCount || 0) > 0) pills.push(`NSFW留本地 ${report.nsfwBypassedCount}段`)
+        if ((report.tier2?.nsfwIsolated || 0) > 0) pills.push(`NSFW隔離單送 ${report.tier2.nsfwIsolated}段`)
         if ((f?.metaLeakRemovedCount || 0) > 0) pills.push(`清理出戲行 ${f.metaLeakRemovedCount}`)
         if (report.reverted) pills.push('已還原鎖定')
         else if (report.canUndo) pills.push('可一鍵還原')

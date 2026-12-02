@@ -18,6 +18,7 @@ import {
   scanWebNovelAiTells,
   analyzeLocalNovelHealth,
   isSensitiveNsfwSegment,
+  isModelRefusalText,
   isDialogueProtectedParagraph,
   validateTier2Rewrite,
   locateParagraphIssues,
@@ -1594,58 +1595,97 @@ export function surgicalPolishParagraph(line, mode = 'standard') {
   let body = String(line ?? '').replace(/\n+$/, '')
   if (!body || isProtectedLine(body)) return line
 
-  // 1. 對舉句式局部收斂（保留重要反轉如「不是被人埋的，是它自己要往上來」，收斂瑣碎方向／動作解釋型對舉）
-  body = body.replace(
-    /拽著那線氣往一個方向偏，偏的方向不是井心，是井壁。/g,
-    '拽著那線氣往井壁方向偏去。'
-  )
-  body = body.replace(
-    /退的時候不是往井裡落，是往井外的青磚地縫裡鑽，一片一片，從所有人的腳邊往門外去了。/g,
-    '井水並未落回井中，反而順著井外的青磚地縫漫開，從眾人腳邊直往門外滲去。'
-  )
-  if (mode === 'aggressive') {
-    body = body.replace(
-      /說明井底下的東西不是被人埋的，是它自己要往上來。/g,
-      '說明井底下的東西並非外人掩埋，而是自己要往上爬出來。'
-    )
+  // 切分旁白與引號內對白：只潤飾偶數段旁白，引號內台詞 100% 原樣保留
+  const parts = body.split(/([「『“"][^「」『』“”"\n]{1,300}[」』”"])/g)
+  const isStdOrAgg = mode !== 'conservative'
+  const isAgg = mode === 'aggressive'
+
+  const adverbDefs = [
+    { key: 'weiwei', re: /(?:微微(?:地)?)(?!的)(?=[\u4e00-\u9fff]{2})/g },
+    { key: 'qingqing', re: /(?:輕輕(?:地)?|轻轻(?:地)?)(?!的)(?=[\u4e00-\u9fff]{2})/g },
+    { key: 'huanhuan', re: /(?:緩緩(?:地)?|缓缓(?:地)?)(?!的)(?=[\u4e00-\u9fff]{2})/g },
+  ]
+  const adverbTotals = Object.fromEntries(adverbDefs.map(d => [d.key, 0]))
+  const redupRe = /一([片道條条根串陣阵下寸口聲声波層层滴縷缕次步])一\1/g
+  let redupTotal = 0
+
+  for (let i = 0; i < parts.length; i += 2) {
+    const seg = parts[i]
+    if (!seg) continue
+    for (const def of adverbDefs) {
+      def.re.lastIndex = 0
+      let m
+      while ((m = def.re.exec(seg)) !== null) {
+        if (m.index > 0 && /[些點点極极很更最]/.test(seg[m.index - 1])) continue
+        adverbTotals[def.key] += 1
+      }
+    }
+    redupRe.lastIndex = 0
+    while (redupRe.exec(seg) !== null) redupTotal += 1
   }
 
-  // 2. 動作描寫膨脹與頂真拆解收斂
-  body = body.replace(
-    /那張黃紙從井口那團黑上飄起來，飄到一半被井裡往上湧的涼氣托住，貼著磚沿落了地。/g,
-    '那張黃紙自井口黑氣上浮起，被湧上的涼氣一托，貼著磚沿落了地。'
-  )
-  body = body.replace(
-    /他點了點頭，點頭的幅度極小。他站起來時把袖口的水擰了兩下，擰出的水珠落在青磚上。/g,
-    '他微不可察地點了點頭，起身時擰乾袖口，水珠滴落在青磚上。'
-  )
-  body = body.replace(
-    /他低頭在名冊上飛快記了幾筆，記到一半抬頭。/g,
-    '他低頭在名冊上飛快記下井深，隨即抬頭。'
-  )
-  body = body.replace(
-    /井裡的水是從下往上翻的，翻得她那一身散開的衣擺一直往井口方向飄，飄到一半被水的重力拽住，墜下來，再飄上去。/g,
-    '井水不斷向上翻湧，她散開的衣擺隨水浮起，時而貼近井口，時而又沉回暗處。'
-  )
-  body = body.replace(
-    /藍曦臣接過那塊布，捏在指間翻了個面，翻完把布舉起來，對著樑上那盞燈看撕口。/g,
-    '藍曦臣接過那塊布翻看兩面，隨即舉向樑上風燈細辨撕口。'
-  )
-  body = body.replace(
-    /藍曦臣把景儀往身後一拉，拉完回頭看你。/g,
-    '藍曦臣將景儀護到身後，轉頭看向你。'
-  )
+  const adverbSeen = Object.fromEntries(adverbDefs.map(d => [d.key, 0]))
+  let subconsciousSeen = 0
+  let redupSeen = 0
 
-  // 3. 局部疊詞與量詞骨架降密（保留核心意象，減少同段三連「一X一X」）
-  body = body.replace(
-    /井壁上的青苔被那線氣掃得一片一片朝下翻卷，翻卷過的磚面上留著一道一道的白痕，白痕在黑暗裡一條一條往上退，退到五丈上還有。/g,
-    '井壁青苔被那線氣掃得層層朝下翻卷，磚面留下一道道白痕，在黑暗裡一路延伸到五丈開外。'
-  )
-  body = body.replace(
-    /它就那樣扶著，指節一根一根往下壓，壓得磚沿上的水珠一串一串往下掉，掉到地上，掉到匣子上。/g,
-    '它就那樣扶著，指節一根根往下死壓，磚沿水珠成串滾落，砸在地面與匣蓋上。'
-  )
+  for (let i = 0; i < parts.length; i += 2) {
+    let chunk = parts[i]
+    if (!chunk) continue
 
+    // 1. 句首／邊界廢話起手清理
+    chunk = preCleanNarrativeFillers(chunk).text
+
+    // 2. 量詞後空泛修飾殼（如「一絲難以言喻的快感」→「一絲快感」）
+    chunk = chunk.replace(
+      /(一[絲丝抹種种股陣阵層层縷缕分點点])(?:難以言喻|难以言喻|難以名狀|难以名状|說不清道不明|说不清道不明|無法形容|无法形容|不易察覺|不易察觉)的(?=[\u4e00-\u9fff]{2})/g,
+      '$1'
+    )
+
+    if (isStdOrAgg) {
+      // 3. 空洞「極致的／极致的」（避開「到極致的…」等實義用法）
+      chunk = chunk.replace(/(?<![到至達达於于])(?:極致|极致)的(?=[\u4e00-\u9fff]{2})/g, '')
+
+      // 4. 機械反射副詞（「不由自主地」「情不自禁地」全清；「下意識地」標準模式第 2 次起清、積極模式全清）
+      chunk = chunk.replace(/(?<!得)(?:不由自主|情不自禁)地(?=[\u4e00-\u9fff]{2})/g, '')
+      chunk = chunk.replace(/(?<!得)(?:下意識|下意识)地(?=[\u4e00-\u9fff]{2})/g, (m) => {
+        subconsciousSeen += 1
+        return (isAgg || subconsciousSeen >= 2) ? '' : m
+      })
+
+      // 5. 同段可省動作副詞重複降密（保留第 1 處，去掉第 2 處起）
+      for (const def of adverbDefs) {
+        if (adverbTotals[def.key] < 2) continue
+        chunk = chunk.replace(def.re, (m, offset, str) => {
+          if (offset > 0 && /[些點点極极很更最]/.test(str[offset - 1])) return m
+          adverbSeen[def.key] += 1
+          return adverbSeen[def.key] >= 2 ? '' : m
+        })
+      }
+
+      // 6. 過密疊詞量詞骨架壓縮（如「一陣一陣」→「一陣陣」）
+      if (isAgg || redupTotal >= 2) {
+        chunk = chunk.replace(redupRe, (m, unit) => {
+          redupSeen += 1
+          return (isAgg || redupSeen >= 2) ? `一${unit}${unit}` : m
+        })
+      }
+    }
+
+    // 7. 句首轉折／時間膠水殼柔化
+    chunk = chunk.replace(
+      /(^|[。！？])(與此同時|与此同时)[，,](?=[\u4e00-\u9fff]{6})/g,
+      (_, p, w) => p + (w.startsWith('與') ? '同時，' : '同时，')
+    )
+    if (isStdOrAgg) {
+      chunk = chunk.replace(/(^|[。！？])在?(?:這一刻|这一刻)[，,](?=[\u4e00-\u9fff]{6})/g, '$1')
+    }
+
+    // 8. 清理相鄰重複標點
+    chunk = chunk.replace(/([，,]){2,}/g, '$1').replace(/([。！？])[，、；]+/g, '$1')
+    parts[i] = chunk
+  }
+
+  body = parts.join('')
   return body + trailing
 }
 
@@ -2165,42 +2205,79 @@ export function apply(ctx) {
   // 保留最近 6～10 輪的「候選類型」計數，不保存正文；用於辨識跨輪次的固定套路
   const styleHistory = new Map() // gameId -> Array<{ turn, keys }>
   const settingsByGame = new Map() // gameId -> granular settings override
+  const settingsByCard = new Map() // cardKey -> granular settings override (survives new sessions / restarts)
   const lastGenHooks = new Map() // gameId -> last pre-generation turnSection snapshot
   const snapshots = new Map()    // `${gameId}:${turn}` -> { originalRaw, diffs, reverted }
   const revertedTurns = new Set() // `${gameId}:${turn}` -> locked against automatic re-edit after undo
   let globalSettings = null
-  let pluginDataLoaded = false
+  let pluginDataReady = false
+  let pluginDataLoadPromise = null
+  let persistQueue = Promise.resolve()
 
   async function ensureStyleHistoryLoaded() {
-    if (pluginDataLoaded) return
-    pluginDataLoaded = true
-    if (typeof ctx.tavern.readPluginData !== 'function') return
-    try {
-      const saved = await ctx.tavern.readPluginData()
-      if (saved && typeof saved === 'object') {
-        const map = saved.styleHistory
-        if (map && typeof map === 'object') {
-          for (const [gid, arr] of Object.entries(map)) {
-            if (Array.isArray(arr) && !styleHistory.has(gid)) styleHistory.set(gid, arr)
-          }
-        }
-        if (saved.globalSettings && typeof saved.globalSettings === 'object') {
-          globalSettings = normalizeSettings(saved.globalSettings)
-        }
-        if (saved.settingsByGame && typeof saved.settingsByGame === 'object') {
-          for (const [gid, cfg] of Object.entries(saved.settingsByGame)) {
-            if (cfg && typeof cfg === 'object') settingsByGame.set(gid, normalizeSettings(cfg))
-          }
-        }
-      }
-    } catch {
-      // ignore plugin data load failure
+    if (pluginDataReady) return true
+    if (pluginDataLoadPromise) return await pluginDataLoadPromise
+    if (typeof ctx.tavern.readPluginData !== 'function') {
+      pluginDataReady = true
+      return true
     }
+    pluginDataLoadPromise = (async () => {
+      try {
+        const rawSaved = await ctx.tavern.readPluginData()
+        const saved = (
+          rawSaved && typeof rawSaved === 'object'
+          && rawSaved.data && typeof rawSaved.data === 'object'
+          && rawSaved.styleHistory === undefined
+          && rawSaved.settingsByGame === undefined
+          && rawSaved.settingsByCard === undefined
+          && rawSaved.globalSettings === undefined
+        )
+          ? rawSaved.data
+          : rawSaved
+        if (saved && typeof saved === 'object') {
+          const map = saved.styleHistory
+          if (map && typeof map === 'object') {
+            for (const [gid, arr] of Object.entries(map)) {
+              if (Array.isArray(arr) && !styleHistory.has(gid)) styleHistory.set(gid, arr)
+            }
+          }
+          if (saved.globalSettings && typeof saved.globalSettings === 'object' && globalSettings === null) {
+            globalSettings = normalizeSettings(saved.globalSettings)
+          }
+          if (saved.settingsByGame && typeof saved.settingsByGame === 'object') {
+            for (const [gid, cfg] of Object.entries(saved.settingsByGame)) {
+              if (cfg && typeof cfg === 'object' && !settingsByGame.has(gid)) {
+                settingsByGame.set(gid, normalizeSettings(cfg))
+              }
+            }
+          }
+          if (saved.settingsByCard && typeof saved.settingsByCard === 'object') {
+            for (const [ck, cfg] of Object.entries(saved.settingsByCard)) {
+              if (cfg && typeof cfg === 'object' && !settingsByCard.has(ck)) {
+                settingsByCard.set(ck, normalizeSettings(cfg))
+              }
+            }
+          }
+        }
+        pluginDataReady = true
+        return true
+      } catch {
+        pluginDataLoadPromise = null
+        return false
+      }
+    })()
+    return await pluginDataLoadPromise
   }
 
-  function persistStyleHistory() {
-    if (typeof ctx.tavern.savePluginData !== 'function') return
-    try {
+  function persistStyleHistory({ throwOnError = false } = {}) {
+    if (typeof ctx.tavern.savePluginData !== 'function') return Promise.resolve(false)
+    if (!pluginDataReady) {
+      if (throwOnError) {
+        return Promise.reject(new Error('插件資料尚未完成讀取，為避免覆蓋既有設定已中止寫入'))
+      }
+      return Promise.resolve(false)
+    }
+    const runWrite = persistQueue.then(async () => {
       const out = {}
       for (const [gid, arr] of styleHistory.entries()) {
         if (Array.isArray(arr) && arr.length) out[gid] = arr
@@ -2209,16 +2286,22 @@ export function apply(ctx) {
       for (const [gid, cfg] of settingsByGame.entries()) {
         if (cfg && typeof cfg === 'object') perGame[gid] = cfg
       }
-      ctx.tavern.savePluginData({
+      const perCard = {}
+      for (const [ck, cfg] of settingsByCard.entries()) {
+        if (cfg && typeof cfg === 'object') perCard[ck] = cfg
+      }
+      await ctx.tavern.savePluginData({
         data: {
           styleHistory: out,
           globalSettings,
           settingsByGame: perGame,
+          settingsByCard: perCard,
         },
-      }).catch(() => {})
-    } catch {
-      // ignore
-    }
+      })
+      return true
+    })
+    persistQueue = runWrite.catch(() => false)
+    return throwOnError ? runWrite : runWrite.catch(() => false)
   }
 
   async function getEffectiveSettings(gameId) {
@@ -2226,24 +2309,36 @@ export function apply(ctx) {
     const hostCfg = (await ctx.tavern.getGameSettings?.({ gameId }).catch(() => null)) || {}
     const base = { ...DEFAULT_SETTINGS, ...hostCfg }
     if (globalSettings) Object.assign(base, globalSettings)
-    if (gameId && settingsByGame.has(gameId)) Object.assign(base, settingsByGame.get(gameId))
+    if (gameId && settingsByGame.has(gameId)) {
+      Object.assign(base, settingsByGame.get(gameId))
+    } else if (gameId && settingsByCard.size > 0) {
+      const spec = await getCardSpec(gameId)
+      if (spec?.cardKey && settingsByCard.has(spec.cardKey)) {
+        Object.assign(base, settingsByCard.get(spec.cardKey))
+      }
+    }
     return normalizeSettings(base)
   }
 
   async function getCardSpec(gameId) {
     if (cardSpecCache.has(gameId)) return cardSpecCache.get(gameId)
-    let spec = { script: 'trad', limits: null, styleGuide: '', entityLocks: [], properNouns: [] }
+    let spec = { script: 'trad', limits: null, styleGuide: '', entityLocks: [], properNouns: [], cardKey: '', cardName: '' }
     if (typeof ctx.tavern.getCard === 'function') {
       try {
         const card = await ctx.tavern.getCard({ gameId })
         if (card) {
           const { limits, styleGuide } = readCardStyleSpec(card)
+          const rawCardId = String(card.id || card.cardId || card.uuid || '').trim()
+          const rawCardName = String(card.name || card.title || '').trim()
+          const cardKey = rawCardId ? `id:${rawCardId}` : (rawCardName ? `name:${rawCardName}` : '')
           spec = {
             script: detectCardScript(card),
             limits,
             styleGuide,
             entityLocks: extractCardOmissionLocks(card),
             properNouns: extractCardProperNouns(card),
+            cardKey,
+            cardName: rawCardName,
           }
         }
       } catch {
@@ -2946,6 +3041,7 @@ export function apply(ctx) {
           recurringStyleKeys,
           targetSegments: 0,
           nsfwBypassedCount: 0,
+          nsfwLocalPolishedCount: 0,
           dialogueProtectedCount: 0,
           dialogueReleasedCount: 0,
           tier2: {
@@ -2954,6 +3050,11 @@ export function apply(ctx) {
             segments: 0,
             error: '',
             guardRejected: 0,
+            refusedCount: 0,
+            nsfwAttempted: 0,
+            nsfwIsolated: 0,
+            nsfwRefused: 0,
+            nsfwUnchanged: 0,
             bestOfNRuns: 0,
             bestOfNWins: 0,
             targetedSpans: 0,
@@ -2998,7 +3099,9 @@ export function apply(ctx) {
               report.dialogueReleasedCount += 1
               report.features.dialogueReleasedCount += 1
             }
-            if (cfg.nsfwRouting === 'bypass_local' && isSensitiveNsfwSegment(seg.content)) {
+            const segIsNsfw = isSensitiveNsfwSegment(seg.content)
+            seg._isNsfw = segIsNsfw
+            if (cfg.nsfwRouting === 'bypass_local' && segIsNsfw) {
               report.nsfwBypassedCount += 1
               localOnlyNumbered.push(seg)
               continue
@@ -3009,7 +3112,13 @@ export function apply(ctx) {
           // 留守本地的 NSFW 段落先跑純本地確定性微修
           for (const seg of localOnlyNumbered) {
             const polished = surgicalPolishParagraph(seg.content, mode)
-            if (polished !== seg.content) seg.rewrite = polished
+            if (polished !== seg.content) {
+              seg.rewrite = polished
+              seg._rewrittenBy = 'local'
+              report.nsfwLocalPolishedCount += 1
+              if (!Array.isArray(seg._reasons)) seg._reasons = []
+              seg._reasons.push('NSFW 本地精修')
+            }
           }
 
           // 低訊號空轉過濾：無 P0 病灶 + 無精準命中 + AI 濃度 < 0.12 且非簡繁修正，直接免送 Tier 2（複用頂層 P0_PRIORITY_KEYS）
@@ -3049,12 +3158,16 @@ export function apply(ctx) {
               const polished = surgicalPolishParagraph(seg.content, mode)
               if (polished !== seg.content) {
                 seg.rewrite = polished
-                if (Array.isArray(seg._reasons)) seg._reasons.push('本地精修')
+                seg._rewrittenBy = 'local'
+                if (seg._isNsfw) report.nsfwLocalPolishedCount += 1
+                if (!Array.isArray(seg._reasons)) seg._reasons = []
+                seg._reasons.push('本地精修')
               }
             }
           }
 
           report.tier2.segments = numbered.length
+          report.tier2.nsfwAttempted = numbered.filter(s => s._isNsfw).length
           report.targetSegments = numbered.length
           if (numbered.length === 0) {
             report.tier2.skipReason = !tier2On
@@ -3169,7 +3282,11 @@ export function apply(ctx) {
                   const text = cleanModelText(out)
                   const check = validateTier2Rewrite(seg.content, text, guardLevel)
                   if (!check.ok) {
-                    if (check.reason && check.reason !== 'empty') {
+                    if (check.reason === 'model-refusal') {
+                      seg._refused = true
+                      report.tier2.refusedCount = (report.tier2.refusedCount || 0) + 1
+                      if (seg._isNsfw) report.tier2.nsfwRefused = (report.tier2.nsfwRefused || 0) + 1
+                    } else if (check.reason && check.reason !== 'empty') {
                       report.tier2.guardRejected = (report.tier2.guardRejected || 0) + 1
                     }
                     return null
@@ -3189,7 +3306,13 @@ export function apply(ctx) {
                   }))
                   const valid = scored.filter((x) => x.ok)
                   if (!valid.length) {
-                    report.tier2.guardRejected = (report.tier2.guardRejected || 0) + 1
+                    if (scored.some((x) => x.reason === 'model-refusal')) {
+                      seg._refused = true
+                      report.tier2.refusedCount = (report.tier2.refusedCount || 0) + 1
+                      if (seg._isNsfw) report.tier2.nsfwRefused = (report.tier2.nsfwRefused || 0) + 1
+                    } else {
+                      report.tier2.guardRejected = (report.tier2.guardRejected || 0) + 1
+                    }
                     return null
                   }
                   valid.sort((a, b) => b.score - a.score)
@@ -3240,8 +3363,10 @@ export function apply(ctx) {
                 if (text !== origTrim) {
                   const trailing = seg.content.match(/\n+$/)?.[0] || ''
                   seg.rewrite = text + trailing
+                  seg._rewrittenBy = 'tier2'
                   changed += 1
-                  if (Array.isArray(seg._reasons) && sourceLabel) seg._reasons.push(sourceLabel)
+                  if (!Array.isArray(seg._reasons)) seg._reasons = []
+                  if (sourceLabel) seg._reasons.push(sourceLabel)
                   for (const st of STOCK_CHECK_PHRASES) {
                     if (!origTrim.includes(st) && text.includes(st)) {
                       injectedStockCounts[st] = (injectedStockCounts[st] || 0) + 1
@@ -3249,6 +3374,7 @@ export function apply(ctx) {
                   }
                 } else {
                   unchanged += 1
+                  if (seg._isNsfw) report.tier2.nsfwUnchanged = (report.tier2.nsfwUnchanged || 0) + 1
                 }
                 applied += 1
               }
@@ -3263,109 +3389,137 @@ export function apply(ctx) {
                   }
                 } catch (err) {
                   failedSegs.push(seg.num)
-                  report.tier2.error = String(err?.message || err).slice(0, 160)
+                  const errMsg = String(err?.message || err).slice(0, 160)
+                  report.tier2.error = errMsg
+                  if (seg._isNsfw && /(?:data_inspection_failed|content_filter|inappropriate|safety|nsfw|blocked|policy|refus)/i.test(errMsg)) {
+                    seg._refused = true
+                    report.tier2.refusedCount = (report.tier2.refusedCount || 0) + 1
+                    report.tier2.nsfwRefused = (report.tier2.nsfwRefused || 0) + 1
+                  }
+                }
+                if (seg._isNsfw && !seg.rewrite) {
+                  const polished = surgicalPolishParagraph(seg.content, mode)
+                  if (polished !== seg.content) {
+                    seg.rewrite = polished
+                    seg._rewrittenBy = 'local'
+                    report.nsfwLocalPolishedCount += 1
+                    if (!Array.isArray(seg._reasons)) seg._reasons = []
+                    seg._reasons.push('NSFW 本地兜底精修')
+                  }
                 }
               }
 
               if (batchMode !== 'single' && numbered.length >= 2) {
-                const BATCH_SIZE = 5
-                const batches = []
-                for (let i = 0; i < numbered.length; i += BATCH_SIZE) {
-                  batches.push(numbered.slice(i, i + BATCH_SIZE))
-                }
-                const fallbackQueue = []
+                const batchEligible = numbered.filter(s => !s._isNsfw)
+                const nsfwIsolated = numbered.filter(s => s._isNsfw)
+                report.tier2.nsfwIsolated = nsfwIsolated.length
 
-                await poolMap(batches, 2, async (batch) => {
-                  if (verSignal?.aborted) throw verSignal.reason || new Error('stale-version')
-                  const useSentinel = batch.some((s) => /^\s*(?:\[\d+\]|【第\s*\d+\s*段】|SEG_\d+:)/.test(s.content))
-                  const batchExemplars = []
-                  const segBlocks = []
-
-                  for (const seg of batch) {
-                    const findings = seg.findings || []
-                    const located = Array.isArray(seg._locatedSpans) ? seg._locatedSpans : []
-                    if (located.length > 0) {
-                      report.tier2.targetedSpans = (report.tier2.targetedSpans || 0) + located.length
-                    }
-                    for (const ex of (seg._exemplars || [])) {
-                      if (!batchExemplars.includes(ex) && batchExemplars.length < 3) batchExemplars.push(ex)
-                    }
-                    const marker = useSentinel ? `<<<SEG_${seg.num}>>>` : `[${seg.num}]`
-                    const metaBits = [
-                      `命中=${findings.join('、') || '局部校對'}`,
-                      located.length ? `定位=${located.join('；')}` : '',
-                      seg.guidance ? `要求=${seg.guidance}` : '',
-                    ].filter(Boolean).join(' ｜ ')
-                    segBlocks.push(`${marker}\n（${metaBits}）\n${seg.content.trim()}`)
+                if (batchEligible.length >= 2) {
+                  const BATCH_SIZE = 5
+                  const batches = []
+                  for (let i = 0; i < batchEligible.length; i += BATCH_SIZE) {
+                    batches.push(batchEligible.slice(i, i + BATCH_SIZE))
                   }
+                  const fallbackQueue = []
 
-                  const batchPrompt = [
-                    `【批次局部校對｜mode=${mode}｜共 ${batch.length} 段】`,
-                    `每段開頭皆有 ${useSentinel ? '<<<SEG_編號>>>' : '[編號]'} 標記。請依序只輸出校對後各段正文並保留原標記；不可合併、漏段，未確診問題句逐字保留。`,
-                    batchExemplars.length ? `【對照範例（僅參考語感，勿照抄）】\n${batchExemplars.join('\n')}` : '',
-                    segBlocks.join('\n\n'),
-                  ].filter(Boolean).join('\n\n')
+                  await poolMap(batches, 2, async (batch) => {
+                    if (verSignal?.aborted) throw verSignal.reason || new Error('stale-version')
+                    const useSentinel = batch.some((s) => /^\s*(?:\[\d+\]|【第\s*\d+\s*段】|SEG_\d+:)/.test(s.content))
+                    const batchExemplars = []
+                    const segBlocks = []
 
-                  const nBatch = bestOfNMode === '3'
-                    ? 3
-                    : bestOfNMode === '2'
-                      ? 2
-                      : (bestOfNMode === 'smart_2' && batch.some(s => (s.findings?.length || 0) >= 2 || s.content.length >= 180) ? 2 : 1)
-                  const temps = [undefined, 0.85, 1.0].slice(0, nBatch)
-                  if (nBatch > 1) report.tier2.bestOfNRuns += 1
-
-                  let parsedMaps = []
-                  try {
-                    report.tier2.batchCalls += temps.length
-                    const rawOutputs = await Promise.all(
-                      temps.map((t) => callOnce(batchPrompt, t, true).catch(() => ''))
-                    )
-                    parsedMaps = rawOutputs.map((out) => parseBatchOutput(out, batch))
-                  } catch (err) {
-                    report.tier2.error = String(err?.message || err).slice(0, 160)
-                    fallbackQueue.push(...batch)
-                    return
-                  }
-
-                  for (const seg of batch) {
-                    const targetSnippets = Array.isArray(seg._targetSnippets) ? seg._targetSnippets : []
-                    const origTrim = seg.content.trim()
-                    const candidates = []
-                    for (let cIdx = 0; cIdx < parsedMaps.length; cIdx++) {
-                      const rawSeg = parsedMaps[cIdx].get(seg.num)
-                      if (!rawSeg) continue
-                      const cleanedSeg = cleanModelText(rawSeg)
-                      const sc = nBatch > 1
-                        ? scoreRewriteCandidate(seg.content, cleanedSeg, guardLevel, { injectedStockCounts })
-                        : { ...validateTier2Rewrite(seg.content, cleanedSeg, guardLevel), score: 0 }
-                      if (sc.ok) candidates.push({ idx: cIdx, text: cleanedSeg, score: sc.score || 0 })
+                    for (const seg of batch) {
+                      const findings = seg.findings || []
+                      const located = Array.isArray(seg._locatedSpans) ? seg._locatedSpans : []
+                      if (located.length > 0) {
+                        report.tier2.targetedSpans = (report.tier2.targetedSpans || 0) + located.length
+                      }
+                      for (const ex of (seg._exemplars || [])) {
+                        if (!batchExemplars.includes(ex) && batchExemplars.length < 3) batchExemplars.push(ex)
+                      }
+                      const marker = useSentinel ? `<<<SEG_${seg.num}>>>` : `[${seg.num}]`
+                      const metaBits = [
+                        `命中=${findings.join('、') || '局部校對'}`,
+                        located.length ? `定位=${located.join('；')}` : '',
+                        seg.guidance ? `要求=${seg.guidance}` : '',
+                      ].filter(Boolean).join(' ｜ ')
+                      segBlocks.push(`${marker}\n（${metaBits}）\n${seg.content.trim()}`)
                     }
-                    if (!candidates.length) {
-                      fallbackQueue.push(seg)
-                      continue
-                    }
-                    candidates.sort((a, b) => b.score - a.score)
-                    if (nBatch > 1 && candidates[0].idx > 0) report.tier2.bestOfNWins += 1
-                    const chosen = candidates[0].text
-                    if (targetSnippets.length > 0) {
-                      const untouched = targetSnippets.filter((sp) => chosen.includes(sp))
-                      const needFallback = untouched.length > 0 && (
-                        chosen === origTrim
-                        || untouched.length >= Math.max(2, Math.ceil(targetSnippets.length * 0.6))
+
+                    const batchPrompt = [
+                      `【批次局部校對｜mode=${mode}｜共 ${batch.length} 段】`,
+                      `每段開頭皆有 ${useSentinel ? '<<<SEG_編號>>>' : '[編號]'} 標記。請依序只輸出校對後各段正文並保留原標記；不可合併、漏段，未確診問題句逐字保留。`,
+                      batchExemplars.length ? `【對照範例（僅參考語感，勿照抄）】\n${batchExemplars.join('\n')}` : '',
+                      segBlocks.join('\n\n'),
+                    ].filter(Boolean).join('\n\n')
+
+                    const nBatch = bestOfNMode === '3'
+                      ? 3
+                      : bestOfNMode === '2'
+                        ? 2
+                        : (bestOfNMode === 'smart_2' && batch.some(s => (s.findings?.length || 0) >= 2 || s.content.length >= 180) ? 2 : 1)
+                    const temps = [undefined, 0.85, 1.0].slice(0, nBatch)
+                    if (nBatch > 1) report.tier2.bestOfNRuns += 1
+
+                    let parsedMaps = []
+                    try {
+                      report.tier2.batchCalls += temps.length
+                      const rawOutputs = await Promise.all(
+                        temps.map((t) => callOnce(batchPrompt, t, true).catch(() => ''))
                       )
-                      if (needFallback) {
+                      parsedMaps = rawOutputs.map((out) => parseBatchOutput(out, batch))
+                    } catch (err) {
+                      report.tier2.error = String(err?.message || err).slice(0, 160)
+                      fallbackQueue.push(...batch)
+                      return
+                    }
+
+                    for (const seg of batch) {
+                      const targetSnippets = Array.isArray(seg._targetSnippets) ? seg._targetSnippets : []
+                      const origTrim = seg.content.trim()
+                      const candidates = []
+                      for (let cIdx = 0; cIdx < parsedMaps.length; cIdx++) {
+                        const rawSeg = parsedMaps[cIdx].get(seg.num)
+                        if (!rawSeg) continue
+                        const cleanedSeg = cleanModelText(rawSeg)
+                        const sc = nBatch > 1
+                          ? scoreRewriteCandidate(seg.content, cleanedSeg, guardLevel, { injectedStockCounts })
+                          : { ...validateTier2Rewrite(seg.content, cleanedSeg, guardLevel), score: 0 }
+                        if (sc.ok) candidates.push({ idx: cIdx, text: cleanedSeg, score: sc.score || 0 })
+                      }
+                      if (!candidates.length) {
                         fallbackQueue.push(seg)
                         continue
                       }
-                      report.tier2.spansFixed = (report.tier2.spansFixed || 0) + Math.max(0, targetSnippets.length - untouched.length)
+                      candidates.sort((a, b) => b.score - a.score)
+                      if (nBatch > 1 && candidates[0].idx > 0) report.tier2.bestOfNWins += 1
+                      const chosen = candidates[0].text
+                      if (targetSnippets.length > 0) {
+                        const untouched = targetSnippets.filter((sp) => chosen.includes(sp))
+                        const needFallback = untouched.length > 0 && (
+                          chosen === origTrim
+                          || untouched.length >= Math.max(2, Math.ceil(targetSnippets.length * 0.6))
+                        )
+                        if (needFallback) {
+                          fallbackQueue.push(seg)
+                          continue
+                        }
+                        report.tier2.spansFixed = (report.tier2.spansFixed || 0) + Math.max(0, targetSnippets.length - untouched.length)
+                      }
+                      recordSegmentSuccess(seg, chosen, 'Tier 2 批次校對')
                     }
-                    recordSegmentSuccess(seg, chosen, 'Tier 2 批次校對')
-                  }
-                })
+                  })
 
-                if (fallbackQueue.length > 0) {
-                  report.tier2.fallbackSingles += fallbackQueue.length
-                  await poolMap(fallbackQueue, 3, runSingleSegment)
+                  if (fallbackQueue.length > 0) {
+                    report.tier2.fallbackSingles += fallbackQueue.length
+                    await poolMap(fallbackQueue, 3, runSingleSegment)
+                  }
+                } else if (batchEligible.length === 1) {
+                  await runSingleSegment(batchEligible[0])
+                }
+
+                if (nsfwIsolated.length > 0) {
+                  await poolMap(nsfwIsolated, 3, runSingleSegment)
                 }
               } else {
                 await poolMap(numbered, 3, runSingleSegment)
@@ -3385,18 +3539,24 @@ export function apply(ctx) {
             // 若沒有可用 LLM 或全部段落都失敗，才用確定性局部精修兜底
             if (!llmApplied) {
               for (const seg of numbered) {
+                if (seg.rewrite) continue
                 const polished = surgicalPolishParagraph(seg.content, mode)
-                if (polished !== seg.content) seg.rewrite = polished
+                if (polished !== seg.content) {
+                  seg.rewrite = polished
+                  seg._rewrittenBy = 'local'
+                  if (seg._isNsfw) report.nsfwLocalPolishedCount += 1
+                }
               }
             }
             report.tier2.ok = true
           }
         }
 
-        // 統計含露骨詞的段落是否真的被改寫（供「工具調用實驗」確認 NSFW 內容有沒有改成功）
+        // 統計含露骨詞的段落是否真的被 Tier 2 模型改寫（供「工具調用實驗」確認 NSFW 內容有沒有改成功）
         {
-          const nsfwChanged = segs.filter(s => s.type === 'text' && typeof s.rewrite === 'string'
-            && s.rewrite.trim() !== s.content.trim() && isSensitiveNsfwSegment(s.content))
+          const nsfwChanged = segs.filter(s => s.type === 'text' && s._rewrittenBy === 'tier2'
+            && typeof s.rewrite === 'string' && s.rewrite.trim() !== s.content.trim()
+            && isSensitiveNsfwSegment(s.content))
           report.tier2.nsfwRewritten = nsfwChanged.length
           report.tier2.nsfwPreview = nsfwChanged.slice(0, 2).map(s => ({
             before: s.content.trim().slice(0, 80),
@@ -3611,7 +3771,13 @@ export function apply(ctx) {
           quoteConverted: report.quoteConverted || 0,
           nsfwRouting: report.nsfwRouting,
           nsfwBypassed: report.nsfwBypassedCount || 0,
+          nsfwLocalPolished: report.nsfwLocalPolishedCount || 0,
+          nsfwAttempted: report.tier2.nsfwAttempted || 0,
+          nsfwIsolated: report.tier2.nsfwIsolated || 0,
           nsfwRewritten: report.tier2.nsfwRewritten || 0,
+          nsfwRefused: report.tier2.nsfwRefused || 0,
+          nsfwUnchanged: report.tier2.nsfwUnchanged || 0,
+          refusedCount: report.tier2.refusedCount || 0,
           dialogueProtected: report.dialogueProtectedCount || 0,
           dialogueReleased: report.dialogueReleasedCount || 0,
           protectDialogueMode: protectMode,
@@ -3700,12 +3866,10 @@ export function apply(ctx) {
   }
 
   if (typeof ctx.tavern.onGameRemoved === 'function') {
-    ctx.tavern.onGameRemoved(({ gameId }) => {
+    ctx.tavern.onGameRemoved(async ({ gameId }) => {
       autoEdits.delete(gameId)
       cardSpecCache.delete(gameId)
-      styleHistory.delete(gameId)
       lastGenHooks.delete(gameId)
-      persistStyleHistory()
       for (const key of reports.keys()) {
         if (key.startsWith(`${gameId}:`)) reports.delete(key)
       }
@@ -3715,6 +3879,10 @@ export function apply(ctx) {
       for (const key of revertedTurns.keys()) {
         if (key.startsWith(`${gameId}:`)) revertedTurns.delete(key)
       }
+      const loaded = await ensureStyleHistoryLoaded()
+      styleHistory.delete(gameId)
+      settingsByGame.delete(gameId)
+      if (loaded) await persistStyleHistory()
     })
   }
 
@@ -3839,40 +4007,77 @@ export function apply(ctx) {
 
   ctx.tavern.handle('dsh-tavern-autoproof/get-settings', async ({ gameId } = {}) => {
     const settings = await getEffectiveSettings(gameId)
+    const cardSpec = (gameId && settingsByCard.size > 0) ? await getCardSpec(gameId) : null
+    const cardKey = cardSpec?.cardKey || ''
     return {
       schema: SETTINGS_SCHEMA,
       settings,
-      hasGameOverride: Boolean(gameId && settingsByGame.has(gameId)),
+      hasGameOverride: Boolean((gameId && settingsByGame.has(gameId)) || (cardKey && settingsByCard.has(cardKey))),
       hasGlobalOverride: Boolean(globalSettings),
     }
   })
 
   ctx.tavern.handle('dsh-tavern-autoproof/save-settings', async ({ gameId, settings = {}, scope = 'game' } = {}) => {
-    await ensureStyleHistoryLoaded()
+    const loaded = await ensureStyleHistoryLoaded()
+    if (!loaded) {
+      return { ok: false, error: '無法讀取既有插件設定檔，為避免覆蓋其他角色卡設定已中止寫入，請稍後重試' }
+    }
     const normalized = normalizeSettings(settings)
+    const cardSpec = gameId ? await getCardSpec(gameId) : null
+    const cardKey = cardSpec?.cardKey || ''
     if (scope === 'global') {
       globalSettings = normalized
       // 清除目前角色卡的舊覆寫，讓本角色卡立即繼承剛儲存的全域預設（避免畫面彈回舊值）
       if (gameId) settingsByGame.delete(gameId)
+      if (cardKey) settingsByCard.delete(cardKey)
     } else if (gameId) {
       settingsByGame.set(gameId, normalized)
+      if (cardKey) settingsByCard.set(cardKey, normalized)
     } else {
       globalSettings = normalized
     }
-    persistStyleHistory()
+    try {
+      await persistStyleHistory({ throwOnError: true })
+    } catch (err) {
+      const errMsg = String(err?.message || err).slice(0, 160)
+      emitLog({ evt: 'save-settings', gameId: gameId || '', scope, ok: false, error: errMsg })
+      return { ok: false, error: errMsg }
+    }
+    emitLog({
+      evt: 'save-settings',
+      gameId: gameId || '',
+      cardKey,
+      scope,
+      ok: true,
+      nsfwRouting: normalized.nsfwRouting,
+      styleCardChars: (normalized.styleCardText || '').length,
+      sampleAnchorsChars: (normalized.sampleAnchorsText || '').length,
+      characterVoicesChars: (normalized.characterVoices || '').length,
+    })
     const effective = await getEffectiveSettings(gameId)
-    return { ok: true, settings: effective }
+    return { ok: true, settings: effective, savedCardName: cardSpec?.cardName || '' }
   })
 
   ctx.tavern.handle('dsh-tavern-autoproof/reset-settings', async ({ gameId, scope = 'game' } = {}) => {
-    await ensureStyleHistoryLoaded()
+    const loaded = await ensureStyleHistoryLoaded()
+    if (!loaded) {
+      return { ok: false, error: '無法讀取既有插件設定檔，重設已中止' }
+    }
+    const cardSpec = gameId ? await getCardSpec(gameId) : null
+    const cardKey = cardSpec?.cardKey || ''
     if (scope === 'global') {
       globalSettings = null
       if (gameId) settingsByGame.delete(gameId)
+      if (cardKey) settingsByCard.delete(cardKey)
     } else if (gameId) {
       settingsByGame.delete(gameId)
+      if (cardKey) settingsByCard.delete(cardKey)
     }
-    persistStyleHistory()
+    try {
+      await persistStyleHistory({ throwOnError: true })
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err).slice(0, 160) }
+    }
     const effective = await getEffectiveSettings(gameId)
     return { ok: true, settings: effective }
   })
@@ -4015,6 +4220,7 @@ export const __test = Object.freeze({
   scanWebNovelAiTells,
   analyzeLocalNovelHealth,
   isSensitiveNsfwSegment,
+  isModelRefusalText,
   isDialogueProtectedParagraph,
   validateTier2Rewrite,
   locateParagraphIssues,
