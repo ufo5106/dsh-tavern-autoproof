@@ -1107,6 +1107,24 @@ window.__ModuleLoader__.load({
       cohesion_chain: '段落過度平滑承接',
       iso_rhythm: '句拍同構重複',
       opening_monotony: '連續三輪相同開場',
+      ledger_metaphor: '帳本算帳腔隱喻',
+      vague_mystique_shell: '神秘空指代／空誇',
+      detached_echo: '高冷謎語對偶回聲',
+      character_aphorism: '格言式評人對偶',
+      chronicle_summary: '史官快進流水帳',
+      chronicle_montage: '連段史官快進過場',
+      action_chain: '動作分鏡流水',
+      comma_chain: '單句逗號分句過密',
+      degree_abstract: '抽象程度副詞過密',
+      soft_degree: '程度副詞反覆出現',
+      exact_count: '刻板精確次數／尺度',
+      comparative_virtue: '反覆比較級誇飾',
+      stray_english: '中文敘事殘留英文',
+      soft_negative_turn: '否定轉折句式反覆',
+      soft_silence: '沉默補白反覆出現',
+      soft_cliche: '成語套話反覆出現',
+      soft_turn_back: '冷峻未回頭收尾反覆',
+      webnovel_lexicon: '網文模板詞／弱副詞密度',
     }
 
     const fmtFlags = (arr = []) => arr.map((k) => FLAG_LABELS[k] || k).join('、')
@@ -1206,9 +1224,13 @@ window.__ModuleLoader__.load({
               'button',
               {
                 type: 'button',
-                onClick: async () => {
-                  await ui.callHost('dsh-tavern-autoproof/proof', { gameId, turn }).catch(() => {})
+                onClick: () => {
                   close()
+                  ui.openOverlay({
+                    gameId,
+                    dismissible: true,
+                    render: ({ close: close2 }) => h(ProofRunner, { ui, gameId, turn, close: close2 }),
+                  })
                 },
                 className: 'ap-btn ap-btn-primary',
                 style: {
@@ -2139,7 +2161,7 @@ window.__ModuleLoader__.load({
           ui.registerComposerAction({
             id: 'rerun-proof',
             label: '重新校對',
-            when: ({ busy }) => !busy,
+            when: ({ busy, turn }) => !busy && Number.isInteger(turn) && turn > 0,
             run: async ({ gameId, turn }) => {
               if (typeof ui.openOverlay === 'function') {
                 ui.openOverlay({

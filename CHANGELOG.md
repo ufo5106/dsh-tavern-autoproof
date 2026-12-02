@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.40.3
+
+### Bugfix：全鏈路深度體檢修復（管線斷鏈、雙設定衝突、工具回退重發、開場誤判與前端體驗）
+- **打通 Tier 2 斷鏈偵測項 (`semanticHits` / `numberedSegments` / `buildParagraphGuidance`)**：
+  - 將 `isomorphic_rhythm`（相鄰句節拍同構）與 `list_prefix_run`（連續同字開頭列表感）接回 `semanticHits()`，並使 `speech_obj_defect` 在 `semanticHits()` 改走 `findSpeechObjDefects()` 與 `candidateKeys()` 口徑一致。
+  - 打通 `aiLexiconLevel` 網文詞庫進段過濾：`numberedSegments()` 依段落級網文模板詞／抒情裝腔詞／名詞化冗餘殼／高密弱化副詞補標 `webnovel_lexicon` 並提供對應編修提示，使命中網文 AI 詞庫的段落不再停留在純報告而能實質送交 Tier 2（同時保持低訊號自然段落 0 LLM 呼叫）。
+  - `numberedSegments()` 拆行時繼承 Tier 1 原文切片與 `_reasons` 原因標籤，修復多行正文下純 Tier 1 改動（`字級校對`、`引號規範`、`實體名詞鎖定`、`冗言起手清理`）在報告 Diff 明細缺少原因標籤的問題。
+- **修復觀察上限與雙設定面板衝突 (`SETTINGS_SCHEMA` / `getEffectiveSettings`)**：
+  - 將 `dashLimit`、`shortParaLimit`、`dunhaoLimit`、`rainLimit` 納入 `SETTINGS_SCHEMA`，修復透過 DSH Tavern 原生設定頁調整觀察線時被 `normalizeSettings()` 靜默清零的問題。
+  - 引入 `HOST_MANAGED_KEYS` 宿主基線比對 (`hostBaselineByGame` / `globalHostBaseline`)：在插件「校對設定」存檔後，若使用者後續在 DSH Tavern 原生「遊戲設定」頁調整核心開關（如 `enabled`、`nsfwRouting`、`mode`、`tier2Route` 等），以較新變動的宿主設定為準，不再被整包覆寫。
+- **`tool_then_text` 通道零重發復用 (`callHostModel`)**：
+  - 當 `tier2Route: 'tool_then_text'` 下模型未呼叫 `submit_proofread` 而直接串流輸出正文時，直接復用已接收的正文並累計 `routeFallbacks`（不再丟棄已生成結果並重發第二次相同請求）。
+- **精準化開場與行為追蹤 (`isNonNarrativeHeaderLine` / `classifyTurnOpening` / `analyzeTurnBehavioralMetrics`)**：
+  - 自動略過 Markdown 標題 (`#`)、分隔線 (`---`)、純粗體標題與 `【狀態】`／`時間：` 等非正文標頭，讓 `openingKind` 與 `frontLoadChars` 真正對應首段敘事，恢復 `opening_monotony` 跨輪連發偵測。
+- **清理死碼與補強前端 UI (`index.mjs` / `client.js`)**：
+  - 移除 `turnSection` 內多餘未用的 `backgroundModel()` 呼叫與殘留 `modelFamily` 快照欄位。
+  - 補全 `FLAG_LABELS` 全部 v1.40 與常見 `recurring` 中文標籤；修復空白報告頁點擊「立即校對」無進度條且直接關窗的問題（改用 `ProofRunner` 顯示進度並原地切為報告）；為工具列「重新校對」按鈕補上 `Number.isInteger(turn) && turn > 0` 防呆。
+
 ## 1.40.2
 
 ### Bugfix：NSFW 校對全鏈路修復 ＋ 文風萃取「保存至本角色卡」重啟持久化修復

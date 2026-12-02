@@ -1306,6 +1306,18 @@ export function semanticHits(text, recurringKeys = [], options = {}) {
       }
       continue
     }
+    if (p.key === 'speech_obj_defect') {
+      const sob = findSpeechObjDefects(source)
+      if (sob.length > 0) {
+        out.push({
+          key: p.key,
+          label: `${p.label}（如「${sob[0]}」）`,
+          count: sob.length,
+          limit: 0,
+        })
+      }
+      continue
+    }
     p.re.lastIndex = 0
     const m = source.match(p.re)
     if (m) {
@@ -1313,6 +1325,28 @@ export function semanticHits(text, recurringKeys = [], options = {}) {
         key: p.key,
         label: `${p.label}（如「${String(m[0]).replace(/\s+/g, ' ').slice(0, 14)}」）`,
         count: m.length,
+        limit: 0,
+      })
+    }
+  }
+  if (!allow || allow.has('isomorphic_rhythm')) {
+    const iso = calcSentenceIsomorphism(source)
+    if (iso.tripleCount >= 1 || iso.pairCount >= 2) {
+      out.push({
+        key: 'isomorphic_rhythm',
+        label: `相鄰句結構同構（${iso.pairCount} 組${iso.tripleCount ? `，三連 ${iso.tripleCount}` : ''}）`,
+        count: Math.max(iso.tripleCount, iso.pairCount),
+        limit: 0,
+      })
+    }
+  }
+  if (!allow || allow.has('list_prefix_run')) {
+    const lp = detectListLikePrefixRun(source)
+    if (lp.runs.length >= 1) {
+      out.push({
+        key: 'list_prefix_run',
+        label: `連續同字開頭列表感（${lp.runs.length} 組，如「${lp.runs[0]?.prefix || ''}…」）`,
+        count: lp.runs.length,
         limit: 0,
       })
     }
@@ -1388,6 +1422,9 @@ function buildParagraphGuidance(keys) {
   if (keys.includes('isomorphic_rhythm') || keys.includes('list_prefix_run')) {
     tips.push('本段出現相鄰句字數／逗號節拍器同構或連三句同字開頭列表感，請打散其中一句的語序或長短節奏，保留原有人稱與事實。')
   }
+  if (keys.includes('webnovel_lexicon')) {
+    tips.push('本段含有網文高頻 AI 模板詞（如嘴角勾起／瞳孔微縮／指節泛白）、高密度弱化副詞或名詞化冗餘殼，請改寫為貼合人物與當下場景的具體動作與自然敘述。')
+  }
   return tips.join(' ')
 }
 
@@ -1406,7 +1443,7 @@ const DEFAULT_MAX_SEGMENTS = Object.freeze({
 })
 
 export function numberedSegments(segs, forceAll = false, activeKeys = [], options = {}) {
-  // 保持每一行的原始換行符，確保未命中段落位元組級原樣保留
+  // 保持每一行的原始換行符，確保未命中段落位元組級原樣保留；拆行時繼承 Tier 1 原文與原因標籤
   const units = []
   for (const seg of segs) {
     if (seg.type !== 'text' || !seg.content.includes('\n')) {
@@ -1414,7 +1451,27 @@ export function numberedSegments(segs, forceAll = false, activeKeys = [], option
       continue
     }
     const lines = seg.content.match(/[^\n]*\n|[^\n]+$/g) || [seg.content]
-    for (const content of lines) units.push({ type: 'text', content })
+    const origLines = typeof seg._origContent === 'string'
+      ? (seg._origContent.match(/[^\n]*\n|[^\n]+$/g) || [])
+      : []
+    const inheritedReasons = Array.isArray(seg._reasons) ? seg._reasons : []
+    for (let li = 0; li < lines.length; li++) {
+      const content = lines[li]
+      if (origLines.length === lines.length) {
+        units.push({
+          type: 'text',
+          content,
+          _origContent: origLines[li],
+          _reasons: origLines[li] !== content ? [...inheritedReasons] : [],
+        })
+      } else {
+        units.push({
+          type: 'text',
+          content,
+          _reasons: [...inheritedReasons],
+        })
+      }
+    }
   }
   segs.splice(0, segs.length, ...units)
 
@@ -1424,6 +1481,8 @@ export function numberedSegments(segs, forceAll = false, activeKeys = [], option
   }
 
   const wl = Array.isArray(options.whitelist) ? options.whitelist : []
+  const lexiconLevel = options.lexiconLevel || 'off'
+  const softWinNeed = lexiconLevel === 'strict' ? 3 : 4
   const candidates = []
   for (const i of textIndexes) {
     const seg = segs[i]
@@ -1437,6 +1496,13 @@ export function numberedSegments(segs, forceAll = false, activeKeys = [], option
     const keys = activeKeys.length
       ? rawKeys.filter(key => activeKeys.includes(key))
       : rawKeys
+
+    if (lexiconLevel !== 'off' && lexiconLevel !== 'report') {
+      const lex = scanWebNovelAiTells(scanBody, lexiconLevel)
+      if (lex.t1Count >= 1 || lex.lyricCount >= 1 || lex.nominalCount >= 1 || lex.softWindowMax >= softWinNeed) {
+        if (!keys.includes('webnovel_lexicon')) keys.push('webnovel_lexicon')
+      }
+    }
 
     if (!forceAll && !keys.length) continue
     seg.findings = keys
@@ -2129,7 +2195,7 @@ function autoproofSessionId(sessionId) {
 
 // v1.21：宿主 llm 服务没有 chat()，必须走 prepareCall + stream。
 // 带超时，避免卡死后 running 锁永不释放；v1.29 綁定 versionSignal，回退／重生成立即中止。
-async function callHostModel({ llm, provider, model, reasoningEffort, temperature, system, user, sessionId, signal: externalSignal, timeoutMs = 120000, asTool = false }) {
+async function callHostModel({ llm, provider, model, reasoningEffort, temperature, system, user, sessionId, signal: externalSignal, timeoutMs = 120000, asTool = false, allowTextFallback = false, onTextFallback = null }) {
   if (!llm || typeof llm.prepareCall !== 'function') throw new Error('llm 服务不可用（缺 prepareCall）')
   const ctrl = new AbortController()
   const timer = setTimeout(() => { try { ctrl.abort(new Error('model-timeout')) } catch { /* ignore */ } }, Math.max(10000, timeoutMs))
@@ -2178,12 +2244,23 @@ async function callHostModel({ llm, provider, model, reasoningEffort, temperatur
     if (failure && failure.kind === 'max-tokens') throw new Error('模型输出被截断（max-tokens）')
     if (asTool) {
       const rawArgs = (toolBlockArgs || toolArgs).trim()
-      if (!rawArgs) throw new Error('模型未調用 submit_proofread')
-      let parsed
-      try { parsed = JSON.parse(rawArgs) } catch { throw new Error('submit_proofread 參數不是有效 JSON') }
-      const content = typeof parsed?.content === 'string' ? parsed.content.trim() : ''
-      if (!content) throw new Error('submit_proofread 的 content 為空')
-      return content
+      if (rawArgs) {
+        let parsed
+        try { parsed = JSON.parse(rawArgs) } catch { parsed = null }
+        const content = typeof parsed?.content === 'string' ? parsed.content.trim() : ''
+        if (content) return content
+        if (allowTextFallback && text.trim()) {
+          if (typeof onTextFallback === 'function') onTextFallback()
+          return text.trim()
+        }
+        if (parsed === null) throw new Error('submit_proofread 參數不是有效 JSON')
+        throw new Error('submit_proofread 的 content 為空')
+      }
+      if (allowTextFallback && text.trim()) {
+        if (typeof onTextFallback === 'function') onTextFallback()
+        return text.trim()
+      }
+      throw new Error('模型未調用 submit_proofread')
     }
     return text.trim()
   } finally {
@@ -2206,13 +2283,34 @@ export function apply(ctx) {
   const styleHistory = new Map() // gameId -> Array<{ turn, keys }>
   const settingsByGame = new Map() // gameId -> granular settings override
   const settingsByCard = new Map() // cardKey -> granular settings override (survives new sessions / restarts)
+  const hostBaselineByGame = new Map() // gameId -> host gameSettings snapshot at last plugin-panel save
   const lastGenHooks = new Map() // gameId -> last pre-generation turnSection snapshot
   const snapshots = new Map()    // `${gameId}:${turn}` -> { originalRaw, diffs, reverted }
   const revertedTurns = new Set() // `${gameId}:${turn}` -> locked against automatic re-edit after undo
   let globalSettings = null
+  let globalHostBaseline = null
   let pluginDataReady = false
   let pluginDataLoadPromise = null
   let persistQueue = Promise.resolve()
+
+  const HOST_MANAGED_KEYS = Object.freeze([
+    'enabled', 'nsfwRouting', 'tier2', 'tier2Route', 'mode', 'script',
+    'preHint', 'historyWindow', 'dashLimit', 'shortParaLimit', 'dunhaoLimit', 'rainLimit',
+  ])
+
+  function extractHostBaseline(hostCfg = {}) {
+    if (!hostCfg || typeof hostCfg !== 'object') return null
+    const norm = normalizeSettings(hostCfg)
+    const snap = {}
+    let count = 0
+    for (const k of HOST_MANAGED_KEYS) {
+      if (hostCfg[k] !== undefined && hostCfg[k] !== null) {
+        snap[k] = norm[k]
+        count += 1
+      }
+    }
+    return count > 0 ? snap : null
+  }
 
   async function ensureStyleHistoryLoaded() {
     if (pluginDataReady) return true
@@ -2244,10 +2342,21 @@ export function apply(ctx) {
           if (saved.globalSettings && typeof saved.globalSettings === 'object' && globalSettings === null) {
             globalSettings = normalizeSettings(saved.globalSettings)
           }
+          if (saved.globalHostBaseline && typeof saved.globalHostBaseline === 'object' && globalHostBaseline === null) {
+            globalHostBaseline = extractHostBaseline(saved.globalHostBaseline)
+          }
           if (saved.settingsByGame && typeof saved.settingsByGame === 'object') {
             for (const [gid, cfg] of Object.entries(saved.settingsByGame)) {
               if (cfg && typeof cfg === 'object' && !settingsByGame.has(gid)) {
                 settingsByGame.set(gid, normalizeSettings(cfg))
+              }
+            }
+          }
+          if (saved.hostBaselineByGame && typeof saved.hostBaselineByGame === 'object') {
+            for (const [gid, baseSnap] of Object.entries(saved.hostBaselineByGame)) {
+              const cleanSnap = extractHostBaseline(baseSnap)
+              if (cleanSnap && !hostBaselineByGame.has(gid)) {
+                hostBaselineByGame.set(gid, cleanSnap)
               }
             }
           }
@@ -2290,11 +2399,17 @@ export function apply(ctx) {
       for (const [ck, cfg] of settingsByCard.entries()) {
         if (cfg && typeof cfg === 'object') perCard[ck] = cfg
       }
+      const perHostBase = {}
+      for (const [gid, snap] of hostBaselineByGame.entries()) {
+        if (snap && typeof snap === 'object') perHostBase[gid] = snap
+      }
       await ctx.tavern.savePluginData({
         data: {
           styleHistory: out,
           globalSettings,
+          globalHostBaseline,
           settingsByGame: perGame,
+          hostBaselineByGame: perHostBase,
           settingsByCard: perCard,
         },
       })
@@ -2308,13 +2423,29 @@ export function apply(ctx) {
     await ensureStyleHistoryLoaded()
     const hostCfg = (await ctx.tavern.getGameSettings?.({ gameId }).catch(() => null)) || {}
     const base = { ...DEFAULT_SETTINGS, ...hostCfg }
-    if (globalSettings) Object.assign(base, globalSettings)
+    let appliedBaseline = null
+    if (globalSettings) {
+      Object.assign(base, globalSettings)
+      appliedBaseline = globalHostBaseline
+    }
     if (gameId && settingsByGame.has(gameId)) {
       Object.assign(base, settingsByGame.get(gameId))
+      appliedBaseline = hostBaselineByGame.get(gameId) || null
     } else if (gameId && settingsByCard.size > 0) {
       const spec = await getCardSpec(gameId)
       if (spec?.cardKey && settingsByCard.has(spec.cardKey)) {
         Object.assign(base, settingsByCard.get(spec.cardKey))
+        appliedBaseline = hostBaselineByGame.get(gameId) || null
+      }
+    }
+    if (appliedBaseline) {
+      const currentHost = extractHostBaseline(hostCfg) || {}
+      for (const k of HOST_MANAGED_KEYS) {
+        if (currentHost[k] === undefined) continue
+        const baselineVal = appliedBaseline[k] !== undefined ? appliedBaseline[k] : DEFAULT_SETTINGS[k]
+        if (currentHost[k] !== baselineVal) {
+          base[k] = currentHost[k]
+        }
       }
     }
     return normalizeSettings(base)
@@ -2563,11 +2694,6 @@ export function apply(ctx) {
             structuralFlags = pickRecurringStructuralFlags(history)
           }
 
-          let modelMeta = { family: 'unknown', preGenPrior: '' }
-          if (typeof ctx.tavern.backgroundModel === 'function') {
-            const bgInfo = await ctx.tavern.backgroundModel({ gameId }).catch(() => null)
-            modelMeta = detectModelFamily(bgInfo?.model || '')
-          }
           const behaviorAdapt = cfg.modelFamilyAdapt !== 'off'
             ? deriveBehavioralAdaptation(history)
             : { active: false, dashLimit: 2.0, hints: [], openingMonotony: '', summary: '' }
@@ -2595,7 +2721,6 @@ export function apply(ctx) {
               voiceProfilesCount: voiceProfiles.length,
               verbalizedSampling,
               utteranceGateActive,
-              modelFamily: modelMeta.family,
               behaviorAdaptActive: behaviorAdapt.active,
               behaviorAdaptSummary: behaviorAdapt.summary,
               preHintActive: Boolean(built),
@@ -3081,10 +3206,14 @@ export function apply(ctx) {
         else if (!narrativeOk) report.tier2.skipReason = 'too-short'
 
         if (rewriteNeeded && narrativeOk) {
-          const allNumbered = numberedSegments(segs, Boolean(scriptViolation), semantic.map(x => x.key), {
+          const activeSemanticKeys = semantic.length
+            ? semantic.map(x => x.key)
+            : (lexiconNeedsRewrite ? ['webnovel_lexicon'] : [])
+          const allNumbered = numberedSegments(segs, Boolean(scriptViolation), activeSemanticKeys, {
             mode,
             maxSegments: cardSpec.limits?.maxSegments,
             whitelist: whitelistRules,
+            lexiconLevel: lexiconNeedsRewrite ? (cfg.aiLexiconLevel || 'balanced') : 'off',
           })
 
           // NSFW 安全分流 + 智能對話口癖保護區過濾
@@ -3257,7 +3386,14 @@ export function apply(ctx) {
                   return await callHostModel({ ...baseCall, system: sysText, user: segPrompt })
                 }
                 try {
-                  return await callHostModel({ ...baseCall, system: sysTool, user: segPrompt, asTool: true })
+                  return await callHostModel({
+                    ...baseCall,
+                    system: sysTool,
+                    user: segPrompt,
+                    asTool: true,
+                    allowTextFallback: route === 'tool_then_text',
+                    onTextFallback: () => { report.tier2.routeFallbacks += 1 },
+                  })
                 } catch (toolErr) {
                   if (route !== 'tool_then_text') throw toolErr
                   report.tier2.routeFallbacks += 1
@@ -3882,6 +4018,7 @@ export function apply(ctx) {
       const loaded = await ensureStyleHistoryLoaded()
       styleHistory.delete(gameId)
       settingsByGame.delete(gameId)
+      hostBaselineByGame.delete(gameId)
       if (loaded) await persistStyleHistory()
     })
   }
@@ -4025,16 +4162,25 @@ export function apply(ctx) {
     const normalized = normalizeSettings(settings)
     const cardSpec = gameId ? await getCardSpec(gameId) : null
     const cardKey = cardSpec?.cardKey || ''
+    const hostCfg = (await ctx.tavern.getGameSettings?.({ gameId }).catch(() => null)) || {}
+    const hostSnap = extractHostBaseline(hostCfg)
     if (scope === 'global') {
       globalSettings = normalized
+      globalHostBaseline = hostSnap
       // 清除目前角色卡的舊覆寫，讓本角色卡立即繼承剛儲存的全域預設（避免畫面彈回舊值）
-      if (gameId) settingsByGame.delete(gameId)
+      if (gameId) {
+        settingsByGame.delete(gameId)
+        hostBaselineByGame.delete(gameId)
+      }
       if (cardKey) settingsByCard.delete(cardKey)
     } else if (gameId) {
       settingsByGame.set(gameId, normalized)
+      if (hostSnap) hostBaselineByGame.set(gameId, hostSnap)
+      else hostBaselineByGame.delete(gameId)
       if (cardKey) settingsByCard.set(cardKey, normalized)
     } else {
       globalSettings = normalized
+      globalHostBaseline = hostSnap
     }
     try {
       await persistStyleHistory({ throwOnError: true })
@@ -4067,10 +4213,15 @@ export function apply(ctx) {
     const cardKey = cardSpec?.cardKey || ''
     if (scope === 'global') {
       globalSettings = null
-      if (gameId) settingsByGame.delete(gameId)
+      globalHostBaseline = null
+      if (gameId) {
+        settingsByGame.delete(gameId)
+        hostBaselineByGame.delete(gameId)
+      }
       if (cardKey) settingsByCard.delete(cardKey)
     } else if (gameId) {
       settingsByGame.delete(gameId)
+      hostBaselineByGame.delete(gameId)
       if (cardKey) settingsByCard.delete(cardKey)
     }
     try {

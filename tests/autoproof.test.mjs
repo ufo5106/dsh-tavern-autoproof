@@ -1911,3 +1911,143 @@ test('v1.40.2 插件設定與萃取文風跨重啟、併發啟動及新會話同
   assert.equal(newSessionSameCardRes.settings.styleCardText, '【量化節奏基準】短句佔比55%。簡潔克制。')
   assert.equal(newSessionSameCardRes.settings.nsfwRouting, 'send_all')
 })
+
+test('v1.40.3 深度體檢修復：同構/列表/詞庫/語病打通、設定基線、工具文本復用、開場標頭過濾與多行 Diff 標籤', async () => {
+  const {
+    semanticHits,
+    numberedSegments,
+    normalizeSettings,
+    classifyTurnOpening,
+    analyzeTurnBehavioralMetrics,
+  } = __test
+
+  // 1. semanticHits 打通 isomorphic_rhythm / list_prefix_run / speech_obj_defect（對齊 findSpeechObjDefects）
+  const isoPara = [
+    '他推開木門看了看，心裡卻一沉，手卻停住。',
+    '她抬起眼簾想了想，嘴角卻一抿，腳步停住。',
+    '那人收起長劍嘆了口氣，肩頭卻一垮，身影消失。',
+  ].join('')
+  const semIso = semanticHits(isoPara, [], { mode: 'standard' })
+  assert.ok(semIso.some(x => x.key === 'isomorphic_rhythm'))
+
+  const listPara = '藍忘機看了看桌上茶杯。藍忘機轉身走向窗邊。藍忘機伸手推開木窗。'
+  const semList = semanticHits(listPara, [], { mode: 'standard' })
+  assert.ok(semList.some(x => x.key === 'list_prefix_run'))
+
+  const defectText = '他把青磚牆喊了半條街。'
+  const validSpeechText = '他把這件事喊了半條街。'
+  assert.ok(semanticHits(defectText, [], { mode: 'standard' }).some(x => x.key === 'speech_obj_defect'))
+  assert.equal(semanticHits(validSpeechText, [], { mode: 'standard' }).some(x => x.key === 'speech_obj_defect'), false)
+
+  // 2. numberedSegments 保留多行 Tier 1 原因標籤，並打通 webnovel_lexicon
+  const segsLex = [{
+    type: 'text',
+    content: '這裡有簡體。\n他嘴角勾起一抹弧度，瞳孔微縮，指節泛白。',
+    _origContent: '这里有简体。\n他嘴角勾起一抹弧度，瞳孔微縮，指節泛白。',
+    _reasons: ['字級校對'],
+  }]
+  const pickedLex = numberedSegments(segsLex, false, ['webnovel_lexicon'], { lexiconLevel: 'balanced' })
+  assert.equal(pickedLex.length, 1)
+  assert.ok(pickedLex[0].findings.includes('webnovel_lexicon'))
+  assert.deepEqual(segsLex[0]._reasons, ['字級校對'])
+  assert.deepEqual(segsLex[1]._reasons, [])
+
+  // 3. normalizeSettings 保留 4 個觀察上限欄位
+  const normLimits = normalizeSettings({ dashLimit: 4.5, shortParaLimit: 12, dunhaoLimit: 4, rainLimit: 8 })
+  assert.equal(normLimits.dashLimit, 4.5)
+  assert.equal(normLimits.shortParaLimit, 12)
+  assert.equal(normLimits.dunhaoLimit, 4)
+  assert.equal(normLimits.rainLimit, 8)
+
+  // 4. classifyTurnOpening & analyzeTurnBehavioralMetrics 跳過 Markdown／狀態標頭
+  const headedText = [
+    '### 第七章 夜雨',
+    '---',
+    '**深夜｜城南客棧**',
+    '【狀態：體力 80%】',
+    '「你怎麼還沒睡？」她靠在門框上問。',
+    '屋裡燈火微弱，他沒有立刻回答。',
+  ].join('\n')
+  assert.equal(classifyTurnOpening(headedText), 'dialogue')
+  const beh = analyzeTurnBehavioralMetrics(headedText)
+  assert.equal(beh.openingKind, 'dialogue')
+  assert.equal(beh.frontLoadChars, 0)
+  assert.equal(beh.paragraphs, 2)
+
+  // 5. 宿主設定變動不應被插件面板舊存檔蓋死 + tool_then_text 復用純文字免重發 + 多行 Diff 保留 Tier 1 標籤
+  let hostCfg = {
+    enabled: true,
+    tier2: true,
+    nsfwRouting: 'bypass_local',
+    tier2Route: 'tool_then_text',
+    mode: 'standard',
+    script: 'trad',
+    dashLimit: 3.5,
+  }
+  let llmCalls = 0
+  let curText = [
+    '这里有简体字。\n他把這件事先擱在一旁。\n這人嘴角勾起一抹弧度，瞳孔微縮，指節泛白，緩緩走了過去。',
+  ].join('')
+  let curVer = 'v1'
+  const handlers = new Map()
+
+  apply({
+    _disableLog: true,
+    llm: {
+      async prepareCall() {
+        return {
+          config: {},
+          async *stream() {
+            llmCalls += 1
+            // 刻意不呼叫 submit_proofread 工具，直接輸出正文
+            yield { type: 'text-delta', text: '他冷眼看了過去，手按在劍柄上。' }
+          },
+        }
+      },
+    },
+    tavern: {
+      apiVersion: 11,
+      gameSettings() {},
+      turnSection() {},
+      onTurnSettled() {},
+      onTimelineChanged() {},
+      onGameRemoved() {},
+      handle(name, fn) { handlers.set(name, fn) },
+      async backgroundModel() { return { provider: 'mock', model: 'qwen3.8-flash' } },
+      async getGameSettings() { return { ...hostCfg } },
+      async getCard() { return { id: 'card-v1403', name: '測試卡', description: '繁體設定。' } },
+      async getTurnState() { return { turn: 1 } },
+      async getTurn({ turn }) { return { turn, textVersion: curVer, rawText: curText } },
+      async readTurnData() { return null },
+      async saveTurnData() {},
+      async editTurn({ text }) { curText = text; curVer = 'v2'; return { textVersion: curVer, text } },
+    },
+  })
+
+  // 先從插件「校對設定」面板儲存文風卡（此時記錄宿主基線）
+  await handlers.get('dsh-tavern-autoproof/save-settings')({
+    gameId: 'g-v1403',
+    scope: 'game',
+    settings: {
+      ...hostCfg,
+      styleCardText: '測試文風卡',
+    },
+  })
+  // 接著模擬使用者到 DSH Tavern 原生遊戲設定把 mode 改成 aggressive、dashLimit 改成 4.0
+  hostCfg.mode = 'aggressive'
+  hostCfg.dashLimit = 4.0
+  const effAfterHostEdit = await handlers.get('dsh-tavern-autoproof/get-settings')({ gameId: 'g-v1403' })
+  assert.equal(effAfterHostEdit.settings.mode, 'aggressive')
+  assert.equal(effAfterHostEdit.settings.dashLimit, 4.0)
+  assert.equal(effAfterHostEdit.settings.styleCardText, '測試文風卡')
+
+  // 跑 proofTurn：應只呼叫 1 次 LLM（復用 text-delta，不重發第 2 次）且網文詞庫段成功送修，並保留第 1 行 Tier 1 原因標籤
+  const rpt = await handlers.get('dsh-tavern-autoproof/proof')({ gameId: 'g-v1403', turn: 1 })
+  assert.equal(llmCalls, 1)
+  assert.equal(rpt.tier2.routeFallbacks, 1)
+  assert.equal(rpt.tier2.applied, 1)
+  assert.equal(rpt.tier2.changed, 1)
+  assert.ok(curText.includes('他冷眼看了過去，手按在劍柄上。'))
+  const tier1Diff = rpt.diffs.find(d => d.index === 0)
+  assert.ok(tier1Diff && tier1Diff.reasons.includes('字級校對'))
+})

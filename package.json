@@ -1,7 +1,7 @@
 {
   "name": "dsh-tavern-autoproof",
-  "version": "1.40.2",
-  "description": "澄文-AutoProof-自適應敘事精修與去AI味引擎（v1.40.2：修復 NSFW 分流與本地微修空殼導致原文照搬問題、新增批次隔離與拒答攔截，並修復插件資料競態覆寫與角色卡文風重啟遺失）",
+  "version": "1.40.3",
+  "description": "澄文-AutoProof-自適應敘事精修與去AI味引擎（v1.40.3：打通句拍同構／列表感／詞庫／言說語病 Tier 2 鏈路、修復雙設定覆寫與工具回退重複請求、精準化開場追蹤與介面體驗）",
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.mjs"
