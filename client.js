@@ -1,4 +1,4 @@
-// dsh-tavern-autoproof v1.40.1 瀏覽器側模組（澄文 · AutoProof：帳本算帳腔全管線治理 + 高質感 AI 腔偵測 + L1 量化風格指紋 + 全皮膚自適應高定 UI）
+// dsh-tavern-autoproof v1.42.0 瀏覽器側模組（澄文 · AutoProof：帳本算帳腔全管線治理 + 工具殘片守門 + 獨立模型解耦 + 全皮膚自適應高定 UI）
 window.__ModuleLoader__.load({
   id: 'dsh-tavern-autoproof',
   factory: (require) => {
@@ -280,6 +280,55 @@ window.__ModuleLoader__.load({
       { id: 'style', label: '正面文風 ✨' },
     ]
 
+    const ADVANCED_FIELD_KEYS = new Set([
+      'dashLimit', 'shortParaLimit', 'dunhaoLimit', 'rainLimit',
+      'historyWindow', 'targetedFeedback', 'contrastiveExemplars', 'bestOfN', 'tier2BatchMode',
+    ])
+
+    const SETTINGS_PRESETS = [
+      {
+        id: 'local_fast',
+        label: '⚡ 純本地極速 (0 Token)',
+        desc: '完全不呼叫雲端模型，僅於本地修復簡繁／專名／引號／廢話／工具殘片並執行行為統計',
+        values: {
+          enabled: true, nsfwRouting: 'local_only', tier2: false, mode: 'standard',
+          charFixMode: 'full', aiLexiconLevel: 'balanced', localRhythmAudit: 'full',
+          preCleanFillers: true, metaLeakGuard: 'clean', cooldownPool: 'inject',
+          narrativeSteering: 'inject', entityLockMode: 'auto_and_custom', utteranceGate: 'adaptive',
+        },
+      },
+      {
+        id: 'balanced',
+        label: '⚖️ 日常長篇平衡（推薦）',
+        desc: 'NSFW 留本地＋安全段 5 批送修＋智能對話保護＋全本地防護全開',
+        values: {
+          enabled: true, nsfwRouting: 'bypass_local', tier2: true, tier2Route: 'text',
+          mode: 'standard', charFixMode: 'full', aiLexiconLevel: 'balanced',
+          localRhythmAudit: 'full', preCleanFillers: true, metaLeakGuard: 'clean',
+          protectDialogue: 'smart', hallucinationGuard: 'strict', modelFamilyAdapt: 'behavioral',
+          aestheticPrompt: 'deep', preHint: true, targetedFeedback: true,
+          contrastiveExemplars: true, bestOfN: '1', tier2BatchMode: 'batch',
+          cooldownPool: 'inject', narrativeSteering: 'inject', entityLockMode: 'auto_and_custom',
+          utteranceGate: 'adaptive',
+        },
+      },
+      {
+        id: 'deep_style',
+        label: '✨ 深度精修＋文風移植',
+        desc: '積極力道＋智能雙候補 Best-of-N＋Verbalized Sampling＋開啟正面文風與範例輪轉',
+        values: {
+          enabled: true, nsfwRouting: 'bypass_local', tier2: true, mode: 'aggressive',
+          charFixMode: 'full', aiLexiconLevel: 'strict', localRhythmAudit: 'full',
+          preCleanFillers: true, metaLeakGuard: 'clean', protectDialogue: 'smart',
+          hallucinationGuard: 'strict', modelFamilyAdapt: 'behavioral', aestheticPrompt: 'deep',
+          preHint: true, targetedFeedback: true, contrastiveExemplars: true,
+          bestOfN: 'smart_2', tier2BatchMode: 'batch', cooldownPool: 'inject',
+          narrativeSteering: 'inject', entityLockMode: 'auto_and_custom', utteranceGate: 'adaptive',
+          styleCardEnabled: true, sampleAnchorsEnabled: true, verbalizedSampling: true,
+        },
+      },
+    ]
+
     function decodeNovelBuffer(buf) {
       const bytes = new Uint8Array(buf)
       if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
@@ -417,10 +466,12 @@ window.__ModuleLoader__.load({
       const [uploadedBookMeta, setUploadedBookMeta] = React.useState('')
       const [extracting, setExtracting] = React.useState(false)
       const [hostBgModel, setHostBgModel] = React.useState('')
+      const [pluginVersion, setPluginVersion] = React.useState('')
       const [storageInfo, setStorageInfo] = React.useState(null)
       const [modelCatalog, setModelCatalog] = React.useState({ supported: true, loading: false, groups: [], error: '' })
       const [reasoningState, setReasoningState] = React.useState({ key: '', efforts: [], loading: false, error: '' })
       const fileInputRef = React.useRef(null)
+      const importJsonRef = React.useRef(null)
 
       const runExtractStyle = async (textOverride, meta = {}) => {
         const target = String(textOverride ?? sampleText ?? '').trim()
@@ -522,6 +573,7 @@ window.__ModuleLoader__.load({
             setSchema(Array.isArray(res?.schema) ? res.schema : [])
             setDraft(res?.settings && typeof res.settings === 'object' ? res.settings : {})
             setHostBgModel(res?.hostBgModel || '')
+            setPluginVersion(res?.pluginVersion || '')
             setStorageInfo(res?.storage || null)
             if (modelRes) {
               setModelCatalog({
@@ -627,7 +679,72 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const applyPreset = (preset) => {
+        if (!preset || !preset.values) return
+        setDraft((prev) => ({ ...prev, ...preset.values }))
+        setStatusMsg(`✓ 已套用「${preset.label}」預設（保留既有文風卡／白名單／專用模型），請點擊下方「儲存」生效`)
+      }
+
+      const handleExportSettings = () => {
+        try {
+          const payload = {
+            format: 'dsh-tavern-autoproof-settings',
+            version: pluginVersion || '1.42.0',
+            exportedAt: new Date().toISOString(),
+            settings: draft,
+          }
+          const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' })
+          const url = URL.createObjectURL(blob)
+          const a = document.createElement('a')
+          a.href = url
+          a.download = `autoproof-settings-${gameId || 'global'}.json`
+          document.body.appendChild(a)
+          a.click()
+          document.body.removeChild(a)
+          setTimeout(() => URL.revokeObjectURL(url), 1000)
+          setStatusMsg('✓ 已匯出設定 JSON 備份檔')
+        } catch (err) {
+          setStatusMsg('匯出失敗：' + String(err?.message || err).slice(0, 100))
+        }
+      }
+
+      const handleImportSettingsChange = async (e) => {
+        const file = e.target.files?.[0]
+        if (e.target) e.target.value = ''
+        if (!file) return
+        try {
+          const text = await file.text()
+          const parsed = JSON.parse(text)
+          const src = (parsed && typeof parsed === 'object' && parsed.settings && typeof parsed.settings === 'object')
+            ? parsed.settings
+            : parsed
+          if (!src || typeof src !== 'object' || Array.isArray(src)) {
+            setStatusMsg('匯入失敗：JSON 結構不正確')
+            return
+          }
+          const allowedKeys = new Set(schema.map((f) => f.key))
+          const picked = {}
+          let count = 0
+          for (const [k, v] of Object.entries(src)) {
+            if (allowedKeys.size === 0 || allowedKeys.has(k)) {
+              picked[k] = v
+              count += 1
+            }
+          }
+          if (!count) {
+            setStatusMsg('匯入失敗：未在檔案中找到任何有效設定欄位')
+            return
+          }
+          setDraft((prev) => ({ ...prev, ...picked }))
+          setStatusMsg(`✓ 已匯入 ${count} 項設定至草稿，請點擊下方「儲存」生效`)
+        } catch (err) {
+          setStatusMsg('匯入失敗：' + String(err?.message || err).slice(0, 120))
+        }
+      }
+
       const tabFields = schema.filter((f) => !f.hidden && (f.group || 'core') === activeTab)
+      const primaryFields = tabFields.filter((f) => !ADVANCED_FIELD_KEYS.has(f.key))
+      const advancedFields = tabFields.filter((f) => ADVANCED_FIELD_KEYS.has(f.key))
 
       const renderControl = (field) => {
         const val = draft[field.key] ?? field.default
@@ -789,7 +906,7 @@ window.__ModuleLoader__.load({
             h(
               'div',
               { style: { minWidth: 0 } },
-              h('h3', { className: 'ap-title' }, '澄文 · AutoProof v1.40 設定'),
+              h('h3', { className: 'ap-title' }, `澄文 · AutoProof${pluginVersion ? ` v${pluginVersion}` : ''} 設定`),
               h('div', { className: 'ap-sub' }, '點擊各項目 ? 查看細節 · 配色自動跟隨酒館皮膚')
             )
           ),
@@ -808,6 +925,40 @@ window.__ModuleLoader__.load({
               },
             },
             '✕'
+          )
+        ),
+        h(
+          'div',
+          {
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              flexWrap: 'wrap',
+              marginBottom: '8px',
+            },
+          },
+          h('span', { style: { fontSize: '11px', color: 'var(--ap-muted)', fontWeight: 600 } }, '一鍵預設：'),
+          ...SETTINGS_PRESETS.map((p) =>
+            h(
+              'button',
+              {
+                key: p.id,
+                type: 'button',
+                disabled: saving,
+                title: p.desc,
+                onClick: () => applyPreset(p),
+                className: 'ap-btn',
+                style: {
+                  padding: '3px 9px',
+                  fontSize: '11px',
+                  border: '1px solid var(--ap-border)',
+                  background: 'var(--ap-panel)',
+                  color: 'var(--ap-ink)',
+                },
+              },
+              p.label
+            )
           )
         ),
         h(
@@ -962,6 +1113,7 @@ window.__ModuleLoader__.load({
                         : (catalogModel?.efforts || [])
                       const savedEffort = String(draft.customModelReasoningEffort || '')
                       const savedEffortInList = !savedEffort || efforts.some((ef) => ef.id === savedEffort)
+                      const tier2Inactive = draft.nsfwRouting === 'local_only' || draft.tier2 === false
 
                       return h(
                         'div',
@@ -972,6 +1124,8 @@ window.__ModuleLoader__.load({
                             background: 'var(--ap-panel)',
                             border: '1px solid var(--ap-border)',
                             marginBottom: '8px',
+                            opacity: tier2Inactive ? 0.72 : 1,
+                            transition: 'opacity 150ms ease',
                           },
                         },
                         h(
@@ -981,7 +1135,9 @@ window.__ModuleLoader__.load({
                             'div',
                             { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
                             h('span', { style: { fontSize: '13px', fontWeight: 600, color: 'var(--ap-ink)' } }, '專用校對模型與推理強度（可選）'),
-                            h('span', { className: 'ap-pill', style: { color: 'var(--ap-accent)', background: 'var(--ap-accent-soft)', borderColor: 'var(--ap-accent-border)' } }, '🔵 線上校對／萃取')
+                            tier2Inactive
+                              ? h('span', { className: 'ap-pill', style: { color: 'var(--ap-warn)', background: 'var(--ap-warn-soft)', borderColor: 'var(--ap-warn-border)' } }, '僅供文風萃取（自動校對不調用雲端）')
+                              : h('span', { className: 'ap-pill', style: { color: 'var(--ap-accent)', background: 'var(--ap-accent-soft)', borderColor: 'var(--ap-accent-border)' } }, '🔵 線上校對／萃取')
                           ),
                           h(
                             'button',
@@ -1074,34 +1230,89 @@ window.__ModuleLoader__.load({
                             ? `模型列表讀取失敗：${modelCatalog.error}`
                             : (!modelCatalog.supported
                               ? '目前宿主介面不支援動態列出模型，將沿用酒館設定的後台模型。'
-                              : '可為 Tier 2 局部改寫與文風萃取單獨指定無審查或關閉思考鏈的模型，不影響酒館其他功能。')
+                              : (tier2Inactive
+                                ? '目前設定為「全篇純本地」或已關閉 Tier 2：每輪自動校對 0 Token 不呼叫雲端模型，僅在「文風萃取」時使用此設定。'
+                                : '可為 Tier 2 局部改寫與文風萃取單獨指定無審查或關閉思考鏈的模型，不影響酒館其他功能。'))
                         )
                       )
                     })()
                   : null,
-                ...tabFields.map(renderFieldRow)
+                ...primaryFields.map(renderFieldRow),
+                advancedFields.length > 0
+                  ? h(
+                      'details',
+                      {
+                        style: {
+                          marginTop: '6px',
+                          borderRadius: 'var(--ap-radius-md)',
+                          border: '1px solid var(--ap-border)',
+                          background: 'var(--ap-panel-soft)',
+                          padding: '6px 10px',
+                        },
+                      },
+                      h(
+                        'summary',
+                        { style: { cursor: 'pointer', fontSize: '12px', fontWeight: 600, color: 'var(--ap-muted)', padding: '2px 0' } },
+                        `⚙️ 進階調參與觀察門檻（${advancedFields.length} 項，預設已最佳化）`
+                      ),
+                      h('div', { style: { marginTop: '8px' } }, ...advancedFields.map(renderFieldRow))
+                    )
+                  : null
               )
         ),
-        storageInfo
-          ? h(
-              'div',
+        h(
+          'div',
+          {
+            style: {
+              marginTop: '8px',
+              fontSize: '11px',
+              color: storageInfo && storageInfo.ratio >= 0.9
+                ? 'var(--ap-bad)'
+                : (storageInfo && storageInfo.ratio >= 0.75 ? 'var(--ap-warn)' : 'var(--ap-muted)'),
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '8px',
+              flexWrap: 'wrap',
+            },
+          },
+          storageInfo
+            ? h('span', null, `💾 儲存：${formatBytes(storageInfo.usedBytes)} / ${formatBytes(storageInfo.maxBytes)}（${Math.round((storageInfo.ratio || 0) * 100)}%）· 已存 ${storageInfo.savedCardCount || 0} 張卡文風`)
+            : h('span', null, ''),
+          h(
+            'div',
+            { style: { display: 'flex', gap: '6px', alignItems: 'center' } },
+            h('input', {
+              ref: importJsonRef,
+              type: 'file',
+              accept: '.json,application/json',
+              onChange: handleImportSettingsChange,
+              style: { display: 'none' },
+            }),
+            h(
+              'button',
               {
-                style: {
-                  marginTop: '8px',
-                  fontSize: '11px',
-                  color: storageInfo.ratio >= 0.9
-                    ? 'var(--ap-bad)'
-                    : (storageInfo.ratio >= 0.75 ? 'var(--ap-warn)' : 'var(--ap-muted)'),
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  gap: '8px',
-                  flexWrap: 'wrap',
-                },
+                type: 'button',
+                disabled: saving,
+                onClick: handleExportSettings,
+                className: 'ap-btn',
+                style: { padding: '2px 8px', fontSize: '11px', border: '1px solid var(--ap-border)', background: 'transparent', color: 'var(--ap-muted)' },
               },
-              h('span', null, `💾 插件儲存：${formatBytes(storageInfo.usedBytes)} / ${formatBytes(storageInfo.maxBytes)}（${Math.round((storageInfo.ratio || 0) * 100)}%）`),
-              h('span', null, `已保存 ${storageInfo.savedCardCount || 0} 張角色卡文風${storageInfo.ratio >= 0.75 ? ' · 超限時將自動優先清理舊輪統計' : ''}`)
+              '匯出 JSON'
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                disabled: saving,
+                onClick: () => importJsonRef.current?.click(),
+                className: 'ap-btn',
+                style: { padding: '2px 8px', fontSize: '11px', border: '1px solid var(--ap-border)', background: 'transparent', color: 'var(--ap-muted)' },
+              },
+              '匯入 JSON'
             )
-          : null,
+          )
+        ),
         statusMsg
           ? h(
               'div',
@@ -1588,18 +1799,22 @@ window.__ModuleLoader__.load({
       if (f && ((f.metaLeakRemovedCount || 0) > 0 || (f.metaLeakDetectedCount || 0) > 0 || f.truncatedEnding)) {
         const mlParts = []
         if (f.metaLeakRemovedCount > 0) {
-          mlParts.push(`已清理 ${f.metaLeakRemovedCount} 條系統／字數殘留`)
+          const toolNote = (f.toolTraceRemovedCount || 0) > 0 ? `（含 ${f.toolTraceRemovedCount} 處工具痕跡）` : ''
+          mlParts.push(`已清理 ${f.metaLeakRemovedCount} 條出戲／工具殘留${toolNote}`)
         } else if (f.metaLeakDetectedCount > 0) {
           mlParts.push(`檢出 ${f.metaLeakDetectedCount} 條殘留（僅標記）`)
+        }
+        if ((f.protectedToolTraceCount || 0) > 0) {
+          mlParts.push(`另有 ${f.protectedToolTraceCount} 處帶屬性工具標籤受宿主 HTML 保護（建議並裝 tool-trace-cleaner 於串流層剝離）`)
         }
         if (f.truncatedEnding) {
           mlParts.push(`疑似截斷／未閉合引號（${f.truncatedSample || '結尾異常'}）`)
         }
         rows.push(
           item(
-            '後設／系統元資料與截斷防護',
+            '後設／工具殘片與截斷防護',
             mlParts.join(' · '),
-            f.truncatedEnding ? 'var(--ap-bad)' : 'var(--ap-good)'
+            f.truncatedEnding ? 'var(--ap-bad)' : ((f.protectedToolTraceCount || 0) > 0 ? 'var(--ap-warn)' : 'var(--ap-good)')
           )
         )
       }
@@ -1650,6 +1865,15 @@ window.__ModuleLoader__.load({
       rows.push(section('二、新功能與主動防護應用狀態'))
 
       if (f) {
+        if ((f.turnSectionChars || 0) > 0) {
+          rows.push(
+            item(
+              '生成前注入字數（turnSection）',
+              `本輪實注 ${f.turnSectionChars} 字（上限 ${f.turnSectionBudget || 2200} 字）${f.turnSectionTruncated ? ` · 已依優先序精簡：${(f.turnSectionDropped || []).join('、')}` : ''}`,
+              f.turnSectionTruncated ? 'var(--ap-warn)' : 'var(--ap-good)'
+            )
+          )
+        }
         // 1. 正面文風卡
         let styleVal = '未啟用'
         let styleColor = 'var(--ap-muted)'
@@ -1990,7 +2214,7 @@ window.__ModuleLoader__.load({
         if ((report.tier2?.skippedLowSignal || 0) > 0) pills.push(`略過空轉 ${report.tier2.skippedLowSignal} 段`)
         if ((report.nsfwBypassedCount || 0) > 0) pills.push(`NSFW留本地 ${report.nsfwBypassedCount}段`)
         if ((report.tier2?.nsfwIsolated || 0) > 0) pills.push(`NSFW隔離單送 ${report.tier2.nsfwIsolated}段`)
-        if ((f?.metaLeakRemovedCount || 0) > 0) pills.push(`清理出戲行 ${f.metaLeakRemovedCount}`)
+        if ((f?.metaLeakRemovedCount || 0) > 0) pills.push(`清理殘留 ${f.metaLeakRemovedCount}`)
         if (report.reverted) pills.push('已還原鎖定')
         else if (report.canUndo) pills.push('可一鍵還原')
 
@@ -2113,7 +2337,7 @@ window.__ModuleLoader__.load({
             h(
               'div',
               { style: { minWidth: 0 } },
-              h('h3', { className: 'ap-title', style: { fontSize: '15px' } }, `澄文 · AutoProof v1.40 校對報告`),
+              h('h3', { className: 'ap-title', style: { fontSize: '15px' } }, `澄文 · AutoProof${report?.pluginVersion ? ` v${report.pluginVersion}` : ''} 校對報告`),
               h('div', { className: 'ap-sub' }, `第 ${turn} 輪 · 配色與字體自動跟隨酒館皮膚`)
             )
           ),

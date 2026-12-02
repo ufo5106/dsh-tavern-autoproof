@@ -2287,3 +2287,295 @@ test('v1.41.0 獨立校對模型/推理強度、結構化錯誤與純思考偵�
   assert.equal(rptOk.tier2.nsfwRewritten, 1)
   assert.equal(rptOk.tier2.modelSource, 'custom')
 })
+
+test('tool-trace-cleaner 借鑑（項目1+2+3）：工具殘片擴展、跨插件併發重排與 polish:false、生命週期清理與有界快取', async () => {
+  const { scanAndCleanMetaLeakage, isFencedToolJsonBlock, isProtectedToolTraceHtml } = __test
+
+  // 1. 純函式測試：工具 XML、fenced 工具 JSON 與開頭過程過渡句（繁簡雙支援 + 保護引號對白 + 全空護欄）
+  assert.equal(isFencedToolJsonBlock('```json\n{"name":"query_lorebook","arguments":{"query":"王城"}}\n```'), true)
+  assert.equal(isProtectedToolTraceHtml('<skill_content name="novel-style">rule</skill_content>'), true)
+
+  const dirtyBody = [
+    '<tool_call>{"name":"tavern_read_variables"}</tool_call>',
+    '<function_calls><invoke name="query_lorebook"/></function_calls>',
+    '```json',
+    '{"name":"query_lorebook","arguments":{"action":"search","query":"王城"}}',
+    '```',
+    '我先查詢一下世界書和當前變數：',
+    '',
+    '她合上茶盞，低聲說：「我先查詢一下世界書，這話可別當真。」',
+  ].join('\n')
+  const cleanedBody = scanAndCleanMetaLeakage(dirtyBody, { clean: true })
+  assert.equal(cleanedBody.text, '她合上茶盞，低聲說：「我先查詢一下世界書，這話可別當真。」')
+  assert.ok(cleanedBody.toolTraceRemovedCount >= 4)
+
+  const dialogueProtected = '「我先查询一下世界书：」她笑著說。'
+  assert.equal(scanAndCleanMetaLeakage(dialogueProtected, { clean: true }).text, dialogueProtected)
+
+  const onlyTrace = '<tool_call>{"name":"query_lorebook"}</tool_call>'
+  const guardedEmpty = scanAndCleanMetaLeakage(onlyTrace, { clean: true })
+  assert.equal(guardedEmpty.text, onlyTrace)
+  assert.equal(guardedEmpty.removedCount, 0)
+  assert.equal(guardedEmpty.toolTraceDetectedCount, 1)
+
+  // report-only 模式不能無窮迴圈，且正確認出前導過渡句
+  const reportOnlyRes = scanAndCleanMetaLeakage('我先查询一下当前变量：\n\n夜風微涼。', { clean: false })
+  assert.equal(reportOnlyRes.text, '我先查询一下当前变量：\n\n夜風微涼。')
+  assert.equal(reportOnlyRes.toolTraceDetectedCount, 1)
+
+  // 2. 端對端整合測試（項目1 含 HTML 保護安全 + 項目2 併發重排/polish:false + 項目3 dispose/onGameSettingsChanged/有界快取）
+  const handlers = new Map()
+  let settledFn = null
+  let settingsChangedFn = null
+  let disposedCount = 0
+  const editCalls = []
+  const readTurnCalls = []
+  let resolveSlowLlm = null
+  let llmCallCount = 0
+
+  const turns = new Map([
+    [1, {
+      turn: 1,
+      textVersion: 'v1',
+      rawText: '這不是她的錯，而是她必須獨自面對這場風暴，而且整個客棧裡的燈火都在雨夜中搖曳得讓人心慌意亂。',
+    }],
+    [2, {
+      turn: 2,
+      textVersion: 'v1',
+      rawText: '<tool_call>{"name":"query_lorebook"}</tool_call>\n```json\n{"name":"query_lorebook","arguments":{"query":"客棧"}}\n```\n\n我先查詢一下世界書：\n\n他推開木門，走了進來。',
+    }],
+    [3, {
+      turn: 3,
+      textVersion: 'v1',
+      rawText: '这是一个需要简转繁的句子。\n\n<skill_content name="novel-style">保持簡潔</skill_content>',
+    }],
+  ])
+  const turnStore = new Map()
+  let latestTurnNum = 3
+  let hostSettings = { mode: 'standard', tier2: false }
+
+  const dispose = apply({
+    _disableLog: true,
+    llm: {
+      async prepareCall() {
+        llmCallCount += 1
+        const callIdx = llmCallCount
+        return {
+          config: {},
+          async *stream() {
+            if (callIdx === 1) {
+              await new Promise((resolve) => { resolveSlowLlm = resolve })
+            }
+            yield { type: 'text-delta', text: '（重寫後）[1] 她獨自面對這場風暴，客棧燈火在雨夜裡搖曳。' }
+          },
+        }
+      },
+    },
+    tavern: {
+      apiVersion: 11,
+      gameSettings() { return () => { disposedCount += 1 } },
+      turnSection() { return () => { disposedCount += 1 } },
+      onGameSettingsChanged(fn) { settingsChangedFn = fn; return () => { disposedCount += 1 } },
+      onTurnSettled(fn) { settledFn = fn; return () => { disposedCount += 1 } },
+      onTimelineChanged() { return () => { disposedCount += 1 } },
+      onGameRemoved() { return () => { disposedCount += 1 } },
+      handle(name, fn) { handlers.set(name, fn); return () => { disposedCount += 1 } },
+      async backgroundModel() { return { provider: 'mock', model: 'mock-model' } },
+      async getGameSettings() { return hostSettings },
+      async getCard() { return { id: 'card-ttc', name: '測試卡', description: '繁體設定。' } },
+      async getTurnState() { return { turn: latestTurnNum } },
+      async getTurn({ turn }) { return turns.get(turn) || null },
+      async readTurnData({ gameId, turn }) {
+        readTurnCalls.push(`${gameId}:${turn}`)
+        return turnStore.get(`${gameId}:${turn}`) || null
+      },
+      async saveTurnData({ gameId, turn, textVersion, data }) {
+        turnStore.set(`${gameId}:${turn}`, { textVersion, data })
+      },
+      async editTurn({ turn, textVersion, text, polish }) {
+        editCalls.push({ turn, textVersion, text, polish })
+        const cur = turns.get(turn)
+        if (!cur || cur.textVersion !== textVersion) {
+          const err = new Error('TAVERN_VERSION_CONFLICT: stale textVersion')
+          err.code = 'TAVERN_VERSION_CONFLICT'
+          throw err
+        }
+        const nextVer = `v_${editCalls.length + 1}`
+        const updated = { turn, textVersion: nextVer, rawText: text }
+        turns.set(turn, updated)
+        return { textVersion: nextVer, text }
+      },
+    },
+  })
+
+  // 2a. 驗證項目 1（無屬性 XML + fenced JSON + 過渡句被清理，且 polish: false）
+  latestTurnNum = 2
+  await settledFn({ gameId: 'g-ttc', turn: 2, textVersion: 'v1', text: turns.get(2).rawText })
+  assert.equal(turns.get(2).rawText, '他推開木門，走了進來。')
+  assert.equal(editCalls.at(-1).polish, false)
+  const rpt2 = await handlers.get('dsh-tavern-autoproof/report')({ gameId: 'g-ttc', turn: 2 })
+  assert.ok(rpt2.features.toolTraceRemovedCount >= 3)
+
+  // 2b. 驗證帶屬性 HTML 工具標籤（<skill_content name="...">）維持原樣不被破壞 diffProtected，且仍修正文字錯別字並上報 protectedToolTraceCount
+  latestTurnNum = 3
+  await settledFn({ gameId: 'g-ttc', turn: 3, textVersion: 'v1', text: turns.get(3).rawText })
+  assert.ok(turns.get(3).rawText.includes('<skill_content name="novel-style">保持簡潔</skill_content>'))
+  assert.ok(turns.get(3).rawText.includes('這是一個需要簡轉繁的句子。'))
+  const rpt3 = await handlers.get('dsh-tavern-autoproof/report')({ gameId: 'g-ttc', turn: 3 })
+  assert.equal(rpt3.writeOk, true)
+  assert.equal(rpt3.features.protectedToolTraceCount, 1)
+
+  // 2c. 驗證一鍵還原同樣攜帶 polish: false
+  const undoRes = await handlers.get('dsh-tavern-autoproof/undo')({ gameId: 'g-ttc', turn: 3 })
+  assert.equal(undoRes.ok, true)
+  assert.equal(editCalls.at(-1).polish, false)
+
+  // 2d. 驗證項目 2：onGameSettingsChanged 即時切回 tier2: true，並模擬跨插件併發更改 v1 -> v2
+  settingsChangedFn({ gameId: 'g-ttc', values: { mode: 'standard', tier2: true } })
+  const gsNow = await handlers.get('dsh-tavern-autoproof/get-settings')({ gameId: 'g-ttc' })
+  assert.equal(gsNow.settings.tier2, true)
+
+  latestTurnNum = 1
+  const p1 = settledFn({ gameId: 'g-ttc', turn: 1, textVersion: 'v1', text: turns.get(1).rawText })
+  // 等待 v1 進入 slow LLM 後，模擬 tool-trace-cleaner 先一步將第 1 輪改為 v2 並再次觸發 onTurnSettled
+  for (let w = 0; w < 20 && !resolveSlowLlm; w += 1) {
+    await new Promise(r => setTimeout(r, 5))
+  }
+  assert.ok(resolveSlowLlm)
+  const v2Text = '這不是她的錯，而是她必須獨自面對這場風暴，客棧裡的燈火在雨夜中搖曳。'
+  turns.set(1, { turn: 1, textVersion: 'v2', rawText: v2Text })
+  const p2 = settledFn({ gameId: 'g-ttc', turn: 1, textVersion: 'v2', text: v2Text })
+  resolveSlowLlm()
+  await Promise.all([p1, p2])
+  // 等待 queueMicrotask 中的續跑完成
+  for (let w = 0; w < 30 && !turns.get(1).rawText.includes('她獨自面對這場風暴'); w += 1) {
+    await new Promise(r => setTimeout(r, 10))
+  }
+  assert.ok(turns.get(1).rawText.includes('她獨自面對這場風暴'))
+  assert.equal(editCalls.some(c => c.turn === 1 && c.textVersion === 'v2' && c.polish === false), true)
+  // 宿主再回傳我方剛寫完的 textVersion 時不得死循環重跑
+  const callsBeforeSelfEcho = editCalls.length
+  await settledFn({ gameId: 'g-ttc', turn: 1, textVersion: turns.get(1).textVersion, text: turns.get(1).rawText })
+  assert.equal(editCalls.length, callsBeforeSelfEcho)
+
+  // 2e. 驗證項目 3：有界報告快取（MAX_REPORT_CACHE = 120）在超過上限後淘汰舊輪並能從 readTurnData 回撈
+  settingsChangedFn({ gameId: 'g-ttc', values: { mode: 'standard', tier2: false } })
+  for (let t = 4; t <= 126; t += 1) {
+    latestTurnNum = t
+    turns.set(t, { turn: t, textVersion: 'v1', rawText: `第 ${t} 輪，这只是個測試句子。` })
+    await settledFn({ gameId: 'g-ttc', turn: t, textVersion: 'v1', text: turns.get(t).rawText })
+  }
+  const readsBeforeColdLookup = readTurnCalls.length
+  const rptCold = await handlers.get('dsh-tavern-autoproof/report')({ gameId: 'g-ttc', turn: 2 })
+  assert.ok(readTurnCalls.length > readsBeforeColdLookup)
+  assert.equal(rptCold.turn, 2)
+
+  // 2f. 驗證 apply(ctx) 回傳的 dispose() 完整釋放全部註冊資源
+  assert.equal(typeof dispose, 'function')
+  dispose()
+  assert.ok(disposedCount >= 16)
+})
+
+test('v1.42.0 模組拆分、版本號單一來源、統一 Tier 1 管線與 turnSection 注入字數預算', async () => {
+  const charMod = await import('../lib/char-fixes.mjs')
+  const htmlMod = await import('../lib/html-protect.mjs')
+  const llmMod = await import('../lib/llm-client.mjs')
+  const fs = await import('node:fs')
+  const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+
+  // 1. 模組化拆分與頂層／__test 再匯出一致性
+  assert.equal(charMod.applyCharFixes, applyCharFixes)
+  assert.equal(htmlMod.splitSegments, splitSegments)
+  assert.equal(htmlMod.diffProtected, diffProtected)
+  assert.equal(typeof llmMod.callHostModel, 'function')
+  assert.equal(typeof llmMod.autoproofSessionId, 'function')
+
+  // 2. PLUGIN_VERSION 與 package.json 單一來源完全對齊
+  assert.equal(__test.PLUGIN_VERSION, pkg.version)
+  assert.ok(buildRewriteSystem('trad').includes(`v${pkg.version}`))
+
+  // 3. runOfflineProof 共用 runLocalTier1Pipeline（專名鎖、冗言預清、工具殘片、白名單、toScript、HTML 保護）
+  const offDirty = [
+    '<tool_call>{"name":"tavern_read_variables"}</tool_call>',
+    '```json',
+    '{"name":"query_lorebook","arguments":{"query":"亞里斯多"}}',
+    '```',
+    '',
+    '不可否認的是，亞里斯多與「專屬招牌口癖」一同走進大廳。',
+    '<div class="hud">狀態欄不動</div>',
+  ].join('\n')
+  const offRes = runOfflineProof(offDirty, {
+    mode: 'standard',
+    customEntityFixes: '亞里斯多=亞里斯多德',
+    styleWhitelist: '專屬招牌口癖',
+    toScript: 'trad',
+  })
+  assert.equal(offRes.edited, true)
+  assert.ok(offRes.toolTraceRemovedCount >= 2)
+  assert.equal(offRes.preCleanedCount, 1)
+  assert.equal(offRes.entityLockTotal, 1)
+  assert.ok(offRes.finalText.includes('亞里斯多德與「專屬招牌口癖」一同走進大廳。'))
+  assert.ok(offRes.finalText.includes('<div class="hud">狀態欄不動</div>'))
+  assert.equal(diffProtected(offDirty, offRes.finalText), '')
+
+  // 4. buildTurnConstraintHintWithMeta 分層預算護欄（預設上限 2200，可測小上限優先裁減低優先序區塊）
+  const budgetRes = __test.buildTurnConstraintHintWithMeta(['paired_reversal', 'ledger_metaphor', 'action_inflation'], 'aggressive', {
+    styleCardText: '【量化節奏基準】短句佔比55%。敘事貼著感官走，不解釋動機。'.repeat(4),
+    sampleAnchors: ['範例一：門沒鎖，裡面黑漆漆的。'.repeat(6), '範例二：「進來吧。」他沒回頭。'.repeat(6)],
+    voiceBlock: '【角色說話風格基因】\n- 阿徹｜口頭禪=行吧｜絕不說=別無選擇｜語氣=短促俐落\n- 沈棠｜語氣=平靜帶刺',
+    cooldownWords: ['喉結滾動', '呼吸一滯', '指節泛白'],
+    verbalizedSampling: true,
+    utteranceGateActive: true,
+    maxTotalChars: 420,
+  })
+  assert.equal(budgetRes.truncated, true)
+  assert.ok(budgetRes.chars <= 420)
+  assert.ok(budgetRes.droppedParts.includes('寫作範例'))
+  assert.ok(budgetRes.text.includes('【正面文風參考（Style Card）】'))
+
+  // 5. turnSection + get-settings + report 整合驗證版本號與注入字數回報
+  let capturedGameSettings = null
+  let turnSectionProvider = null
+  let settledHandler = null
+  const handlers = new Map()
+  let curText = '他沒有說什麼，直接走了過去。'
+  const dispose = apply({
+    _disableLog: true,
+    tavern: {
+      apiVersion: 11,
+      gameSettings(def) { capturedGameSettings = def },
+      turnSection(def) { turnSectionProvider = def },
+      onTurnSettled(fn) { settledHandler = fn },
+      onTimelineChanged() {},
+      onGameRemoved() {},
+      handle(name, fn) { handlers.set(name, fn) },
+      async getGameSettings() {
+        return {
+          enabled: true,
+          tier2: false,
+          styleCardEnabled: true,
+          styleCardText: '貼著動作寫實，少心理總結。',
+          sampleAnchorsEnabled: true,
+          sampleAnchorsText: '她推開窗，雨氣撲面而來。\n---\n「走不走？」他抬眼問。',
+        }
+      },
+      async getCard() { return { id: 'card-v1420', name: '版本測試卡', description: '繁體設定。' } },
+      async getTurnState() { return { turn: 1 } },
+      async getTurn() { return { turn: 1, textVersion: 'v1', rawText: curText } },
+      async readTurnData() { return null },
+      async saveTurnData() {},
+      async editTurn({ text }) { curText = text; return { textVersion: 'v2', text } },
+    },
+  })
+  assert.ok(capturedGameSettings.title.includes(`v${pkg.version}`))
+  const gs = await handlers.get('dsh-tavern-autoproof/get-settings')({ gameId: 'g-1420' })
+  assert.equal(gs.pluginVersion, pkg.version)
+  const injectedText = await turnSectionProvider.text({ gameId: 'g-1420' })
+  assert.ok(injectedText.length > 0 && injectedText.length <= 2200)
+  await settledHandler({ gameId: 'g-1420', turn: 1, textVersion: 'v1', text: curText })
+  const rpt = await handlers.get('dsh-tavern-autoproof/report')({ gameId: 'g-1420', turn: 1 })
+  assert.equal(rpt.pluginVersion, pkg.version)
+  assert.equal(rpt.features.turnSectionChars, injectedText.length)
+  assert.equal(rpt.features.turnSectionBudget, 2200)
+  dispose()
+})

@@ -1,8 +1,8 @@
 # 澄文-AutoProof-自适应叙事精修与去AI味引擎
 
-> **LucidProse · AutoProof (`v1.40.1`)** —— 专为 [DSH Tavern](https://github.com/flizzywine/dsh-tavern) 打造的中文互动小说／长篇角色扮演 **生成前行为导航、纯本地 0-Token 净化、批次精编与可回溯校审引擎**。
+> **LucidProse · AutoProof (`v1.42.0`)** —— 专为 [DSH Tavern](https://github.com/flizzywine/dsh-tavern) 打造的中文互动小说／长篇角色扮演 **生成前行为导航、纯本地 0-Token 净化、批次精编与可回溯校审引擎**。
 
-[![Version](https://img.shields.io/badge/version-v1.40.1-10b981)](#v1401-%E6%A0%B8%E5%BF%83%E6%9E%B6%E6%9E%84%E4%B8%8E%E8%83%BD%E5%8A%9B%E7%9F%A9%E9%98%B5)
+[![Version](https://img.shields.io/badge/version-v1.42.0-10b981)](#v1420-%E6%A0%B8%E5%BF%83%E6%9E%B6%E6%9E%84%E4%B8%8E%E8%83%BD%E5%8A%9B%E7%9F%A9%E9%98%B5)
 [![Platform](https://img.shields.io/badge/host-DSH%20Tavern-38bdf8)](#%E5%AE%89%E8%A3%85%E4%B8%8E%E5%B9%B3%E6%BB%91%E5%8D%87%E7%BA%A7)
 [![Dependency](https://img.shields.io/badge/dependencies-zero%20(Node%20ESM)-6ee7b7)](#%E6%B5%8B%E8%AF%95%E4%B8%8E%E8%AF%8A%E6%96%AD)
 
@@ -16,7 +16,7 @@
 
 **澄文 · AutoProof** 秉持 **“最小干预、留住角色灵魂、纯本地优先、改后可审可退”** 四项核心原则，在不改动既有事件、因果与角色关系的前提下，通过四阶段自适应流水线把文本拉回真实、干净、有呼吸感的真人叙事。
 
-> **平滑升级保证**：为确保所有老用户零痛升级，底层插件识别 ID（`dsh-tavern-autoproof`）与事件通道维持不变；从旧版升级至 **v1.40.1** 后，既有**正面文风卡、写作范例、多角色语言基因卡、专名锁、白名单与历史校对数据**均完整继承，无需任何重新设置。
+> **平滑升级保证**：为确保所有老用户零痛升级，底层插件识别 ID（`dsh-tavern-autoproof`）与事件通道维持不变；从旧版升级至 **v1.42.0** 后，既有**正面文风卡、写作范例、多角色语言基因卡、专名锁、白名单与历史校对数据**均完整继承，无需任何重新设置。
 
 ---
 
@@ -24,21 +24,22 @@
 
 ```mermaid
 flowchart LR
-  S1["1. 生成前牵引 (turnSection)<br/>近 3 轮行为自适应 · 修辞骨架衰减冷却<br/>StoryScope+ · 知而不言 · 文风与角色基因"] --> GEN["主模型生成回复"]
-  GEN --> S2["2. Tier 1 纯本地净化 (0 Token)<br/>白名单掩码 · 专名锁 · 繁简字词 · 双向引号<br/>废话起手预清 · 元数据泄漏清理 · 浓度评估"]
-  S2 --> S3["3. 低信号过滤 ＋ Tier 2 批次精编<br/>NSFW 本地分流 · 智能对白保护<br/>空转段 0-Token 跳过 · 5 段批次 ＋ 单段兜底"]
-  S3 --> S4["4. 多层防退化验收 ＋ 可回溯报告<br/>数字／年份／承诺保真 · 跨段去重 · 删减上限<br/>改前／改后 Diff 对比 · 一键还原原文锁定"]
+  S1["1. 生成前牵引 (turnSection)<br/>2200字分层预算 · 行为自适应 · 骨架冷却<br/>StoryScope+ · 知而不言 · 文风与角色基因"] --> GEN["主模型生成回复"]
+  GEN --> S2["2. Tier 1 纯本地净化 (0 Token)<br/>白名单掩码 · 专名锁 · 繁简字词 · 双向引号<br/>废话预清 · 出戏/工具残片清理 · 浓度评估"]
+  S2 --> S3["3. 低信号过滤 ＋ Tier 2 批次精编<br/>独立模型与推理强度 · NSFW 智能分流<br/>空转段跳过 · 5 段批次 ＋ 单段兜底"]
+  S3 --> S4["4. 多层防退化验收 ＋ 可回溯报告<br/>纯思考/审核错误识别 · 数字承诺保真<br/>改前／改后 Diff · 一键还原原文锁定"]
 ```
 
 ---
 
-## v1.40.1 核心架构与能力矩阵
+## v1.42.0 核心架构与能力矩阵
 
-### 零、v1.40 账本算账腔全管线治理 ＋ 高质感隐性 AI 腔专项防线
-- **v1.40.1 Bugfix（宿主策略兼容性）**：新增 `autoproofSessionId()` 将 `callHostModel` 调用隔离为 `dsh-autoproof:<gameId>`，修复 DSH Tavern v3.5+ 的 `installPlayContextPolicy` 误过滤插件消息导致 Tier 2 与文风萃取报 `400 invalid_parameter_error` 的问题。
-- **账本／算账母题治理 (`scanLedgerMetaphors` ＋ `computeMotifCooldown`)**：全面捕获繁简异体 `帳/賬/账` 隐喻（几笔账／还账／报账／人情账／往后的账／一笔也不算／筹码止损）并豁免实体账房交易；纳入 `calcAiConcentration` 评分、概念母题跨轮冷却、`turnSection` 两轮连发主动刹车，以及对白／旁白全区 `[帳本算帳腔]` 精准定位与对照改写。
-- **高质感隐性 AI 腔捕手 (`vague_mystique_shell` / `detached_echo` / `character_aphorism` / `chronicle_montage`)**：精准识破模糊空指代（“某种说不清的东西”“比谁都快”）、高冷对偶（“V不出X，也不打算V”“向来先A，转身才B”）及多段史官快进流水账，突破短对白保护并同步回馈浓度分数与 Tier 2 指引。
-- **精确次数与 Tier 1 安全词组补漏**：`exact_count` 扩及“见过／去过 N 回”，并新增 63 组无歧义 `后／几／复／里／昆` 繁简词组规则。
+### 零、v1.41.0 ～ v1.42.0 新一代稳定性与架构升级
+- **工具调用残片与过程旁白清理 (`metaLeakGuard`)**：于纯本地 `0 Token` 剥离泄漏至正文的 `<tool_call>`、`<function_calls>`、`<invoke>`、`<skill_content>`、Fenced 工具 JSON 块，以及正文开头过程过渡句（避开引号对白；带属性 HTML 工具标签则保守不强改并于报告提示诊断）。
+- **跨插件并发重排 ＋ 热重载清理 ＋ 有界缓存**：侦测其他插件（如 `tool-trace-cleaner`）先一步更新 `textVersion` 时自动以最新版本排入续校；`editTurn` 与一键还原皆显式带 `polish: false`；`apply(ctx)` 完整回收 disposer、监听 `onGameSettingsChanged`，并对报告／快照／卡片规格缓存加上有界上限。
+- **生成前注入预算护栏 (`buildTurnConstraintHintWithMeta`) ＋ 统一 Tier 1 管线**：`turnSection` 注入设 `2,200` 字上限按优先级裁减并于报告呈现实际注入字数；`runLocalTier1Pipeline()` 统一线上与离线预处理；版本号单一来源自 `package.json`。
+- **独立校对模型与推理强度 ＋ 容量监控 ＋ 一键预设与 JSON 备份**：可替 Tier 2 与文风萃取单独指定文本模型与 `reasoningEffort`；精准识别 `REASONING_ONLY`（思考耗尽无正文）与 `CONTENT_FILTERED`；接近宿主 `getPluginDataLimits()` 时自动优先淘汰冷 `styleHistory` 保护珍贵文风设置；设置窗口内置 3 档一键预设、进阶折叠与 JSON 导出／导入。
+- **v1.40 ～ v1.40.3 账本算账腔全管线治理 ＋ 高质感隐性 AI 腔捕手 ＋ 宿主策略隔离**：`autoproofSessionId()` 隔离后台请求；`scanLedgerMetaphors()`／`vague_mystique_shell`／`character_aphorism`／`chronicle_montage` 全链路打通，并引入 `HOST_MANAGED_KEYS` 双面板基线对齐。
 
 ### 一、v1.39 轻量模型精准化 ＋ 高效率批次精编与可回溯审稿
 

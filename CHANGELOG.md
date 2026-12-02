@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.42.0
+
+### Feature & Refactor：工具殘片守門、跨插件併發安全、管線統一與架構模組拆分
+- **擴充 `metaLeakGuard` 覆蓋工具調用殘片（借鑑 `dsh-tavern-tool-trace-cleaner`）**：
+  - [local-rules.mjs](lib/local-rules.mjs) 新增 `TOOL_XML_TRACE_PATTERNS`、`FENCED_TOOL_JSON_RE`、`TOOL_META_PREFIX_LINE_RE`、`isFencedToolJsonBlock()` 與 `isProtectedToolTraceHtml()`，於本地 0-Token 清理 `<tool_call>`／`<function_calls>`／`<invoke>`／`<skill_content>`、fenced 工具 JSON 塊與開頭過程過渡句（跳過引號對白，並附全空護欄防誤清整段）；帶屬性 HTML 工具標籤則保守不刪改並於報告提示診斷。
+- **跨插件 `onTurnSettled` 併發重排 ＋ `editTurn(..., { polish: false })`**：
+  - [index.mjs](index.mjs) 新增 `runningVersion`／`pendingSettled`／`requeueCounts`（上限 2 次），當 `proofTurn` 執行期間其他插件先行更新 `textVersion` 或造成版本衝突時，自動排入最新版重校並濾除自寫回循環；全部 `editTurn` 寫回與一鍵還原皆顯式帶 `polish: false`。
+- **生命週期清理、`onGameSettingsChanged` 即時同步與有界快取**：
+  - `apply(ctx)` 收集全部註冊回傳的 disposer 並提供統一 `dispose()` 清理資源；監聽 `onGameSettingsChanged` 即時快取宿主設定；對 `reports`（120）、`snapshots`（80）、`cardSpecCache`（64）設為有界 LRU 快取（仍支援 `readTurnData` 懶載入）。
+- **統一 Tier 1 管線 ＋ `turnSection` 分層字數預算 ＋ 版本號單一來源**：
+  - 抽出共用 `runLocalTier1Pipeline()` 使 `proofTurn()` 與 `runOfflineProof()` 完全同源；新增 `buildTurnConstraintHintWithMeta()`（預設上限 `2200` 字，依序按優先級精簡並於報告頁回報實注字數）；移除 `buildTurnConstraintHint` 死參數 `modelPrior`；改由 `package.json` 動態讀取 `PLUGIN_VERSION` 統一驅動後端與前端標題。
+- **設定體驗與代碼模組化（P2 + P3）**：
+  - `client.js` 新增 3 檔 **一鍵場景預設**（純本地極速／日常平衡／深度移植）、**進階調參摺疊區**、**設定 JSON 匯出／匯入備份**，以及純本地／關閉 Tier 2 時的模型選擇區降灰提示。
+  - 將 [index.mjs](index.mjs) 拆出 [lib/char-fixes.mjs](lib/char-fixes.mjs)、[lib/html-protect.mjs](lib/html-protect.mjs) 與 [lib/llm-client.mjs](lib/llm-client.mjs)，維持所有對外匯出與 `__test` 相容。
+
 ## 1.41.0
 
 ### Feature：借鑑 STcontext 強化架構（獨立模型解耦、結構化錯誤／純思考偵測、存儲容量保護）
