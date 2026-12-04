@@ -1,4 +1,4 @@
-// dsh-tavern-autoproof v1.42.1 瀏覽器側模組（澄文 · AutoProof：帳本算帳腔全管線治理 + 工具殘片守門 + 獨立模型解耦 + 全皮膚自適應高定 UI）
+// dsh-tavern-autoproof v1.43.0 瀏覽器側模組（澄文 · AutoProof：Tier 2 零降質加速排程與耗時遙測 + 工具殘片守門 + 獨立模型解耦 + 全皮膚自適應高定 UI）
 window.__ModuleLoader__.load({
   id: 'dsh-tavern-autoproof',
   factory: (require) => {
@@ -282,7 +282,7 @@ window.__ModuleLoader__.load({
 
     const ADVANCED_FIELD_KEYS = new Set([
       'dashLimit', 'shortParaLimit', 'dunhaoLimit', 'rainLimit',
-      'historyWindow', 'targetedFeedback', 'contrastiveExemplars', 'bestOfN', 'tier2BatchMode',
+      'historyWindow', 'targetedFeedback', 'contrastiveExemplars', 'bestOfN', 'tier2BatchMode', 'tier2Concurrency',
     ])
 
     const SETTINGS_PRESETS = [
@@ -689,7 +689,7 @@ window.__ModuleLoader__.load({
         try {
           const payload = {
             format: 'dsh-tavern-autoproof-settings',
-            version: pluginVersion || '1.42.1',
+            version: pluginVersion || '1.43.0',
             exportedAt: new Date().toISOString(),
             settings: draft,
           }
@@ -2131,6 +2131,27 @@ window.__ModuleLoader__.load({
           const fb = report.tier2.routeFallbacks ? `，退回文字 ${report.tier2.routeFallbacks} 次` : ''
           rows.push(item('Tier 2 輸出方式', routeName + fb))
           rows.push(item('改寫成功 / 有改動 / 失敗', `${report.tier2.applied ?? 0} / ${report.tier2.changed ?? 0} / ${(report.tier2.failedSegments || []).length} 段`))
+        }
+        const tm = report.tier2.timing
+        if (tm && tm.tier2Ms > 0) {
+          const sec = (ms) => `${(ms / 1000).toFixed(1)}s`
+          const parts = [
+            `總計 ${sec(tm.tier2Ms)}`,
+            `請求 ${tm.llmCalls || 0} 次`,
+            tm.avgTtftMs > 0 ? `首字/思考 ${sec(tm.avgTtftMs)}` : '',
+            tm.batchProfile ? `策略=${tm.batchProfile}` : '',
+            tm.keepHits > 0 ? `零複製保留 ${tm.keepHits} 段` : '',
+          ].filter(Boolean)
+          rows.push(item('Tier 2 耗時分析', parts.join(' · ')))
+          if (tm.reasoningRatio >= 0.55 && tm.tier2Ms >= 6000) {
+            rows.push(
+              item(
+                '思考耗時偏高提醒',
+                `思考階段約佔單次請求 ${Math.round(tm.reasoningRatio * 100)}%（平均 ${sec(tm.avgReasoningMs)}）；若希望明顯提速，可在「校對設定 → 專用校對模型」嘗試將推理強度設為 low 或 medium。`,
+                'var(--ap-warn)'
+              )
+            )
+          }
         }
         const nsfwAtt = report.tier2.nsfwAttempted || 0
         const nsfwRew = report.tier2.nsfwRewritten || 0

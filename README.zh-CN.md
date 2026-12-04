@@ -1,8 +1,8 @@
 # 澄文-AutoProof-自适应叙事精修与去AI味引擎
 
-> **LucidProse · AutoProof (`v1.42.1`)** —— 专为 [DSH Tavern](https://github.com/flizzywine/dsh-tavern) 打造的中文互动小说／长篇角色扮演 **生成前行为导航、纯本地 0-Token 净化、批次精编与可回溯校审引擎**。
+> **LucidProse · AutoProof (`v1.43.0`)** —— 专为 [DSH Tavern](https://github.com/flizzywine/dsh-tavern) 打造的中文互动小说／长篇角色扮演 **生成前行为导航、纯本地 0-Token 净化、自适应并行精编与可回溯校审引擎**。
 
-[![Version](https://img.shields.io/badge/version-v1.42.1-10b981)](#v1421-%E6%A0%B8%E5%BF%83%E6%9E%B6%E6%9E%84%E4%B8%8E%E8%83%BD%E5%8A%9B%E7%9F%A9%E9%98%B5)
+[![Version](https://img.shields.io/badge/version-v1.43.0-10b981)](#v1430-%E6%A0%B8%E5%BF%83%E6%9E%B6%E6%9E%84%E4%B8%8E%E8%83%BD%E5%8A%9B%E7%9F%A9%E9%98%B5)
 [![Platform](https://img.shields.io/badge/host-DSH%20Tavern-38bdf8)](#%E5%AE%89%E8%A3%85%E4%B8%8E%E5%B9%B3%E6%BB%91%E5%8D%87%E7%BA%A7)
 [![Dependency](https://img.shields.io/badge/dependencies-zero%20(Node%20ESM)-6ee7b7)](#%E6%B5%8B%E8%AF%95%E4%B8%8E%E8%AF%8A%E6%96%AD)
 
@@ -16,7 +16,7 @@
 
 **澄文 · AutoProof** 秉持 **“最小干预、留住角色灵魂、纯本地优先、改后可审可退”** 四项核心原则，在不改动既有事件、因果与角色关系的前提下，通过四阶段自适应流水线把文本拉回真实、干净、有呼吸感的真人叙事。
 
-> **平滑升级保证**：为确保所有老用户零痛升级，底层插件识别 ID（`dsh-tavern-autoproof`）与事件通道维持不变；从旧版升级至 **v1.42.1** 后，既有**正面文风卡、写作范例、多角色语言基因卡、专名锁、白名单与历史校对数据**均完整继承，无需任何重新设置。
+> **平滑升级保证**：为确保所有老用户零痛升级，底层插件识别 ID（`dsh-tavern-autoproof`）与事件通道维持不变；从旧版升级至 **v1.43.0** 后，既有**正面文风卡、写作范例、多角色语言基因卡、专名锁、白名单与历史校对数据**均完整继承，无需任何重新设置。
 
 ---
 
@@ -26,15 +26,29 @@
 flowchart LR
   S1["1. 生成前牵引 (turnSection)<br/>2200字分层预算 · 行为自适应 · 骨架冷却<br/>StoryScope+ · 知而不言 · 文风与角色基因"] --> GEN["主模型生成回复"]
   GEN --> S2["2. Tier 1 纯本地净化 (0 Token)<br/>白名单掩码 · 专名锁 · 繁简字词 · 双向引号<br/>废话预清 · 出戏/工具残片清理 · 浓度评估"]
-  S2 --> S3["3. 低信号过滤 ＋ Tier 2 批次精编<br/>独立模型与推理强度 · NSFW 智能分流<br/>空转段跳过 · 5 段批次 ＋ 单段兜底"]
-  S3 --> S4["4. 多层防退化验收 ＋ 可回溯报告<br/>纯思考/审核错误识别 · 数字承诺保真<br/>改前／改后 Diff · 一键还原原文锁定"]
+  S2 --> S3["3. 低信号过滤 ＋ Tier 2 并行精编<br/>独立模型与推理强度 · 思考/快慢自适应切批<br/>全域并发与 429 AIMD · 串流早派发与 NSFW 并行"]
+  S3 --> S4["4. 多层防退化验收 ＋ 可回溯报告<br/>纯思考/审核错误识别 · 数字承诺保真<br/>改前／改后 Diff · 耗时分析 · 一键还原锁定"]
 ```
 
 ---
 
-## v1.42.1 核心架构与能力矩阵
+## v1.43.0 核心架构与能力矩阵
 
-### 零、v1.41.0 ～ v1.42.0 新一代稳定性与架构升级
+### 零、v1.43.0 Tier 2 零降质加速引擎与耗时遥测
+- **自适应字数均衡切批 ＋ 复杂度分桶 (`lib/tier2-scheduler.mjs`)**：
+  - 依推理强度 (`reasoningEffort`) 与 EMA 实测延迟自动切换 **`thinking`／`balanced`／`fast`** 切批档位：面对高思考模型优先以单波次并行压缩等待波次；并以汉字数 LPT 均衡切批，彻底消除长短段混排造成的长尾拖延。
+  - 开启 `bestOfN: 'smart_2'` 时自动将复杂段与普通段分桶隔离，不再因单批内少数复杂段而拖累其余普通段跑双倍候补。
+- **统一全域并发闸道 ＋ 打破三段串行瀑布 (`tier2Concurrency` 默认 `4`)**：
+  - 安全批次、NSFW 隔离段与单段兜底共用全域闸道并行派发，不再等全部批次结束才处理兜底或 NSFW 段；单段重修直传前次失败诊断（`_fallbackHint`）提升首轮修复率。
+  - 内置温和 **429 AIMD 自适应限流降速** 与短期上限记忆 (`learnedCap`)，既可跑满并发又不轻易撞爆个人 Key／中转站限流；设置页进阶区支持 `1～6` 自定义调节。
+- **串流中段早派发 ＋ 失控早停 ＋ 非 P0 零复制保留 (`<<<KEEP>>>`)**：
+  - 纯文字单候补批次串流期间，一读到下一段标记即切出前一段正文提前验收，遇漏段或照抄不等慢尾巴立即派发单段重修；对 `> 2.5×` 失控膨胀或非引号开头拒答提前中断串流（引号内角色台词免误杀）。
+  - 含非 P0 弱候补的批次可通过 `<<<KEEP>>>` 省略无改动段重抄，若 P0 病灶段偷懒滥用会立即被拦截退回单段修正。
+- **致命错误短路 ＋ 智慧工具熔断 ＋ 全阶段耗时分析**：
+  - 遇配额耗尽、密钥失效、模型下线或纯思考耗尽立即整轮短路；`tool_then_text` 仅在模型真正不支持工具时短期熔断，偶发直接吐正文维持零重发复用。
+  - `callHostModel` 精细量测 `TTFT`、思考耗时与解码时间，报告窗口新增 **“Tier 2 耗时分析”** 栏；当思考时间占比过高时自动提示可通过专用校对模型调低 `reasoningEffort`（如设为 `low`／`medium` 即可在保持高品质下显著提速）。
+
+### 零之二、v1.41.0 ～ v1.42.1 稳定性、架构与标题兼容升级
 - **工具调用残片与过程旁白清理 (`metaLeakGuard`)**：于纯本地 `0 Token` 剥离泄漏至正文的 `<tool_call>`、`<function_calls>`、`<invoke>`、`<skill_content>`、Fenced 工具 JSON 块，以及正文开头过程过渡句（避开引号对白；带属性 HTML 工具标签则保守不强改并于报告提示诊断）。
 - **跨插件并发重排 ＋ 热重载清理 ＋ 有界缓存**：侦测其他插件（如 `tool-trace-cleaner`）先一步更新 `textVersion` 时自动以最新版本排入续校；`editTurn` 与一键还原皆显式带 `polish: false`；`apply(ctx)` 完整回收 disposer、监听 `onGameSettingsChanged`，并对报告／快照／卡片规格缓存加上有界上限。
 - **生成前注入预算护栏 (`buildTurnConstraintHintWithMeta`) ＋ 统一 Tier 1 管线**：`turnSection` 注入设 `2,200` 字上限按优先级裁减并于报告呈现实际注入字数；`runLocalTier1Pipeline()` 统一线上与离线预处理；版本号单一来源自 `package.json`。
@@ -48,9 +62,9 @@ flowchart LR
   - `buildRewriteSystem` 与 `turnSection` 新增明确的四阶 **规则冲突仲裁优先级**：`剧情事实 ＞ 本卡文风基准／角色基因 ＞ 已确诊 P0 病灶 ＞ 一般习惯提醒`；同时由 `deriveStyleDnaOverrides` 依文风基准自动放宽 `dashLimit` 或豁免 `telegraph_short_paras`，避免主模型学了原作风格后又在本地／Tier 2 被误判抹平。
 - **场景感知写作范例轮转 (`classifyAnchorScene` / `rotateSampleAnchors`)**
   - 一键萃取自动帮每段范例标注轻量场景标签（`[对白交锋]`、`[动作紧张]`、`[心理张力]`、`[日常过场]`）；生成前 `turnSection` 依上一轮剧情场景（无损纯本地识别）优先抽取最贴近当下氛围的 2 段范例注入，取代单纯依回合数取余的盲抽。
-- **Tier 2 批次合并重写 ＋ 单段兜底 (`tier2BatchMode`: `'batch'` 默认 / `'single'`)**
-  - 多段候选自动按每 **5 段**合并为单一批次请求，显著压低重复的 System Prompt 与上下文 Token 消耗；内置 `[N]` 与 `<<<SEG_N>>>` 双格式安全边界与纯函数解析器 `parseBatchOutput`。
-  - 凡单批内出现漏段、防幻觉守门退回，或经 `targetSnippets` 判定模型偷懒原句照抄，自动落入 `fallbackQueue` 改由单段模式 (`runSingleSegment`) 独立精修。
+- **Tier 2 自适应均衡批次改写 ＋ 即时单段兜底 (`tier2BatchMode`: `'batch'` 默认 / `'single'`)**
+  - 多段候补依模型延迟档位与段落字数自动均衡切批，大幅压低重复的 System Prompt 与上下文 Token 消耗；内置 `[N]`、`<<<SEG_N>>>` 双格式安全边界与 `<<<KEEP>>>` 弱候补零复制标记。
+  - 凡串流中段或批末侦测出漏段、防幻觉守门退回，或经 `targetSnippets` 判定模型偷懒原句照抄，即刻派发单段模式 (`runSingleSegment`) 并携带失败原因独立精修。
 - **低信号空转过滤 (`skippedLowSignal`)**
   - 在进入线上 Tier 2 前预先评估每段信号强度；若同时满足“无繁简字形修正需求”、“精准定位 `locatedSpans` 为空”、“未命中 `P0_PRIORITY_KEYS` 重病灶”且“本轮 AI 味综合浓度 `< 0.12`”，直接免送线上模型（报告标记 `low-signal-filtered`），杜绝无效 API 开销。
 - **报告内段落级 Diff 检视 ＋ 一键还原原文锁定 (`dsh-tavern-autoproof/undo`)**
@@ -131,24 +145,23 @@ https://github.com/ufo5106/dsh-tavern-autoproof
 
 | 分页 | 代表设置项 | 原创角色卡推荐 | 同人／小说改编卡推荐 |
 |---|---|---|---|
-| **总控与安全分流** | `enabled`、`nsfwRouting`、`mode`、`script`、`metaLeakGuard` | `bypass_local` ＋ `standard` ＋ `metaLeakGuard: clean` | 同左（若原作简体或繁体固定，可锁定 `script`） |
+| **总控与安全分流** | `enabled`、`nsfwRouting`、`mode`、`script`、`metaLeakGuard`、`customModelId` | `bypass_local` ＋ `standard` ＋ `metaLeakGuard: clean`（若用高思考模型建议专用校对推理设 `low`/`medium`） | 同左（若原作简体或繁体固定，可锁定 `script`） |
 | **纯本地净化 🟢** | `entityLockMode`、`styleWhitelist`、`preCleanFillers`、`utteranceGate`、`cooldownPool`、`narrativeSteering` | 建议开启 `preCleanFillers`、`entityLockMode`、`utteranceGate: adaptive` 与 `cooldownPool: inject` | 同左；可于 `entityLockMode` 补入易错译名／技能名 |
-| **线上改写与保护 🟡** | `tier2`、`tier2BatchMode`、`protectDialogue`、`modelFamilyAdapt`、`hallucinationGuard`、`tier2Route`、`bestOfN` | `tier2BatchMode: batch` ＋ `protectDialogue: smart` ＋ `modelFamilyAdapt: behavioral` ＋ `hallucinationGuard: strict` | 同左；若遇特定模型偶发拒审可切 `tier2Route: tool_then_text` |
+| **线上改写与保护 🟡** | `tier2`、`tier2BatchMode`、`tier2Concurrency`、`protectDialogue`、`modelFamilyAdapt`、`hallucinationGuard`、`tier2Route`、`bestOfN` | `tier2BatchMode: batch` ＋ `tier2Concurrency: 4` ＋ `protectDialogue: smart` ＋ `modelFamilyAdapt: behavioral` ＋ `hallucinationGuard: strict` | 同左；若遇特定模型偶发拒审可切 `tier2Route: tool_then_text` |
 | **正面文风 ✨** | `styleCardText`、`sampleAnchorsText`、`characterVoices`、`verbalizedSampling` | **萃取区留白**；仅填 `characterVoices` 区分多角色语气 | 上传原作 `.txt`/`.md` 执行 **一键萃取文风与基因**（三栏联动填入） |
 
-> 查看效果：生成结束后点消息下方 **`校對`** 可检视三分区报告、展开 **改前／改后 Diff** 或执行 **↩ 一键还原原文**；点输入栏 **`重新校對`** 可强制重新跑完整流程。
+> 查看效果：生成结束后点消息下方 **`校對`** 可检视三分区报告、**Tier 2 耗时分析**、展开 **改前／改后 Diff** 或执行 **↩ 一键还原原文**；点输入栏 **`重新校對`** 可强制重新跑完整流程。
 
 ---
 
 ## 测试与诊断
 
-在插件根目录执行以下指令进行语法检查与单元／端到端 Mock 验证（无任何外部依赖）：
+在插件根目录执行以下指令进行语法检查、36 项单元／整合／红队测试与 Tier 2 速度基准对比（无任何外部依赖）：
 
 ```bash
-node --check lib/local-rules.mjs
-node --check index.mjs
-node --check client.js
-node --test tests/*.test.mjs
+node --check index.mjs client.js lib/local-rules.mjs lib/llm-client.mjs lib/tier2-scheduler.mjs
+npm test                      # 执行 tests/autoproof.test.mjs 与 tests/tier2-speed.test.mjs（共 36 项）
+node tests/tier2-bench.mjs    # 4 模型画像 × 8 实战场景 Tier 2 仿真基准测试
 ```
 
 - 运行期日志文件为 `proof.log`（超过 256 KB 自动轮转截断保留最近 100 KB）。

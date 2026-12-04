@@ -109,6 +109,18 @@ import {
 import {
   callHostModel,
 } from './lib/llm-client.mjs'
+import {
+  resolveBatchProfile,
+  planTier2Batches,
+  createConcurrencyGate,
+  classifyBatchFallbackPolicy,
+  isToolCapabilityError,
+  createModelLatencyTracker,
+  KEEP_SENTINEL,
+  isKeepSentinel,
+  createBatchStreamScanner,
+  createStreamAbortGuard,
+} from './lib/tier2-scheduler.mjs'
 
 export {
   CHAR_FIXES,
@@ -133,9 +145,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 export const PLUGIN_VERSION = (() => {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'))
-    return String(pkg?.version || '1.42.0').trim()
+    return String(pkg?.version || '1.43.0').trim()
   } catch {
-    return '1.42.0'
+    return '1.43.0'
   }
 })()
 const LOG_PATH = path.join(__dirname, 'proof.log')
@@ -766,8 +778,8 @@ export function parseModelOutput(output, targets) {
   return applied > 0
 }
 
-// v1.38：純函數批次解析（支援 [N] 與 <<<SEG_N>>> 雙標記，供 bestOfN 與單段 fallback）
-export function parseBatchOutput(output, targets) {
+// v1.38：純函數批次解析（支援 [N]、<<<SEG_N>>> 雙標記與 <<<KEEP>>> 保留標記）
+export function parseBatchOutput(output, targets, keepSet = null) {
   const result = new Map()
   const clean = String(output ?? '').trim()
   if (!clean || !Array.isArray(targets) || !targets.length) return result
@@ -778,6 +790,11 @@ export function parseBatchOutput(output, targets) {
       .replace(/^<<<\s*SEG_\s*1\s*>>>\s*/i, '')
       .replace(/^【?第?\s*1\s*段】?[:：]?\s*/i, '')
       .trim()
+    if (isKeepSentinel(body)) {
+      if (keepSet instanceof Set) keepSet.add(targets[0].num)
+      result.set(targets[0].num, targets[0].content.trim() + trailing)
+      return result
+    }
     if (body && hanzi(body) >= Math.floor(hanzi(targets[0].content) * 0.45)) {
       result.set(targets[0].num, body + trailing)
     }
@@ -795,6 +812,11 @@ export function parseBatchOutput(output, targets) {
     const endMatch = nextRe.exec(rest)
     const body = (endMatch ? rest.slice(0, endMatch.index) : rest).trim()
     const trailing = seg.content.match(/\n+$/)?.[0] || ''
+    if (isKeepSentinel(body)) {
+      if (keepSet instanceof Set) keepSet.add(n)
+      result.set(n, seg.content.trim() + trailing)
+      continue
+    }
     if (body && hanzi(body) >= Math.floor(hanzi(seg.content) * 0.45)) {
       result.set(n, body + trailing)
     }
@@ -1624,6 +1646,7 @@ export function apply(ctx) {
   const lastGenHooks = new Map() // gameId -> last pre-generation turnSection snapshot
   const snapshots = new Map()    // `${gameId}:${turn}` -> { originalRaw, diffs, reverted }
   const revertedTurns = new Set() // `${gameId}:${turn}` -> locked against automatic re-edit after undo
+  const modelTracker = createModelLatencyTracker()
   let globalSettings = null
   let globalHostBaseline = null
   let pluginDataReady = false
@@ -2179,6 +2202,7 @@ export function apply(ctx) {
     if (textVersion) runningVersion.set(lockKey, textVersion)
 
     const job = (async () => {
+      const tProofStart = performance.now()
       try {
         const cfg = await getEffectiveSettings(gameId)
         if (!force && cfg.enabled === false) return null
@@ -2229,10 +2253,12 @@ export function apply(ctx) {
 
         const mode = cfg.mode || 'standard'
         const windowSize = cfg.historyWindow || 8
-        const cardSpec = await getCardSpec(gameId)
+        const [cardSpec, prefBgModel] = await Promise.all([
+          getCardSpec(gameId),
+          resolveProofModel(gameId, cfg),
+        ])
         const scriptMode = cfg.script || 'auto'
         const toScript = scriptMode === 'simp' ? 'simp' : (scriptMode === 'trad' ? 'trad' : cardSpec.script)
-        const prefBgModel = await resolveProofModel(gameId, cfg)
         const modelMeta = detectModelFamily(prefBgModel?.model || '')
         const historyBeforeTurn = (styleHistory.get(gameId) || []).filter(h => Number(h.turn) < Number(turn))
         const behaviorAdapt = (cfg.modelFamilyAdapt !== 'off')
@@ -2258,6 +2284,7 @@ export function apply(ctx) {
         const mergedEntityRules = [...customRules, ...cardLocks]
 
         const metaGuardMode = cfg.metaLeakGuard || 'clean'
+        const tTier1Start = performance.now()
         const tier1Res = runLocalTier1Pipeline(segs, {
           cfg,
           toScript,
@@ -2278,6 +2305,8 @@ export function apply(ctx) {
           metaLeakRemoved,
         } = tier1Res
         let { metaLeakRemovedCount, toolTraceRemovedCount } = tier1Res
+        const tier1Ms = Math.round(performance.now() - tTier1Start)
+        const prepMs = Math.round(tTier1Start - tProofStart)
 
         const visible = segs.filter(s => s.type === 'text').map(s => s.content).join('')
         const wholeMetaCheck = metaGuardMode !== 'off'
@@ -2575,6 +2604,29 @@ export function apply(ctx) {
             batchCalls: 0,
             fallbackSingles: 0,
             skippedLowSignal: 0,
+            timing: {
+              totalMs: 0,
+              prepMs,
+              tier1Ms,
+              tier2Ms: 0,
+              batchesMs: 0,
+              fallbackMs: 0,
+              nsfwMs: 0,
+              writeMs: 0,
+              llmCalls: 0,
+              retryCalls: 0,
+              maxSingleCallMs: 0,
+              avgTtftMs: 0,
+              avgReasoningMs: 0,
+              reasoningRatio: 0,
+              totalPromptChars: 0,
+              totalOutputChars: 0,
+              batchProfile: 'balanced',
+              maxInFlightUsed: 0,
+              earlyDispatches: 0,
+              earlyAborts: 0,
+              keepHits: 0,
+            },
           },
         }
 
@@ -2679,6 +2731,10 @@ export function apply(ctx) {
           }
 
           report.tier2.segments = numbered.length
+          report.tier2.targetedSpans = numbered.reduce(
+            (sum, s) => sum + (Array.isArray(s._locatedSpans) ? s._locatedSpans.length : 0),
+            0
+          )
           report.tier2.nsfwAttempted = numbered.filter(s => s._isNsfw).length
           report.targetSegments = numbered.length
           if (numbered.length === 0) {
@@ -2688,6 +2744,7 @@ export function apply(ctx) {
           }
 
           if (numbered.length > 0) {
+            const tTier2Start = performance.now()
             report.tier2.ran = true
             let llmApplied = false
             const llm = ctx.llm || (typeof ctx.get === 'function' ? ctx.get('llm') : null)
@@ -2713,13 +2770,13 @@ export function apply(ctx) {
                 const mustMerge = findings.includes('action_inflation') || findings.includes('action_chain')
                 const locatedSpans = Array.isArray(seg._locatedSpans) ? seg._locatedSpans : []
                 const targetSnippets = Array.isArray(seg._targetSnippets) ? seg._targetSnippets : []
-                if (locatedSpans.length > 0) {
-                  report.tier2.targetedSpans = (report.tier2.targetedSpans || 0) + locatedSpans.length
-                }
                 const exemplars = Array.isArray(seg._exemplars) ? seg._exemplars : []
                 const hasDialogueText = /[「『“"][^「」『』“”"]+[」』”"]/.test(seg.content)
                 const dialoguePolishNote = (hasDialogueText && protectMode !== 'strict')
-                  ? '【對白口癖與去 AI 味邊界】保留說話者原有稱呼、語氣詞與性格口癖；僅針對台詞裡的翻譯腔（「別無選擇」「你必須明白」等）、隱性對仗金句（「不X了。我Y。」「V的是A。V的是B。」）、設定科普、機械排比與三明治插入動作潤飾成真人自然口語。'
+                  ? '【對白邊界】保留稱呼與口癖，僅將台詞內的翻譯腔、對仗金句與三明治插敘改為自然口語。'
+                  : ''
+                const fbHintText = seg._fallbackHint
+                  ? `【單段重修提醒】前次批次未通過（${seg._fallbackHint}），請務必針對上述定位與規則實質修改，嚴禁照抄原文或違規。`
                   : ''
                 const prompt = [
                   `【校對模式】${mode}`,
@@ -2732,7 +2789,8 @@ export function apply(ctx) {
                     : '',
                   seg.guidance ? '【編修要求】' + seg.guidance : '',
                   dialoguePolishNote,
-                  mustMerge ? '注意：本段明確存在單一動作過度拆解或動詞接龍，請直接合併精簡為 1～2 個俐落分句，不要原樣照抄。' : '',
+                  mustMerge ? '【動作合併】本段含過度拆解／頂真動詞鏈，請合併為 1～2 個俐落分句。' : '',
+                  fbHintText,
                   seg.contextBefore ? '【前文（僅供理解，不可改寫）】\n' + seg.contextBefore : '',
                   '【本段原文】',
                   seg.content.trim(),
@@ -2745,14 +2803,69 @@ export function apply(ctx) {
               const guardLevel = cfg.hallucinationGuard || 'strict'
               const route = cfg.tier2Route || 'text'
               const bestOfNMode = cfg.bestOfN || '1'
+              const rawTier2Concurrency = Math.max(1, Math.min(6, Number(cfg.tier2Concurrency) || 4))
+              const modelLatencyKey = `${bgModel.provider || ''}::${bgModel.model || ''}::${bgModel.reasoningEffort || ''}`
+              const modelToolKey = `${bgModel.provider || ''}::${bgModel.model || ''}`
+              const learnedCap = modelTracker.getRateLimitCap(modelToolKey)
+              const tier2Concurrency = learnedCap ? Math.min(rawTier2Concurrency, learnedCap) : rawTier2Concurrency
+              const batchProfile = resolveBatchProfile({
+                reasoningEffort: bgModel.reasoningEffort,
+                observed: modelTracker.get(modelLatencyKey),
+              })
+              report.tier2.timing.batchProfile = batchProfile
               report.tier2.route = route
               report.tier2.bestOfN = bestOfNMode
               report.tier2.routeFallbacks = 0
+              const gate = createConcurrencyGate({ maxInFlight: tier2Concurrency, signal: verSignal })
+              let turnAbortedByFatal = false
               const toolSuffix = '\n\n【輸出方式】必須調用 submit_proofread，把校對後的完整內容放進 content；工具調用以外不要輸出任何文字。'
               const toolSystem = rewriteSystem + toolSuffix
               const toolSystemBatch = rewriteSystemBatch + toolSuffix
 
-              const callOnce = async (segPrompt, temperature, isBatch = false) => {
+              let ttftSum = 0
+              let reasoningSum = 0
+              let metricsCount = 0
+              const recordCallMetrics = (m, isRetry = false) => {
+                if (!m) return
+                const t = report.tier2.timing
+                t.llmCalls += 1
+                if (isRetry) t.retryCalls += 1
+                t.maxSingleCallMs = Math.max(t.maxSingleCallMs, m.totalMs || 0)
+                t.totalPromptChars += m.promptChars || 0
+                t.totalOutputChars += m.outputChars || 0
+                ttftSum += m.ttftMs || 0
+                reasoningSum += m.reasoningMs || 0
+                metricsCount += 1
+                t.avgTtftMs = Math.round(ttftSum / metricsCount)
+                t.avgReasoningMs = Math.round(reasoningSum / metricsCount)
+                if (!m.abortedEarly && (m.totalMs || 0) > 0) {
+                  modelTracker.record(modelLatencyKey, m)
+                }
+              }
+
+              const runWithGateAndRetry = async (execCall) => {
+                for (let attempt = 1; ; attempt += 1) {
+                  if (turnAbortedByFatal || verSignal?.aborted) {
+                    throw verSignal?.reason || new Error('stale-version')
+                  }
+                  try {
+                    const out = await gate.run(execCall)
+                    gate.onSuccess()
+                    return out
+                  } catch (err) {
+                    const code = err?.autoproofError?.code || classifyModelFailure(err).code
+                    if (code === 'RATE_LIMITED' && attempt <= 2 && !turnAbortedByFatal && !verSignal?.aborted) {
+                      gate.onRateLimit(attempt)
+                      modelTracker.noteRateLimitCap(modelToolKey, gate.stats().currentLimit)
+                      report.tier2.timing.retryCalls += 1
+                      continue
+                    }
+                    throw err
+                  }
+                }
+              }
+
+              const callOnce = async (segPrompt, temperature, isBatch = false, { isRetry = false, onTextDelta = null, shouldAbortEarly = null } = {}) => {
                 const sysText = isBatch ? rewriteSystemBatch : rewriteSystem
                 const sysTool = isBatch ? toolSystemBatch : toolSystem
                 const baseCall = {
@@ -2764,27 +2877,54 @@ export function apply(ctx) {
                   sessionId: gameId,
                   signal: verSignal,
                   timeoutMs: 120000,
+                  onMetrics: (m) => recordCallMetrics(m, isRetry),
+                  onTextDelta,
+                  shouldAbortEarly,
                 }
                 if (route === 'text') {
-                  return await callHostModel({ ...baseCall, system: sysText, user: segPrompt })
+                  return await runWithGateAndRetry(() => callHostModel({ ...baseCall, system: sysText, user: segPrompt }))
                 }
-                try {
-                  return await callHostModel({
-                    ...baseCall,
-                    system: sysTool,
-                    user: segPrompt,
-                    asTool: true,
-                    allowTextFallback: route === 'tool_then_text',
-                    onTextFallback: () => { report.tier2.routeFallbacks += 1 },
-                  })
-                } catch (toolErr) {
-                  const errCode = toolErr?.autoproofError?.code
-                  if (route !== 'tool_then_text' || ['REQUEST_ABORTED', 'AUTH_FAILED', 'QUOTA_EXCEEDED', 'MODEL_GONE', 'CONTENT_FILTERED'].includes(errCode)) {
-                    throw toolErr
+                if (route === 'tool_then_text') {
+                  try {
+                    return await runWithGateAndRetry(async () => {
+                      if (modelTracker.isToolUnsupported(modelToolKey)) {
+                        report.tier2.routeFallbacks += 1
+                        return await callHostModel({ ...baseCall, system: sysText, user: segPrompt })
+                      }
+                      try {
+                        return await callHostModel({
+                          ...baseCall,
+                          system: sysTool,
+                          user: segPrompt,
+                          asTool: true,
+                          allowTextFallback: true,
+                          onTextFallback: () => {
+                            report.tier2.routeFallbacks += 1
+                          },
+                        })
+                      } catch (innerErr) {
+                        if (isToolCapabilityError(innerErr)) {
+                          modelTracker.markToolUnsupported(modelToolKey)
+                        }
+                        throw innerErr
+                      }
+                    })
+                  } catch (toolErr) {
+                    const errCode = toolErr?.autoproofError?.code
+                    if (['REQUEST_ABORTED', 'AUTH_FAILED', 'QUOTA_EXCEEDED', 'MODEL_GONE', 'CONTENT_FILTERED', 'RATE_LIMITED', 'REASONING_ONLY'].includes(errCode) || toolErr?.earlyAbortReason) {
+                      throw toolErr
+                    }
+                    report.tier2.routeFallbacks += 1
+                    return await runWithGateAndRetry(() => callHostModel({ ...baseCall, system: sysText, user: segPrompt, onMetrics: (m) => recordCallMetrics(m, true) }))
                   }
-                  report.tier2.routeFallbacks += 1
-                  return await callHostModel({ ...baseCall, system: sysText, user: segPrompt })
                 }
+                return await runWithGateAndRetry(() => callHostModel({
+                  ...baseCall,
+                  system: sysTool,
+                  user: segPrompt,
+                  asTool: true,
+                  allowTextFallback: false,
+                }))
               }
 
               const rewriteOne = async (seg) => {
@@ -2799,8 +2939,25 @@ export function apply(ctx) {
                     : (bestOfNMode === 'smart_2' && (findingsCount >= 2 || seg.content.length >= 180) ? 2 : 1)
 
                 let chosenText = null
+                const abortGuard = createStreamAbortGuard({ origText: origTrim, isBatch: false, isRefusalFn: isModelRefusalText })
                 if (n <= 1) {
-                  const out = await callOnce(segPrompt, undefined)
+                  let out
+                  try {
+                    out = await callOnce(segPrompt, undefined, false, { shouldAbortEarly: abortGuard })
+                  } catch (callErr) {
+                    if (callErr?.earlyAbortReason) {
+                      report.tier2.timing.earlyAborts += 1
+                      if (callErr.earlyAbortReason === 'early-refusal') {
+                        seg._refused = true
+                        report.tier2.refusedCount = (report.tier2.refusedCount || 0) + 1
+                        if (seg._isNsfw) report.tier2.nsfwRefused = (report.tier2.nsfwRefused || 0) + 1
+                      } else {
+                        report.tier2.guardRejected = (report.tier2.guardRejected || 0) + 1
+                      }
+                      return null
+                    }
+                    throw callErr
+                  }
                   const text = cleanModelText(out)
                   const check = validateTier2Rewrite(seg.content, text, guardLevel)
                   if (!check.ok) {
@@ -2818,8 +2975,17 @@ export function apply(ctx) {
                   // Best-of-N 局部候補平行生成 + 本地確定性評分擇優
                   report.tier2.bestOfNRuns += 1
                   const temps = [undefined, 0.85, 1.0].slice(0, n)
+                  let earlyRefusalSeen = false
                   const rawCandidates = await Promise.all(
-                    temps.map((t) => callOnce(segPrompt, t).then(cleanModelText).catch(() => ''))
+                    temps.map((t) => callOnce(segPrompt, t, false, { shouldAbortEarly: abortGuard })
+                      .then(cleanModelText)
+                      .catch((e) => {
+                        if (e?.earlyAbortReason) {
+                          report.tier2.timing.earlyAborts += 1
+                          if (e.earlyAbortReason === 'early-refusal') earlyRefusalSeen = true
+                        }
+                        return ''
+                      }))
                   )
                   const scored = rawCandidates.map((cand, idx) => ({
                     idx,
@@ -2828,7 +2994,7 @@ export function apply(ctx) {
                   }))
                   const valid = scored.filter((x) => x.ok)
                   if (!valid.length) {
-                    if (scored.some((x) => x.reason === 'model-refusal')) {
+                    if (earlyRefusalSeen || scored.some((x) => x.reason === 'model-refusal')) {
                       seg._refused = true
                       report.tier2.refusedCount = (report.tier2.refusedCount || 0) + 1
                       if (seg._isNsfw) report.tier2.nsfwRefused = (report.tier2.nsfwRefused || 0) + 1
@@ -2853,7 +3019,7 @@ export function apply(ctx) {
                     report.tier2.lazyRetries = (report.tier2.lazyRetries || 0) + 1
                     const retryPrompt = `${segPrompt}\n\n【強制改寫通知】你剛才的輸出仍原文照搬了以下已確診的 AI 腔／對仗金句／無意義複位片段：\n- ${untouched.join('\n- ')}\n請保留角色原本稱呼、口氣與劇情事實，務必實質改寫上述片段為自然真人口語與簡潔動作，嚴禁再原樣照抄。`
                     try {
-                      const out2 = await callOnce(retryPrompt, 0.75)
+                      const out2 = await callOnce(retryPrompt, 0.75, false, { isRetry: true })
                       const text2 = cleanModelText(out2)
                       const check2 = validateTier2Rewrite(seg.content, text2, guardLevel)
                       if (check2.ok) {
@@ -2902,6 +3068,10 @@ export function apply(ctx) {
               }
 
               const runSingleSegment = async (seg) => {
+                if (turnAbortedByFatal || verSignal?.aborted) {
+                  failedSegs.push(seg.num)
+                  return
+                }
                 try {
                   const text = await rewriteOne(seg)
                   if (text) {
@@ -2914,6 +3084,9 @@ export function apply(ctx) {
                   const errInfo = err?.autoproofError || classifyModelFailure(err)
                   report.tier2.error = errInfo.message
                   report.tier2.errorCode = errInfo.code
+                  if (classifyBatchFallbackPolicy(errInfo, { aborted: verSignal?.aborted }) === 'abort_turn') {
+                    turnAbortedByFatal = true
+                  }
                   if (seg._isNsfw && (errInfo.isModeration || /(?:data_inspection_failed|content_filter|inappropriate|safety|nsfw|blocked|policy|refus)/i.test(String(err?.message || err)))) {
                     seg._refused = true
                     report.tier2.refusedCount = (report.tier2.refusedCount || 0) + 1
@@ -2932,125 +3105,228 @@ export function apply(ctx) {
                 }
               }
 
+              const pendingTasks = []
+              const scheduleTask = (fn) => {
+                const p = Promise.resolve().then(fn)
+                pendingTasks.push(p)
+                return p
+              }
+              const drainTasks = async () => {
+                while (pendingTasks.length > 0) {
+                  const slice = pendingTasks.splice(0, pendingTasks.length)
+                  await Promise.all(slice)
+                }
+              }
+
+              const runBatch = async (batch, nBatch) => {
+                if (turnAbortedByFatal || verSignal?.aborted) return
+                const useSentinel = batch.some((s) => /^\s*(?:\[\d+\]|【第\s*\d+\s*段】|SEG_\d+:)/.test(s.content))
+                const allowKeep = batch.some((s) => (s._locatedSpans?.length || 0) === 0 && !(s.findings || []).some((k) => P0_PRIORITY_KEYS.has(k)))
+                const batchExemplars = []
+                const segBlocks = []
+
+                for (const seg of batch) {
+                  const findings = seg.findings || []
+                  const located = Array.isArray(seg._locatedSpans) ? seg._locatedSpans : []
+                  for (const ex of (seg._exemplars || [])) {
+                    if (!batchExemplars.includes(ex) && batchExemplars.length < 3) batchExemplars.push(ex)
+                  }
+                  const marker = useSentinel ? `<<<SEG_${seg.num}>>>` : `[${seg.num}]`
+                  const metaBits = [
+                    `命中=${findings.join('、') || '局部校對'}`,
+                    located.length ? `定位=${located.join('；')}` : '',
+                    seg.guidance ? `要求=${seg.guidance}` : '',
+                  ].filter(Boolean).join(' ｜ ')
+                  segBlocks.push(`${marker}\n（${metaBits}）\n${seg.content.trim()}`)
+                }
+
+                const batchPrompt = [
+                  `【批次局部校對｜mode=${mode}｜共 ${batch.length} 段】`,
+                  `每段開頭皆有 ${useSentinel ? '<<<SEG_編號>>>' : '[編號]'} 標記。請依序只輸出校對後各段正文並保留原標記；不可合併、漏段，未確診問題句逐字保留。`
+                    + (allowKeep ? `（僅對無【定位】命中且確認無需修改的段落，可只輸出 ${KEEP_SENTINEL} 省略重抄）` : ''),
+                  batchExemplars.length ? `【對照範例（僅參考語感，勿照抄）】\n${batchExemplars.join('\n')}` : '',
+                  segBlocks.join('\n\n'),
+                ].filter(Boolean).join('\n\n')
+
+                const temps = [undefined, 0.85, 1.0].slice(0, nBatch)
+                if (nBatch > 1) report.tier2.bestOfNRuns += 1
+
+                const finalizedNums = new Set()
+                const finalizeBatchSegment = (seg, candidateText, { isMidStream = false, isKeepRaw = false, guardReason = '' } = {}) => {
+                  if (finalizedNums.has(seg.num)) return
+                  finalizedNums.add(seg.num)
+                  const targetSnippets = Array.isArray(seg._targetSnippets) ? seg._targetSnippets : []
+                  const origTrim = seg.content.trim()
+
+                  if (!candidateText) {
+                    report.tier2.fallbackSingles += 1
+                    if (isMidStream) report.tier2.timing.earlyDispatches += 1
+                    seg._fallbackHint = guardReason
+                      ? `守門退回：${guardReason}`
+                      : '批次輸出漏段或過度刪減'
+                    scheduleTask(() => runSingleSegment(seg))
+                    return
+                  }
+
+                  const cleaned = cleanModelText(candidateText)
+                  if (isMidStream) {
+                    const sc = validateTier2Rewrite(seg.content, cleaned, guardLevel)
+                    if (!sc.ok) {
+                      report.tier2.fallbackSingles += 1
+                      report.tier2.timing.earlyDispatches += 1
+                      seg._fallbackHint = sc.reason ? `守門退回：${sc.reason}` : '批次輸出驗收未過'
+                      scheduleTask(() => runSingleSegment(seg))
+                      return
+                    }
+                  }
+
+                  if (targetSnippets.length > 0) {
+                    const untouched = targetSnippets.filter((sp) => cleaned.includes(sp))
+                    const needFallback = untouched.length > 0 && (
+                      cleaned === origTrim
+                      || untouched.length >= Math.max(2, Math.ceil(targetSnippets.length * 0.6))
+                    )
+                    if (needFallback) {
+                      report.tier2.fallbackSingles += 1
+                      if (isMidStream) report.tier2.timing.earlyDispatches += 1
+                      seg._fallbackHint = isKeepRaw
+                        ? `不可略過已定位病灶：${untouched.slice(0, 3).join('、')}`
+                        : `原文照抄未改：${untouched.slice(0, 3).join('、')}`
+                      scheduleTask(() => runSingleSegment(seg))
+                      return
+                    }
+                    report.tier2.spansFixed = (report.tier2.spansFixed || 0) + Math.max(0, targetSnippets.length - untouched.length)
+                  }
+                  if (isKeepRaw) report.tier2.timing.keepHits += 1
+                  recordSegmentSuccess(seg, cleaned, 'Tier 2 批次校對')
+                }
+
+                const maxTotalOrigChars = batch.reduce((s, x) => s + String(x.content || '').length, 0)
+                const batchAbortGuard = createStreamAbortGuard({ isBatch: true, maxTotalOrigChars })
+                const canStreamScan = nBatch === 1 && route === 'text'
+                const streamScanner = canStreamScan
+                  ? createBatchStreamScanner(batch, useSentinel, ({ seg, body }) => {
+                      const keepRaw = isKeepSentinel(body)
+                      const trailing = seg.content.match(/\n+$/)?.[0] || ''
+                      const resolved = keepRaw
+                        ? (seg.content.trim() + trailing)
+                        : (hanzi(body) >= Math.floor(hanzi(seg.content) * 0.45) ? (body + trailing) : '')
+                      finalizeBatchSegment(seg, resolved, { isMidStream: true, isKeepRaw: keepRaw })
+                    })
+                  : null
+
+                let parsedMaps = []
+                let keepSets = []
+                try {
+                  report.tier2.batchCalls += temps.length
+                  let batchErr = null
+                  const rawOutputs = await Promise.all(
+                    temps.map((t, idx) => callOnce(batchPrompt, t, true, {
+                      onTextDelta: idx === 0 ? streamScanner : null,
+                      shouldAbortEarly: batchAbortGuard,
+                    }).catch((e) => {
+                      if (e?.earlyAbortReason) report.tier2.timing.earlyAborts += 1
+                      batchErr = e
+                      return ''
+                    }))
+                  )
+                  if (batchErr && rawOutputs.every((o) => !o)) throw batchErr
+                  keepSets = rawOutputs.map(() => new Set())
+                  parsedMaps = rawOutputs.map((out, idx) => parseBatchOutput(out, batch, keepSets[idx]))
+                } catch (err) {
+                  const errInfo = err?.autoproofError || classifyModelFailure(err)
+                  report.tier2.error = errInfo.message
+                  report.tier2.errorCode = errInfo.code
+                  const policy = classifyBatchFallbackPolicy(errInfo, { aborted: verSignal?.aborted })
+                  if (policy === 'abort_turn') {
+                    turnAbortedByFatal = true
+                    for (const seg of batch) {
+                      if (!finalizedNums.has(seg.num)) failedSegs.push(seg.num)
+                    }
+                    return
+                  }
+                  const remaining = batch.filter((seg) => !finalizedNums.has(seg.num))
+                  report.tier2.fallbackSingles += remaining.length
+                  for (const seg of remaining) {
+                    finalizedNums.add(seg.num)
+                    seg._fallbackHint = `批次錯誤：${errInfo.message}`
+                    scheduleTask(() => runSingleSegment(seg))
+                  }
+                  return
+                }
+
+                for (const seg of batch) {
+                  if (finalizedNums.has(seg.num)) continue
+                  const candidates = []
+                  let lastRejectReason = ''
+                  for (let cIdx = 0; cIdx < parsedMaps.length; cIdx++) {
+                    const rawSeg = parsedMaps[cIdx].get(seg.num)
+                    if (!rawSeg) continue
+                    const cleanedSeg = cleanModelText(rawSeg)
+                    const sc = nBatch > 1
+                      ? scoreRewriteCandidate(seg.content, cleanedSeg, guardLevel, { injectedStockCounts })
+                      : { ...validateTier2Rewrite(seg.content, cleanedSeg, guardLevel), score: 0 }
+                    if (sc.ok) {
+                      candidates.push({
+                        idx: cIdx,
+                        text: cleanedSeg,
+                        score: sc.score || 0,
+                        isKeepRaw: Boolean(keepSets[cIdx]?.has(seg.num)),
+                      })
+                    } else if (sc.reason) {
+                      lastRejectReason = sc.reason
+                    }
+                  }
+                  if (!candidates.length) {
+                    finalizeBatchSegment(seg, '', { guardReason: lastRejectReason })
+                    continue
+                  }
+                  candidates.sort((a, b) => b.score - a.score)
+                  if (nBatch > 1 && candidates[0].idx > 0) report.tier2.bestOfNWins += 1
+                  finalizeBatchSegment(seg, candidates[0].text, {
+                    isMidStream: false,
+                    isKeepRaw: candidates[0].isKeepRaw,
+                  })
+                }
+              }
+
               if (batchMode !== 'single' && numbered.length >= 2) {
                 const batchEligible = numbered.filter(s => !s._isNsfw)
                 const nsfwIsolated = numbered.filter(s => s._isNsfw)
                 report.tier2.nsfwIsolated = nsfwIsolated.length
 
+                const tExec0 = performance.now()
+                // 安全批次與 NSFW 隔離段共用全域閘道並行派發
+                for (const seg of nsfwIsolated) {
+                  scheduleTask(() => runSingleSegment(seg))
+                }
                 if (batchEligible.length >= 2) {
-                  const BATCH_SIZE = 5
-                  const batches = []
-                  for (let i = 0; i < batchEligible.length; i += BATCH_SIZE) {
-                    batches.push(batchEligible.slice(i, i + BATCH_SIZE))
-                  }
-                  const fallbackQueue = []
-
-                  await poolMap(batches, 2, async (batch) => {
-                    if (verSignal?.aborted) throw verSignal.reason || new Error('stale-version')
-                    const useSentinel = batch.some((s) => /^\s*(?:\[\d+\]|【第\s*\d+\s*段】|SEG_\d+:)/.test(s.content))
-                    const batchExemplars = []
-                    const segBlocks = []
-
-                    for (const seg of batch) {
-                      const findings = seg.findings || []
-                      const located = Array.isArray(seg._locatedSpans) ? seg._locatedSpans : []
-                      if (located.length > 0) {
-                        report.tier2.targetedSpans = (report.tier2.targetedSpans || 0) + located.length
-                      }
-                      for (const ex of (seg._exemplars || [])) {
-                        if (!batchExemplars.includes(ex) && batchExemplars.length < 3) batchExemplars.push(ex)
-                      }
-                      const marker = useSentinel ? `<<<SEG_${seg.num}>>>` : `[${seg.num}]`
-                      const metaBits = [
-                        `命中=${findings.join('、') || '局部校對'}`,
-                        located.length ? `定位=${located.join('；')}` : '',
-                        seg.guidance ? `要求=${seg.guidance}` : '',
-                      ].filter(Boolean).join(' ｜ ')
-                      segBlocks.push(`${marker}\n（${metaBits}）\n${seg.content.trim()}`)
-                    }
-
-                    const batchPrompt = [
-                      `【批次局部校對｜mode=${mode}｜共 ${batch.length} 段】`,
-                      `每段開頭皆有 ${useSentinel ? '<<<SEG_編號>>>' : '[編號]'} 標記。請依序只輸出校對後各段正文並保留原標記；不可合併、漏段，未確診問題句逐字保留。`,
-                      batchExemplars.length ? `【對照範例（僅參考語感，勿照抄）】\n${batchExemplars.join('\n')}` : '',
-                      segBlocks.join('\n\n'),
-                    ].filter(Boolean).join('\n\n')
-
-                    const nBatch = bestOfNMode === '3'
-                      ? 3
-                      : bestOfNMode === '2'
-                        ? 2
-                        : (bestOfNMode === 'smart_2' && batch.some(s => (s.findings?.length || 0) >= 2 || s.content.length >= 180) ? 2 : 1)
-                    const temps = [undefined, 0.85, 1.0].slice(0, nBatch)
-                    if (nBatch > 1) report.tier2.bestOfNRuns += 1
-
-                    let parsedMaps = []
-                    try {
-                      report.tier2.batchCalls += temps.length
-                      let batchErr = null
-                      const rawOutputs = await Promise.all(
-                        temps.map((t) => callOnce(batchPrompt, t, true).catch((e) => { batchErr = e; return '' }))
-                      )
-                      if (batchErr && rawOutputs.every((o) => !o)) throw batchErr
-                      parsedMaps = rawOutputs.map((out) => parseBatchOutput(out, batch))
-                    } catch (err) {
-                      const errInfo = err?.autoproofError || classifyModelFailure(err)
-                      report.tier2.error = errInfo.message
-                      report.tier2.errorCode = errInfo.code
-                      fallbackQueue.push(...batch)
-                      return
-                    }
-
-                    for (const seg of batch) {
-                      const targetSnippets = Array.isArray(seg._targetSnippets) ? seg._targetSnippets : []
-                      const origTrim = seg.content.trim()
-                      const candidates = []
-                      for (let cIdx = 0; cIdx < parsedMaps.length; cIdx++) {
-                        const rawSeg = parsedMaps[cIdx].get(seg.num)
-                        if (!rawSeg) continue
-                        const cleanedSeg = cleanModelText(rawSeg)
-                        const sc = nBatch > 1
-                          ? scoreRewriteCandidate(seg.content, cleanedSeg, guardLevel, { injectedStockCounts })
-                          : { ...validateTier2Rewrite(seg.content, cleanedSeg, guardLevel), score: 0 }
-                        if (sc.ok) candidates.push({ idx: cIdx, text: cleanedSeg, score: sc.score || 0 })
-                      }
-                      if (!candidates.length) {
-                        fallbackQueue.push(seg)
-                        continue
-                      }
-                      candidates.sort((a, b) => b.score - a.score)
-                      if (nBatch > 1 && candidates[0].idx > 0) report.tier2.bestOfNWins += 1
-                      const chosen = candidates[0].text
-                      if (targetSnippets.length > 0) {
-                        const untouched = targetSnippets.filter((sp) => chosen.includes(sp))
-                        const needFallback = untouched.length > 0 && (
-                          chosen === origTrim
-                          || untouched.length >= Math.max(2, Math.ceil(targetSnippets.length * 0.6))
-                        )
-                        if (needFallback) {
-                          fallbackQueue.push(seg)
-                          continue
-                        }
-                        report.tier2.spansFixed = (report.tier2.spansFixed || 0) + Math.max(0, targetSnippets.length - untouched.length)
-                      }
-                      recordSegmentSuccess(seg, chosen, 'Tier 2 批次校對')
-                    }
+                  const planned = planTier2Batches(batchEligible, {
+                    concurrency: tier2Concurrency,
+                    profile: batchProfile,
+                    bestOfNMode,
                   })
-
-                  if (fallbackQueue.length > 0) {
-                    report.tier2.fallbackSingles += fallbackQueue.length
-                    await poolMap(fallbackQueue, 3, runSingleSegment)
+                  for (const plan of planned) {
+                    if (plan.isSingle) {
+                      scheduleTask(() => runSingleSegment(plan.segs[0]))
+                    } else {
+                      scheduleTask(() => runBatch(plan.segs, plan.nBatch))
+                    }
                   }
                 } else if (batchEligible.length === 1) {
-                  await runSingleSegment(batchEligible[0])
+                  scheduleTask(() => runSingleSegment(batchEligible[0]))
                 }
-
-                if (nsfwIsolated.length > 0) {
-                  await poolMap(nsfwIsolated, 3, runSingleSegment)
-                }
+                await drainTasks()
+                report.tier2.timing.batchesMs = Math.round(performance.now() - tExec0)
               } else {
-                await poolMap(numbered, 3, runSingleSegment)
+                const tFb0 = performance.now()
+                for (const seg of numbered) {
+                  scheduleTask(() => runSingleSegment(seg))
+                }
+                await drainTasks()
+                report.tier2.timing.fallbackMs = Math.round(performance.now() - tFb0)
               }
+              report.tier2.timing.maxInFlightUsed = gate.stats().peakInFlight
               llmApplied = applied > 0
               report.tier2.failedSegments = failedSegs
               report.tier2.applied = applied
@@ -3076,6 +3352,13 @@ export function apply(ctx) {
               }
             }
             report.tier2.ok = true
+            const tTier2End = performance.now()
+            report.tier2.timing.tier2Ms = Math.round(tTier2End - tTier2Start)
+            if (report.tier2.timing.tier2Ms > 0 && report.tier2.timing.avgReasoningMs > 0) {
+              report.tier2.timing.reasoningRatio = Number(
+                Math.min(1, report.tier2.timing.avgReasoningMs / Math.max(1, report.tier2.timing.maxSingleCallMs)).toFixed(3)
+              )
+            }
           }
         }
 
@@ -3181,6 +3464,7 @@ export function apply(ctx) {
         if (protectedDiff) report.writeError = 'HTML 区段被改动：' + protectedDiff
 
         // v1.24：写回前先确认是不是最新一轮——不是就只报告不写回（否则每次重跑都在同一份原文上重复劳动）
+        const tWriteStart = performance.now()
         let writeOk = false
         if (report.edited && !protectedDiff && finalText.trim()) {
           const state = typeof ctx.tavern.getTurnState === 'function'
@@ -3264,6 +3548,8 @@ export function apply(ctx) {
           }
         }
         report.writeOk = writeOk
+        report.tier2.timing.writeMs = Math.round(performance.now() - tWriteStart)
+        report.tier2.timing.totalMs = Math.round(performance.now() - tProofStart)
 
         // v1.38：段落級 Diff ＋ 原文快照（供報告頁「改前／改後」與「一鍵還原」）
         const reasonsByLine = new Map()
@@ -3385,6 +3671,12 @@ export function apply(ctx) {
           tier2ErrorCode: report.tier2.errorCode || '',
           modelSource: report.tier2.modelSource || '',
           reasoningEffort: report.tier2.reasoningEffort || '',
+          totalMs: report.tier2.timing?.totalMs || 0,
+          tier2Ms: report.tier2.timing?.tier2Ms || 0,
+          avgTtftMs: report.tier2.timing?.avgTtftMs || 0,
+          avgReasoningMs: report.tier2.timing?.avgReasoningMs || 0,
+          llmCalls: report.tier2.timing?.llmCalls || 0,
+          batchProfile: report.tier2.timing?.batchProfile || '',
           recurring: recurringStyleKeys,
         })
         return report

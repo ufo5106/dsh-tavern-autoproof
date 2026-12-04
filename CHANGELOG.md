@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.43.0
+
+### Performance & Feature：Tier 2 零降質並發加速引擎、串流早派發／早停與耗時遙測
+- **Tier 2 統一並發排程與自適應字數均衡切批 (`lib/tier2-scheduler.mjs`)**：
+  - 新增 `resolveBatchProfile()`（`thinking` / `balanced` / `fast` 三檔）：依專用／後台模型推理強度 (`reasoningEffort`) 與 EMA 實測延遲自動切換策略；面對高思考模型優先以單波次並行壓低思考等待總時間。
+  - 新增 `planTier2Batches()`：以段落漢字數為預算採 LPT 負載均衡切批（避免長短段極端偏斜或拆出 `[5, 1]` 長尾），並針對 `bestOfN: 'smart_2'` 將複雜段與普通段分桶隔離，不再讓少數複雜段連坐整批雙候補。
+  - 新增 `createConcurrencyGate()` 與設定項 `tier2Concurrency`（預設 `4`，可調 `1～6`）：統一控管全域在途請求數（含 `Best-of-N` 與單段兜底），搭配溫和 429 AIMD 自適應降速與短期上限記憶 (`learnedCap`)。
+- **打破三段串行瀑布 ＋ 致命錯誤短路 ＋ 智慧工具熔斷 (`index.mjs`)**：
+  - 將「安全批次 → 單段兜底 → NSFW 隔離段」三段串行瀑布打通為共用閘道並行排程；單批內某段驗收未過立即派發單段重修並攜帶 `_fallbackHint`（直傳前次未改片段或守門退回原因）。
+  - 並發執行 `getCardSpec()` 與 `resolveProofModel()`；精簡與系統提示詞重複的段落冗詞並保持單／批系統前綴一致以提升 Prefix Cache 命中率。
+  - 遇 `QUOTA_EXCEEDED` / `AUTH_FAILED` / `MODEL_GONE` / `REASONING_ONLY` / `REQUEST_ABORTED` 等全域致命錯誤立刻短路，不再派生整批必敗單段請求；`tool_then_text` 僅於真正拋出工具不支援或格式錯誤時短期熔斷，偶發直接吐正文維持零重發復用、不誤熔斷工具通道。
+- **串流中段早派發、失控早停與非 P0 `<<<KEEP>>>` 零複製保留**：
+  - `createBatchStreamScanner()` 於純文字單候選批次串流期間，一讀到下一段標記即切出前一段正文提前驗收，失敗或照抄者免等整批長尾即刻派發單段重修 (`earlyDispatches`)。
+  - `createStreamAbortGuard()` 對超過 `2.5×` 原長的失控膨脹或非引號開頭拒答提前中斷串流 (`earlyAborts`)，同時豁免引號開頭角色對白。
+  - `parseBatchOutput()` 支援 `<<<KEEP>>>` 標記，僅於含非 P0 弱候選的批次開放，一旦帶 `targetSnippets` 的 P0 段偷懶回傳即刻抓包退回單段兜底。
+- **全階段耗時遙測 ＋ `targetedSpans` 重複計數修復 (`lib/llm-client.mjs` / `index.mjs` / `client.js`)**：
+  - `callHostModel` 量測單次 `prepareMs`、`ttftMs`、`reasoningMs`、`streamMs`、`totalMs` 與字元數；報告頁新增「Tier 2 耗時分析」列與高思考佔比提醒，並在 `proof.log` 寫入階段耗時。
+  - 修復段落從批次退回單段重修時 `report.tier2.targetedSpans` 重複累加的計數問題。
+- **四維度自動化測試與基準工具 (`tests/tier2-speed.test.mjs` / `tests/tier2-bench.mjs`)**：
+  - 新增 14 組涵蓋自適應排程、黃金語料零降級、10 類並發/Bug 回歸與紅隊對抗邊界測試（全套 `npm test` 36/36 通過），並附 4 模型畫像 × 8 場景仿真基準腳本。
+
 ## 1.42.1
 
 ### Bugfix：修復宿主 `gameSettings.title` 超出 20 字上限導致插件啟動失敗

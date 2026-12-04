@@ -1,7 +1,7 @@
 {
   "name": "dsh-tavern-autoproof",
-  "version": "1.42.1",
-  "description": "澄文-AutoProof-自適應敘事精修與去AI味引擎（v1.42.1：修復宿主本局設定標題 20 字上限啟動失敗、工具殘片防護、跨插件併發重排與模組拆分）",
+  "version": "1.43.0",
+  "description": "澄文-AutoProof-自適應敘事精修與去AI味引擎（v1.43.0：Tier 2 零降質加速排程、字數均衡分批、全域並發與 429 AIMD、串流早派發／早停與耗時遙測）",
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.mjs"
