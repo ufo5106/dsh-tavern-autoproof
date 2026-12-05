@@ -2638,7 +2638,7 @@ window.__ModuleLoader__.load({
 
           ui.registerMessageAction({
             id: 'proof',
-            label: '校對',
+            label: '校對結果',
             when: ({ settled }) => settled,
             run: async ({ gameId, turn }) => {
               const report = await ui.callHost('dsh-tavern-autoproof/report', { gameId, turn }).catch(() => null)
