@@ -29,6 +29,10 @@ import {
   parseCustomEntityRules,
   extractCardOmissionLocks,
   extractCardProperNouns,
+  extractCardEnglishNames,
+  collectProtectedEnglishTerms,
+  scanStrayEnglish,
+  findDroppedEnglishTerms,
   detectLikelyProperNouns,
   isCooldownExcludedTerm,
   applyEntityLocks,
@@ -145,9 +149,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 export const PLUGIN_VERSION = (() => {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'))
-    return String(pkg?.version || '1.43.0').trim()
+    return String(pkg?.version || '1.43.1').trim()
   } catch {
-    return '1.43.0'
+    return '1.43.1'
   }
 })()
 const LOG_PATH = path.join(__dirname, 'proof.log')
@@ -415,11 +419,17 @@ export function candidateKeys(text, options = {}) {
     return []
   }
   const found = []
-  const handledExternally = new Set(['speech_obj_defect', 'ledger_metaphor', 'vague_mystique_shell', 'detached_echo', 'character_aphorism'])
+  const handledExternally = new Set(['speech_obj_defect', 'ledger_metaphor', 'vague_mystique_shell', 'detached_echo', 'character_aphorism', 'stray_english'])
   for (const rule of [...REWRITE_CANDIDATES, ...RECURRING_CANDIDATES]) {
     if (handledExternally.has(rule.key)) continue
     rule.re.lastIndex = 0
     if (rule.re.test(source)) found.push(rule.key)
+  }
+  if (scanStrayEnglish(source, {
+    englishPolicy: options.englishPolicy || 'preserve_proper',
+    protectedEnglish: options.protectedEnglish || [],
+  }).count > 0) {
+    found.push('stray_english')
   }
   if (scanLedgerMetaphors(source).count > 0) found.push('ledger_metaphor')
   if (scanVagueMystique(source).count > 0) found.push('vague_mystique_shell')
@@ -531,6 +541,21 @@ export function semanticHits(text, recurringKeys = [], options = {}) {
       }
       continue
     }
+    if (p.key === 'stray_english') {
+      const se = scanStrayEnglish(source, {
+        englishPolicy: options.englishPolicy || 'preserve_proper',
+        protectedEnglish: options.protectedEnglish || [],
+      })
+      if (se.count > 0) {
+        out.push({
+          key: p.key,
+          label: `${p.label}（如「${String(se.matches[0] || '').replace(/\s+/g, ' ').slice(0, 14)}」）`,
+          count: se.count,
+          limit: 0,
+        })
+      }
+      continue
+    }
     p.re.lastIndex = 0
     const m = source.match(p.re)
     if (m) {
@@ -603,7 +628,7 @@ function buildParagraphGuidance(keys) {
     tips.push('本段出現方向介詞同向回聲（如「往…，往…」），請合併重複方向詞使句子更緊湊。')
   }
   if (keys.includes('stray_english')) {
-    tips.push('將夾雜在中文敘事裡的英文單詞替換為貼合當前語境的中文詞彙。')
+    tips.push('僅將誤夾在中文敘事裡的孤立英文普通單詞替換為貼合語境的中文；英文人名、地名與專有名詞一律原樣保留，嚴禁音譯或翻譯。')
   }
   if (keys.includes('dialogue_ai_tone')) {
     tips.push('此段對白或插敘帶有 AI 格言對仗感（「不X了。我Y。」「V的是A，V的是B」「沒錯，錯在…」「今天才明白」）、機械數字遞進（N個／第N+1個）、翻譯腔或「『台詞』＋微動作＋『台詞』」三明治格式；請保留角色原本稱呼、口癖與核心意思，直接拆掉對偶金句與無意義複位動作（如摘下又套回、推了半尺），改寫成普通人隨口說的自然口語。')
@@ -705,7 +730,10 @@ export function numberedSegments(segs, forceAll = false, activeKeys = [], option
     const scanBody = wl.length ? maskWhitelistSpans(body, wl).text : body
     if (!forceAll && isProtectedLine(scanBody)) continue
 
-    const rawKeys = candidateKeys(scanBody)
+    const rawKeys = candidateKeys(scanBody, {
+      englishPolicy: options.englishPolicy || 'preserve_proper',
+      protectedEnglish: options.protectedEnglish || [],
+    })
     const keys = activeKeys.length
       ? rawKeys.filter(key => activeKeys.includes(key))
       : rawKeys
@@ -979,8 +1007,9 @@ export function surgicalPolishParagraph(line, mode = 'standard') {
 }
 
 // 統一 Tier 1 純本地預處理管線（專名鎖 ＋ 字級修復 ＋ 雙向引號 ＋ 冗言預清 ＋ 出戲／工具殘片清理）
-export function runLocalTier1Pipeline(segs, { cfg = {}, toScript = 'trad', mergedEntityRules = [], whitelistRules = [] } = {}) {
+export function runLocalTier1Pipeline(segs, { cfg = {}, toScript = 'trad', mergedEntityRules = [], whitelistRules = [], protectedEnglish = [] } = {}) {
   const charFixMode = cfg.charFixMode || 'full'
+  const englishPolicy = cfg.englishPolicy || 'preserve_proper'
   const quoteTarget = (!cfg.quoteNormalize || cfg.quoteNormalize === 'auto')
     ? (toScript === 'simp' ? 'simp_curly' : 'trad_corner')
     : cfg.quoteNormalize
@@ -1043,7 +1072,7 @@ export function runLocalTier1Pipeline(segs, { cfg = {}, toScript = 'trad', merge
       }
     }
     if (charFixMode !== 'off') {
-      const res = applyCharFixes(seg.content, { enablePhrases: charFixMode === 'full', toScript })
+      const res = applyCharFixes(seg.content, { enablePhrases: charFixMode === 'full', toScript, englishPolicy, protectedEnglish })
       if (res.total > 0) {
         seg.content = res.text
         tier1Total += res.total
@@ -1141,11 +1170,18 @@ export function runOfflineProof(rawText, options = {}) {
   const recurringKeys = options.recurringKeys || []
   const toScript = options.toScript || 'trad'
   const whitelistRules = parseWhitelistLines(options.styleWhitelist || '')
+  const englishPolicy = options.englishPolicy || 'preserve_proper'
+  const protectedEnglish = collectProtectedEnglishTerms({
+    cardEnglishNames: options.cardEnglishNames || [],
+    styleWhitelist: options.styleWhitelist || '',
+    characterVoices: options.characterVoices || '',
+  })
   const mergedEntityRules = parseCustomEntityRules(options.customEntityFixes || '')
   const segs = splitSegments(rawText)
 
   const offlineCfg = {
     charFixMode: options.charFixMode ?? 'full',
+    englishPolicy,
     quoteNormalize: options.quoteNormalize ?? 'off',
     preCleanFillers: options.preCleanFillers ?? true,
     metaLeakGuard: options.metaLeakGuard ?? 'clean',
@@ -1155,14 +1191,15 @@ export function runOfflineProof(rawText, options = {}) {
     toScript,
     mergedEntityRules,
     whitelistRules,
+    protectedEnglish,
   })
 
   const visibleAfterTier1 = segs.filter(s => s.type === 'text').map(s => s.content).join('')
   const beforeAnalysis = analyze(rawText)
-  const rawStyleKeys = candidateKeys(visibleAfterTier1)
-  const semantic = semanticHits(visibleAfterTier1, recurringKeys, { mode })
+  const rawStyleKeys = candidateKeys(visibleAfterTier1, { englishPolicy, protectedEnglish })
+  const semantic = semanticHits(visibleAfterTier1, recurringKeys, { mode, englishPolicy, protectedEnglish })
   const activeKeys = semantic.map(s => s.key)
-  const targets = numberedSegments(segs, false, activeKeys, { mode })
+  const targets = numberedSegments(segs, false, activeKeys, { mode, englishPolicy, protectedEnglish })
 
   for (const target of targets) {
     const polished = surgicalPolishParagraph(target.content, mode)
@@ -1298,10 +1335,17 @@ export function analyze(text, customLimits = {}) {
 
 // ---- 模型局部校對系統提示詞（從「禁止句型」升級為「修正敘事習慣、保留角色靈魂」） ----
 
-export function buildRewriteSystem(toScript = 'trad', styleGuide = '', aestheticMode = 'deep', modelFamily = '', isBatch = false) {
-  const scriptRule = toScript === 'simp'
-    ? '5. 語文純淨度：統一使用簡體中文，消除夾雜在中文句子裡的英文單詞（如 pull）與明顯漏字。'
-    : '5. 語文純淨度：統一使用繁體中文，消除夾雜在中文句子裡的英文單詞（如 pull）與明顯漏字。'
+export function buildRewriteSystem(toScript = 'trad', styleGuide = '', aestheticMode = 'deep', modelFamily = '', isBatch = false, options = {}) {
+  const englishPolicy = options?.englishPolicy || 'preserve_proper'
+  const protectedEnglish = Array.isArray(options?.protectedEnglish)
+    ? options.protectedEnglish.filter(Boolean).slice(0, 24)
+    : []
+  const scriptName = toScript === 'simp' ? '簡體中文' : '繁體中文'
+  const scriptRule = englishPolicy === 'keep_all'
+    ? `5. 語文純淨度：統一使用${scriptName}並修正明顯漏字；保留原文所有英文人名、專有名詞與英文詞彙，嚴禁將英文翻譯或音譯為中文。`
+    : (englishPolicy === 'strict'
+      ? `5. 語文純淨度：統一使用${scriptName}，消除夾雜在中文句子裡的英文單詞（如 pull）與明顯漏字；但角色卡與白名單登記的英文專名必須原樣保留，不可翻譯。`
+      : `5. 語文純淨度：統一使用${scriptName}，僅消除明顯誤夾的孤立小寫英文普通詞（如 pull）與漏字；嚴禁將英文人名、地名、稱號、縮寫及角色卡／白名單中的英文專名（如 Harlequin、Pierrot）翻譯或音譯為中文，必須原樣保留其英文拼寫。`)
   const parts = [
     `你是中文小說的局部文體編輯（澄文 · AutoProof v${PLUGIN_VERSION}）。你的職責是修正被指出的「機械化敘事習慣與 AI 腔對白」，而不是替作者重寫故事。`,
     '請判斷候選是否構成機械模板：未命中的正常語句盡量保留原樣；但凡【精準定位命中】明確點出 `[對白AI腔]`、`[帳本算帳腔]`、`[高冷謎語腔]`、`[空指代／空誇]`、`[史官流水帳]`、隱性對仗金句（「不X了。我Y。」「V的是A，V的是B」「沒錯，錯在…」）、機械數字遞進或無意義複位動作，屬於已確診病灶，務必實質改寫成自然平實的小說敘述或真人隨口說的話，不得原句照抄。',
@@ -1329,7 +1373,10 @@ export function buildRewriteSystem(toScript = 'trad', styleGuide = '', aesthetic
     '4b. 去帳本算帳腔與高冷空指代：禁止把人情、恩義、信任或語氣一律寫成「幾筆帳／還帳／報帳／人情帳／一筆也不算／籌碼」；將模糊空泛的指代（「某種說不清的東西」「比誰都快」）換成具體實詞與克制表述，並拆掉「V不出X，也不打算V」「向來先A，轉身才B」類高冷謎語對偶。',
     '4c. 史官過場去流水帳感：遇到上帝視角快進總結句，保留原有時間與結果事實，只潤飾掉現代匯報口吻與敷衍白話。',
     scriptRule,
-  ]
+    protectedEnglish.length
+      ? `【必須原樣保留之英文專名（嚴禁音譯或翻譯為中文）】${protectedEnglish.join('、')}`
+      : '',
+  ].filter(Boolean)
   if (aestheticMode === 'deep') {
     parts.push(
       '',
@@ -1890,7 +1937,7 @@ export function apply(ctx) {
 
   async function getCardSpec(gameId) {
     if (cardSpecCache.has(gameId)) return cardSpecCache.get(gameId)
-    let spec = { script: 'trad', limits: null, styleGuide: '', entityLocks: [], properNouns: [], cardKey: '', cardName: '' }
+    let spec = { script: 'trad', limits: null, styleGuide: '', entityLocks: [], properNouns: [], englishNames: [], cardKey: '', cardName: '' }
     if (typeof ctx.tavern.getCard === 'function') {
       try {
         const card = await ctx.tavern.getCard({ gameId })
@@ -1905,6 +1952,7 @@ export function apply(ctx) {
             styleGuide,
             entityLocks: extractCardOmissionLocks(card),
             properNouns: extractCardProperNouns(card),
+            englishNames: extractCardEnglishNames(card),
             cardKey,
             cardName: rawCardName,
           }
@@ -2278,6 +2326,12 @@ export function apply(ctx) {
 
         // Tier 1：實體專有名詞鎖 ＋ 字級修復檔位 ＋ 雙向引號規範 ＋ 非對白廢話／元資料洩漏清理（純本地 0 Token）
         const whitelistRules = parseWhitelistLines(cfg.styleWhitelist || '')
+        const englishPolicy = cfg.englishPolicy || 'preserve_proper'
+        const protectedEnglish = collectProtectedEnglishTerms({
+          cardEnglishNames: cardSpec.englishNames || [],
+          styleWhitelist: cfg.styleWhitelist || '',
+          characterVoices: cfg.characterVoices || '',
+        })
         const entityLockMode = cfg.entityLockMode || 'auto_and_custom'
         const customRules = entityLockMode !== 'off' ? parseCustomEntityRules(cfg.customEntityFixes || '') : []
         const cardLocks = entityLockMode === 'auto_and_custom' ? (cardSpec.entityLocks || []) : []
@@ -2290,6 +2344,7 @@ export function apply(ctx) {
           toScript,
           mergedEntityRules,
           whitelistRules,
+          protectedEnglish,
         })
         const {
           tier1Total,
@@ -2316,7 +2371,7 @@ export function apply(ctx) {
         const scanVisible = wlMask.text
 
         const { metrics, violations, limits, narrative } = analyze(scanVisible, effectiveLimits)
-        const rawStyleKeys = candidateKeys(scanVisible)
+        const rawStyleKeys = candidateKeys(scanVisible, { englishPolicy, protectedEnglish })
         if (narrative.maxAntithesisIn500 >= 3 && !rawStyleKeys.includes('omitted_antithesis')) {
           rawStyleKeys.push('omitted_antithesis')
         }
@@ -2441,7 +2496,7 @@ export function apply(ctx) {
         const protectMode = cfg.protectDialogue === false
           ? 'off'
           : (cfg.protectDialogue === true ? 'smart' : (cfg.protectDialogue || 'smart'))
-        const semantic = semanticHits(scanVisible, recurringStyleKeys, { mode, protectDialogue: protectMode })
+        const semantic = semanticHits(scanVisible, recurringStyleKeys, { mode, protectDialogue: protectMode, englishPolicy, protectedEnglish })
         if (protectMode !== 'strict' && !semantic.some(s => s.key === 'dialogue_ai_tone')) {
           const dlgFlavor = analyzeDialogueAiFlavor(scanVisible)
           if (dlgFlavor.hasAiFlavor) {
@@ -2568,6 +2623,8 @@ export function apply(ctx) {
             contrastiveExemplars: cfg.contrastiveExemplars !== false,
             bestOfN: cfg.bestOfN || '1',
             hallucinationGuard: cfg.hallucinationGuard || 'strict',
+            englishPolicy,
+            cardEnglishNameCount: (cardSpec.englishNames || []).length,
           },
           violations,
           limits,
@@ -2649,6 +2706,8 @@ export function apply(ctx) {
             maxSegments: cardSpec.limits?.maxSegments,
             whitelist: whitelistRules,
             lexiconLevel: lexiconNeedsRewrite ? (cfg.aiLexiconLevel || 'balanced') : 'off',
+            englishPolicy,
+            protectedEnglish,
           })
 
           // NSFW 安全分流 + 智能對話口癖保護區過濾
@@ -2757,8 +2816,14 @@ export function apply(ctx) {
                 ? await ctx.tavern.versionSignal({ gameId, turn, textVersion: currentVersion }).catch(() => null)
                 : null
               const mergedStyleGuide = [cardSpec.styleGuide, extraStyleCard].filter(Boolean).join('\n\n')
-              const rewriteSystem = buildRewriteSystem(toScript, mergedStyleGuide, cfg.aestheticPrompt || 'deep', modelMeta.family, false)
-              const rewriteSystemBatch = buildRewriteSystem(toScript, mergedStyleGuide, cfg.aestheticPrompt || 'deep', modelMeta.family, true)
+              const activeProtectedEnglish = protectedEnglish.filter((term) => visible.toLowerCase().includes(term.toLowerCase()))
+              const systemProtectedEnglish = activeProtectedEnglish.length > 0
+                ? activeProtectedEnglish
+                : protectedEnglish.slice(0, 24)
+              const sysOpts = { englishPolicy, protectedEnglish: systemProtectedEnglish }
+              const guardCtx = { englishPolicy, protectedEnglish }
+              const rewriteSystem = buildRewriteSystem(toScript, mergedStyleGuide, cfg.aestheticPrompt || 'deep', modelMeta.family, false, sysOpts)
+              const rewriteSystemBatch = buildRewriteSystem(toScript, mergedStyleGuide, cfg.aestheticPrompt || 'deep', modelMeta.family, true, sysOpts)
               const injectedStockCounts = {}
               report.tier2.styleCardUsed = Boolean(extraStyleCard)
               report.features.styleCardTier2Used = Boolean(extraStyleCard)
@@ -2959,7 +3024,7 @@ export function apply(ctx) {
                     throw callErr
                   }
                   const text = cleanModelText(out)
-                  const check = validateTier2Rewrite(seg.content, text, guardLevel)
+                  const check = validateTier2Rewrite(seg.content, text, guardLevel, guardCtx)
                   if (!check.ok) {
                     if (check.reason === 'model-refusal') {
                       seg._refused = true
@@ -2990,7 +3055,7 @@ export function apply(ctx) {
                   const scored = rawCandidates.map((cand, idx) => ({
                     idx,
                     text: cand,
-                    ...scoreRewriteCandidate(seg.content, cand, guardLevel, { injectedStockCounts }),
+                    ...scoreRewriteCandidate(seg.content, cand, guardLevel, { injectedStockCounts, ...guardCtx }),
                   }))
                   const valid = scored.filter((x) => x.ok)
                   if (!valid.length) {
@@ -3021,7 +3086,7 @@ export function apply(ctx) {
                     try {
                       const out2 = await callOnce(retryPrompt, 0.75, false, { isRetry: true })
                       const text2 = cleanModelText(out2)
-                      const check2 = validateTier2Rewrite(seg.content, text2, guardLevel)
+                      const check2 = validateTier2Rewrite(seg.content, text2, guardLevel, guardCtx)
                       if (check2.ok) {
                         const untouched2 = targetSnippets.filter((sp) => text2.includes(sp))
                         if (untouched2.length < untouched.length || (chosenText === origTrim && text2 !== origTrim)) {
@@ -3170,7 +3235,7 @@ export function apply(ctx) {
 
                   const cleaned = cleanModelText(candidateText)
                   if (isMidStream) {
-                    const sc = validateTier2Rewrite(seg.content, cleaned, guardLevel)
+                    const sc = validateTier2Rewrite(seg.content, cleaned, guardLevel, guardCtx)
                     if (!sc.ok) {
                       report.tier2.fallbackSingles += 1
                       report.tier2.timing.earlyDispatches += 1
@@ -3264,8 +3329,8 @@ export function apply(ctx) {
                     if (!rawSeg) continue
                     const cleanedSeg = cleanModelText(rawSeg)
                     const sc = nBatch > 1
-                      ? scoreRewriteCandidate(seg.content, cleanedSeg, guardLevel, { injectedStockCounts })
-                      : { ...validateTier2Rewrite(seg.content, cleanedSeg, guardLevel), score: 0 }
+                      ? scoreRewriteCandidate(seg.content, cleanedSeg, guardLevel, { injectedStockCounts, ...guardCtx })
+                      : { ...validateTier2Rewrite(seg.content, cleanedSeg, guardLevel, guardCtx), score: 0 }
                     if (sc.ok) {
                       candidates.push({
                         idx: cIdx,
@@ -4261,6 +4326,10 @@ export const __test = Object.freeze({
   parseCustomEntityRules,
   extractCardOmissionLocks,
   extractCardProperNouns,
+  extractCardEnglishNames,
+  collectProtectedEnglishTerms,
+  scanStrayEnglish,
+  findDroppedEnglishTerms,
   detectLikelyProperNouns,
   isCooldownExcludedTerm,
   applyEntityLocks,

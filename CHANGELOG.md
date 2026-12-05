@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.43.1
+
+### Fix & Feature：英文人名／專名自動抽取與防音譯守門 (`englishPolicy`) + UI 按鈕文案優化
+- **新增「英文人名／專名保留策略 (`englishPolicy`)」設定項 (`lib/local-rules.mjs` / `lib/char-fixes.mjs` / `index.mjs`)**：
+  - 提供 **`preserve_proper`（預設推薦：保留英文人名與專名）**、**`keep_all`（完全保留英文，停用英文殘留偵測與替換）**、**`strict`（嚴格純中文，僅豁免角色卡／白名單英文名）** 三檔，於「校對設定 → 純本地淨化 🟢」直接可選。
+  - 在 `preserve_proper` 下，`scanStrayEnglish()` 僅捕捉夾雜在中文裡的孤立小寫英文詞（如 `pull`、`nod`）與無空白夾連的英語詞綴洩漏，自動放行首字母大寫英文人名（如 `Harlequin`、`Pierrot`）與大寫縮寫。
+- **角色卡／世界書英文專名自動抽取 (`extractCardEnglishNames`) ＋ 保護匯總 (`collectProtectedEnglishTerms`)**：
+  - 自動從角色卡名稱、設定正文及啟用的世界書條目抽取英文人名／專名（過濾 `HTML`/`SYSTEM`/`NOTE` 等提示詞與標記停用詞），並彙整文風白名單與角色語言基因卡中的英文角色名，於 Tier 1 與 Tier 2 全鏈路豁免。
+- **Tier 2 提示詞邊界與寫回前「英文專名保真守門」(`findDroppedEnglishTerms` / `validateTier2Rewrite`)**：
+  - `buildRewriteSystem()` 明確禁止將英文人名、地名與卡面／白名單英文專名翻譯或音譯為中文，並動態附上本輪出現之受保護英文專名清單。
+  - `validateTier2Rewrite()`（含 `scoreRewriteCandidate()`）新增 `dropped-english-name` 守門：若原文中的英文人名或受保護專名在改寫後憑空消失（例如被偷翻成「哈樂昆／皮埃羅」），直接拒收退回原文。
+- **UI 按鈕文案優化 (`client.js`)**：
+  - 正文末端 `registerMessageAction` 按鈕標籤由「校對」調整為更直覺的「校對結果」。
+
 ## 1.43.0
 
 ### Performance & Feature：Tier 2 零降質並發加速引擎、串流早派發／早停與耗時遙測

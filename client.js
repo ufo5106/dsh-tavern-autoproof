@@ -1,4 +1,4 @@
-// dsh-tavern-autoproof v1.43.0 瀏覽器側模組（澄文 · AutoProof：Tier 2 零降質加速排程與耗時遙測 + 工具殘片守門 + 獨立模型解耦 + 全皮膚自適應高定 UI）
+// dsh-tavern-autoproof v1.43.1 瀏覽器側模組（澄文 · AutoProof：英文專名保護 + Tier 2 零降質加速排程與耗時遙測 + 工具殘片守門 + 獨立模型解耦 + 全皮膚自適應高定 UI）
 window.__ModuleLoader__.load({
   id: 'dsh-tavern-autoproof',
   factory: (require) => {
@@ -689,7 +689,7 @@ window.__ModuleLoader__.load({
         try {
           const payload = {
             format: 'dsh-tavern-autoproof-settings',
-            version: pluginVersion || '1.43.0',
+            version: pluginVersion || '1.43.1',
             exportedAt: new Date().toISOString(),
             settings: draft,
           }

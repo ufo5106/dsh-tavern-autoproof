@@ -2583,3 +2583,194 @@ test('v1.42.0 模組拆分、版本號單一來源、統一 Tier 1 管線與 tur
   assert.equal(rpt.features.turnSectionBudget, 2200)
   dispose()
 })
+
+test('v1.43.1 英文專名保護與 englishPolicy 策略（防止 Harlequin/Pierrot 被音譯為中文）', async () => {
+  const {
+    extractCardEnglishNames,
+    collectProtectedEnglishTerms,
+    scanStrayEnglish,
+    findDroppedEnglishTerms,
+    semanticHits,
+    applyCharFixes,
+    buildRewriteSystem,
+    validateTier2Rewrite,
+    scoreRewriteCandidate,
+    normalizeSettings,
+  } = __test
+
+  assert.equal(normalizeSettings({}).englishPolicy, 'preserve_proper')
+  assert.equal(normalizeSettings({ englishPolicy: 'keep_all' }).englishPolicy, 'keep_all')
+
+  // 1. 自動從角色卡與世界書抽取英文專名並排除 HTML / 提示詞停用詞
+  const cardNames = extractCardEnglishNames({
+    name: 'Harlequin & Pierrot',
+    description: '<div class="note">System Note: Harlequin 與 Pierrot 在 Fontaine 的馬戲團演出。HTML JSON API</div>',
+    character_book: {
+      entries: [
+        { enabled: true, name: 'Pierrot', keys: ['Pierrot', 'Columbina'], content: 'Columbina 常與 Harlequin 同台。' },
+        { enabled: false, name: 'DisabledNpc', keys: ['DisabledNpc'], content: 'DisabledNpc should be skipped.' },
+      ],
+    },
+  })
+  assert.ok(cardNames.includes('Harlequin'))
+  assert.ok(cardNames.includes('Pierrot'))
+  assert.ok(cardNames.includes('Columbina'))
+  assert.ok(cardNames.includes('Fontaine'))
+  assert.ok(!cardNames.includes('HTML'))
+  assert.ok(!cardNames.includes('System'))
+  assert.ok(!cardNames.includes('Note'))
+  assert.ok(!cardNames.includes('DisabledNpc'))
+
+  const protectedList = collectProtectedEnglishTerms({
+    cardEnglishNames: cardNames,
+    styleWhitelist: 'Doctor\nregex:/\\b[A-Z]{2}\\b/',
+    characterVoices: 'Venti | 語氣=輕快',
+  })
+  assert.ok(protectedList.includes('Doctor'))
+  assert.ok(protectedList.includes('Venti'))
+
+  // 2. scanStrayEnglish & semanticHits：區分英文人名與孤立殘留英文詞
+  const properSample = '你往两人中间一站，一手朝 Harlequin 压了压，一手虚虚挡在 Pierrot 身前。两个都比高你一头的人同时顿住了。'
+  const gluedProperSample = '你往兩人中間一站，一手朝Harlequin壓了壓，一手虛虛擋在Pierrot身前。'
+  assert.equal(scanStrayEnglish(properSample, { englishPolicy: 'preserve_proper' }).count, 0)
+  assert.equal(scanStrayEnglish(gluedProperSample, { englishPolicy: 'preserve_proper' }).count, 0)
+  assert.equal(semanticHits(properSample, [], { mode: 'aggressive', englishPolicy: 'preserve_proper' }).some(h => h.key === 'stray_english'), false)
+
+  // 孤立小寫英文詞與無空白詞綴洩漏詞仍應命中 stray_english
+  assert.equal(scanStrayEnglish('有一股極細的pull拉著她。', { englishPolicy: 'preserve_proper' }).count, 1)
+  assert.equal(scanStrayEnglish('他輕輕 nod 了一下。', { englishPolicy: 'preserve_proper' }).count, 1)
+  assert.equal(scanStrayEnglish('口開到岐山Unmounted的殿前。', { englishPolicy: 'preserve_proper' }).count, 1)
+
+  // keep_all：全面放行並停用 Tier 1 英文詞替換，但仍修正繁簡/錯字
+  assert.equal(scanStrayEnglish('有一股極細的pull拉動她。', { englishPolicy: 'keep_all' }).count, 0)
+  const keepAllChar = applyCharFixes('有一股极细的pull拉动她。', { toScript: 'trad', englishPolicy: 'keep_all' })
+  assert.equal(keepAllChar.text, '有一股極細的pull拉動她。')
+
+  // strict：嚴格檢查非保護英文，但角色卡／白名單登記專名仍豁免
+  assert.equal(scanStrayEnglish(properSample, { englishPolicy: 'strict', protectedEnglish: ['Harlequin', 'Pierrot'] }).count, 0)
+  assert.equal(scanStrayEnglish(properSample, { englishPolicy: 'strict', protectedEnglish: [] }).count, 2)
+
+  // 3. buildRewriteSystem：提示詞明確禁止翻譯英文專名並附名單
+  const sysPreserve = buildRewriteSystem('trad', '', 'deep', '', false, {
+    englishPolicy: 'preserve_proper',
+    protectedEnglish: ['Harlequin', 'Pierrot'],
+  })
+  assert.ok(sysPreserve.includes('嚴禁將英文人名'))
+  assert.ok(sysPreserve.includes('Harlequin、Pierrot'))
+  const sysKeepAll = buildRewriteSystem('trad', '', 'deep', '', false, { englishPolicy: 'keep_all' })
+  assert.ok(sysKeepAll.includes('嚴禁將英文翻譯或音譯為中文'))
+
+  // 4. validateTier2Rewrite & scoreRewriteCandidate：寫回前英文專名保真守門
+  const translatedBad = '你往两人中间一站，一手朝哈乐昆压了压，一手虚虚挡在皮埃罗身前。两个都比高你一头的人同时顿住了。'
+  assert.deepEqual(findDroppedEnglishTerms(properSample, translatedBad, { englishPolicy: 'preserve_proper', protectedEnglish: ['Harlequin', 'Pierrot'] }), ['Harlequin', 'Pierrot'])
+  const rejectRes = validateTier2Rewrite(properSample, translatedBad, 'strict', { englishPolicy: 'preserve_proper', protectedEnglish: ['Harlequin', 'Pierrot'] })
+  assert.equal(rejectRes.ok, false)
+  assert.equal(rejectRes.reason, 'dropped-english-name:Harlequin')
+  const scoreReject = scoreRewriteCandidate(properSample, translatedBad, 'strict', { englishPolicy: 'preserve_proper', protectedEnglish: ['Harlequin', 'Pierrot'] })
+  assert.equal(scoreReject.ok, false)
+  assert.equal(scoreReject.reason, 'dropped-english-name:Harlequin')
+
+  // 保留英文人名只修 AI 腔應通過驗收
+  const origWithTell = '這不是他的錯，而是 Harlequin 自己選的路，一旁的 Pierrot 點了點頭。'
+  const goodRewrite = '這是 Harlequin 自己選的路，一旁的 Pierrot 沒說什麼。'
+  assert.equal(validateTier2Rewrite(origWithTell, goodRewrite, 'strict', { englishPolicy: 'preserve_proper', protectedEnglish: ['Harlequin', 'Pierrot'] }).ok, true)
+
+  // 允許修復意外夾連的漏翻詞（如 Unmounted）不誤殺
+  assert.equal(validateTier2Rewrite('口開到岐山Unmounted的殿前。', '口開到岐山荒廢的殿前。', 'strict', { englishPolicy: 'preserve_proper', protectedEnglish: ['Harlequin', 'Pierrot'] }).ok, true)
+
+  // 5. 端到端 proofTurn：純英文名段落不送 Tier 2；帶其他 AI 腔且模型偷翻英文名時被守門攔截保留原文
+  {
+    const handlers = new Map()
+    let curText = properSample
+    let curVer = 'v1'
+    let llmCalls = 0
+    const dispose1 = apply({
+      _disableLog: true,
+      llm: {
+        async prepareCall() {
+          llmCalls += 1
+          return { config: {}, async *stream() {} }
+        },
+      },
+      tavern: {
+        apiVersion: 11,
+        gameSettings() {},
+        turnSection() {},
+        onTurnSettled() {},
+        onTimelineChanged() {},
+        onGameRemoved() {},
+        handle(name, fn) { handlers.set(name, fn) },
+        async backgroundModel() { return { provider: 'mock', model: 'glm-5.3-flash' } },
+        async getGameSettings() {
+          return { enabled: true, tier2: true, mode: 'standard', script: 'simp', englishPolicy: 'preserve_proper' }
+        },
+        async getCard() {
+          return { name: 'Harlequin & Pierrot', description: 'Harlequin and Pierrot.' }
+        },
+        async getTurnState() { return { turn: 1 } },
+        async getTurn({ turn }) { return { turn, textVersion: curVer, rawText: curText } },
+        async readTurnData() { return null },
+        async saveTurnData() {},
+        async editTurn({ text }) { curText = text; curVer = 'v2'; return { textVersion: curVer, text } },
+      },
+    })
+    const rpt1 = await handlers.get('dsh-tavern-autoproof/proof')({ gameId: 'g-en-1', turn: 1 })
+    assert.equal(llmCalls, 0)
+    assert.equal(rpt1.tier2.ran, false)
+    assert.equal(rpt1.tier2.segments, 0)
+    assert.equal(curText, properSample)
+    dispose1()
+  }
+
+  {
+    const handlers = new Map()
+    const origLine = '这不是他的错，而是 Harlequin 自己挑的路，一旁的 Pierrot 站在门口没有动。'
+    let curText = origLine
+    let curVer = 'v1'
+    const seenSystems = []
+    const dispose2 = apply({
+      _disableLog: true,
+      llm: {
+        async prepareCall() {
+          return {
+            config: {},
+            async *stream(req) {
+              seenSystems.push(req.system || '')
+              yield {
+                type: 'text-delta',
+                text: '这是哈乐昆自己挑的路，一旁的皮埃罗站在门口没有动。',
+              }
+            },
+          }
+        },
+      },
+      tavern: {
+        apiVersion: 11,
+        gameSettings() {},
+        turnSection() {},
+        onTurnSettled() {},
+        onTimelineChanged() {},
+        onGameRemoved() {},
+        handle(name, fn) { handlers.set(name, fn) },
+        async backgroundModel() { return { provider: 'mock', model: 'glm-5.3-flash' } },
+        async getGameSettings() {
+          return { enabled: true, tier2: true, tier2BatchMode: 'single', mode: 'standard', script: 'simp', englishPolicy: 'preserve_proper' }
+        },
+        async getCard() {
+          return { name: 'Harlequin & Pierrot', description: 'Harlequin and Pierrot.' }
+        },
+        async getTurnState() { return { turn: 1 } },
+        async getTurn({ turn }) { return { turn, textVersion: curVer, rawText: curText } },
+        async readTurnData() { return null },
+        async saveTurnData() {},
+        async editTurn({ text }) { curText = text; curVer = 'v2'; return { textVersion: curVer, text } },
+      },
+    })
+    const rpt2 = await handlers.get('dsh-tavern-autoproof/proof')({ gameId: 'g-en-2', turn: 1 })
+    assert.ok(seenSystems.some(s => s.includes('Harlequin') && s.includes('Pierrot')))
+    assert.ok(rpt2.tier2.guardRejected >= 1)
+    assert.equal(curText, origLine)
+    assert.ok(curText.includes('Harlequin') && curText.includes('Pierrot'))
+    dispose2()
+  }
+})
