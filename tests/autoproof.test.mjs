@@ -2785,23 +2785,23 @@ test('v1.44.0 全書高頻角色排行與多角色語言基因擴容（優先常
     normalizeSettings,
   } = __test
 
-  // 1. 構造多章節長篇語料（>6000 字）：12 位常駐角色（含 藍忘機/忘機 簡稱合併 + Harlequin/Pierrot）+ 4 位單段龍套 + 非人名陷阱
+  // 1. 構造多章節長篇語料（>6000 字）：12 位常駐角色（含 林清遠/清遠 簡稱合併 + Arthur/Elena）+ 4 位單段龍套 + 非人名陷阱
   const recurringNames = [
-    '藍忘機', '魏無羨', '江澄', '金光瑤', '藍曦臣', '溫寧',
-    '聶懷桑', '曉星塵', '薛洋', '江厭離', 'Harlequin', 'Pierrot',
+    '林清遠', '沈無塵', '蘇禾', '顧長安', '許昭', '周敘',
+    '陸鳴', '唐知微', '葉青舟', '謝懷安', 'Arthur', 'Elena',
   ]
   const chapters = []
   for (let ch = 1; ch <= 8; ch++) {
     const lines = [`第${ch}章 長夜議事`]
     for (let r = 0; r < recurringNames.length; r++) {
       const nm = recurringNames[r]
-      // 讓前幾位登場與對白更密集，並在第 2/4/6 章加入「忘機」簡稱測試歸併
+      // 讓前幾位登場與對白更密集，並在第 2/4/6 章加入「清遠」簡稱測試歸併
       const repeats = r < 4 ? 3 : 2
       for (let k = 0; k < repeats; k++) {
         lines.push(`${nm}說道：「第${ch}章關於此事還需從長計議，各自穩住陣腳便是。」`)
       }
-      if (nm === '藍忘機' && ch % 2 === 0) {
-        lines.push('忘機低聲道：「兄長，此事我自有分寸。」')
+      if (nm === '林清遠' && ch % 2 === 0) {
+        lines.push('清遠低聲道：「兄長，此事我自有分寸。」')
       }
     }
     // 插入非人名對白陷阱
@@ -2826,18 +2826,18 @@ test('v1.44.0 全書高頻角色排行與多角色語言基因擴容（優先常
   for (const nm of recurringNames) {
     assert.ok(rankedNames.includes(nm), `高頻常駐角色 ${nm} 應進入排行`)
   }
-  assert.ok(!rankedNames.includes('忘機'), '2 字簡稱「忘機」應歸併進「藍忘機」')
+  assert.ok(!rankedNames.includes('清遠'), '2 字簡稱「清遠」應歸併進「林清遠」')
   for (const trap of ['眾人', '少年', '忽然', '冷笑']) {
     assert.ok(!rankedNames.includes(trap), `非人名陷阱「${trap}」不應入榜`)
   }
   for (const cameo of ['客串甲', '客串乙', '客串丙', '客串丁']) {
     assert.ok(!rankedNames.includes(cameo), `單章客串龍套「${cameo}」應被濾除`)
   }
-  const lan = ranked.find((r) => r.name === '藍忘機')
-  assert.ok(lan && lan.dialogueCount >= 28 && lan.samples.length >= 1)
+  const lin = ranked.find((r) => r.name === '林清遠')
+  assert.ok(lin && lin.dialogueCount >= 28 && lin.samples.length >= 1)
   const promptBlock = formatFrequentCharactersForPrompt(ranked)
   assert.ok(promptBlock.includes('【全書高頻出場角色排行與代表對白'))
-  assert.ok(promptBlock.includes('藍忘機'))
+  assert.ok(promptBlock.includes('林清遠'))
 
   // 2. parseCharacterVoices (<=20)、serializeCharacterVoices (<=16)、characterVoices maxLen (<=4000)
   const twentyLines = Array.from({ length: 22 }, (_, i) => `角色${i + 1} | 語氣=沉穩第${i + 1}式 | 口頭禪=嗯${i + 1}`).join('\n')
@@ -2923,8 +2923,8 @@ test('v1.44.0 全書高頻角色排行與多角色語言基因擴容（優先常
   assert.equal(ext.characterVoicesCount, 12)
   const outVoiceNames = parseCharacterVoices(ext.characterVoicesText).map((v) => v.name)
   assert.equal(outVoiceNames.length, 12)
-  // 最前 4 位高頻（藍忘機/魏無羨/江澄/金光瑤）應排在原本倒序最前面、實則頻率較低的 Pierrot 前面
-  assert.ok(outVoiceNames.indexOf('藍忘機') < outVoiceNames.indexOf('Pierrot'))
-  assert.ok(outVoiceNames.indexOf('魏無羨') < outVoiceNames.indexOf('Pierrot'))
+  // 最前 4 位高頻（林清遠/沈無塵/蘇禾/顧長安）應排在原本倒序最前面、實則頻率較低的 Elena 前面
+  assert.ok(outVoiceNames.indexOf('林清遠') < outVoiceNames.indexOf('Elena'))
+  assert.ok(outVoiceNames.indexOf('沈無塵') < outVoiceNames.indexOf('Elena'))
   dispose()
 })
