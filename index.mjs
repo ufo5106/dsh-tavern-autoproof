@@ -38,6 +38,8 @@ import {
   applyEntityLocks,
   detectInfoDumpDialogue,
   analyzeAndSampleNovel,
+  rankFrequentDialogueCharacters,
+  formatFrequentCharactersForPrompt,
   analyzeDialogueAiFlavor,
   CONFUSABLE_CHARS,
   calcBigramJaccard,
@@ -149,9 +151,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 export const PLUGIN_VERSION = (() => {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'))
-    return String(pkg?.version || '1.43.1').trim()
+    return String(pkg?.version || '1.44.0').trim()
   } catch {
-    return '1.43.1'
+    return '1.44.0'
   }
 })()
 const LOG_PATH = path.join(__dirname, 'proof.log')
@@ -2123,7 +2125,7 @@ export function apply(ctx) {
     track(ctx.tavern.turnSection({
       name: 'autoproof-habit-guard',
       position: 'after',
-      async text({ gameId }) {
+      async text({ gameId, input = '' }) {
         try {
           const cfg = await getEffectiveSettings(gameId)
           if (cfg.enabled === false) return ''
@@ -2137,7 +2139,12 @@ export function apply(ctx) {
             ? rotateSampleAnchors(anchorsPool, { offset: rotOffset, limit: 2, sceneHint: lastSceneKind })
             : { selected: [], total: 0, matchedScene: '', matchedCount: 0 }
           const voiceProfiles = parseCharacterVoices(cfg.characterVoices || '')
-          const voiceBlock = formatVoiceInjectionBlock(voiceProfiles)
+          const lastTurn = history.length ? Number(history[history.length - 1]?.turn) : 0
+          const lastTurnText = (gameId && Number.isInteger(lastTurn) && lastTurn > 0)
+            ? String(snapshots.get(`${gameId}:${lastTurn}`)?.originalRaw || '').slice(-1600)
+            : ''
+          const activeVoiceText = [String(input || ''), lastTurnText].filter(Boolean).join('\n')
+          const voiceBlock = formatVoiceInjectionBlock(voiceProfiles, { maxItems: 10, activeText: activeVoiceText })
           const verbalizedSampling = Boolean(cfg.verbalizedSampling)
           const ugMode = cfg.utteranceGate || 'adaptive'
           const recentInfoDump = history.slice(-2).some(h => (h.structuralFlags || []).includes('info_dump_dialogue'))
@@ -4143,7 +4150,7 @@ export function apply(ctx) {
     return { ok: true, settings: effective, storage: await getStorageStatus() }
   }))
 
-  track(ctx.tavern.handle('dsh-tavern-autoproof/extract-style', async ({ gameId, sampleText = '', bookStatsSummary = '', fileName = '' } = {}) => {
+  track(ctx.tavern.handle('dsh-tavern-autoproof/extract-style', async ({ gameId, sampleText = '', bookStatsSummary = '', fileName = '', characterCandidates = '' } = {}) => {
     const raw = String(sampleText || '').trim()
     if (raw.length < 30) return { ok: false, error: '請貼上至少 30 字的小說或對話範文，或上傳 .txt / .md 小說檔。' }
     const llm = ctx.llm || (typeof ctx.get === 'function' ? ctx.get('llm') : null)
@@ -4160,15 +4167,33 @@ export function apply(ctx) {
 
     const preSampled = raw.startsWith('【客觀語言指紋')
     const analyzed = preSampled
-      ? { statsSummary: String(bookStatsSummary || '').trim(), excerpt: raw.slice(0, 5600) }
-      : analyzeAndSampleNovel(raw, { maxTotalChars: 5200, sliceCount: 6 })
+      ? { statsSummary: String(bookStatsSummary || '').trim(), excerpt: raw.slice(0, 6400) }
+      : analyzeAndSampleNovel(raw, { maxTotalChars: 6000, sliceCount: 6 })
     const statsBlock = String(bookStatsSummary || analyzed.statsSummary || '').trim()
+
+    let freqCandidatesBlock = ''
+    let rankedOrder = []
+    const clientFreqText = String(characterCandidates || '').trim()
+    if (clientFreqText) {
+      freqCandidatesBlock = clientFreqText.slice(0, 4200)
+      for (const ln of freqCandidatesBlock.split(/\r?\n/)) {
+        const mm = ln.match(/^\d+\.\s*([^\s（(｜|]+)/)
+        if (mm && mm[1]) rankedOrder.push(mm[1].trim())
+      }
+    } else {
+      const ranked = rankFrequentDialogueCharacters(raw, {
+        maxCharacters: 16,
+        knownNames: [...(cardSpec.properNouns || []), ...(cardSpec.englishNames || [])],
+      })
+      rankedOrder = ranked.map((r) => r.name)
+      freqCandidatesBlock = formatFrequentCharactersForPrompt(ranked, { maxChars: 3600 })
+    }
 
     const voiceSchemaHint = toScript === 'simp'
       ? '角色名 | 语气=10~25字说话节奏/性格 | 口头禅=词1,词2 | 绝不说=违和AI腔或禁词1,词2'
       : '角色名 | 語氣=10~25字說話節奏/性格 | 口頭禪=詞1,詞2 | 絕不說=違和AI腔或禁詞1,詞2'
     const system = [
-      '你是小說文體與人物語氣分析專家。請綜合「客觀語言統計指紋」與「小說範文」，一次萃取兩部分內容，並嚴格使用以下兩個區塊標記輸出：',
+      '你是小說文體與人物語氣分析專家。請綜合「客觀語言統計指紋」、「全書高頻出場角色排行」與「小說範文」，一次萃取兩部分內容，並嚴格使用以下兩個區塊標記輸出：',
       scriptHint,
       '',
       '===STYLE_CARD===',
@@ -4178,11 +4203,12 @@ export function apply(ctx) {
       '嚴格禁止在 ===STYLE_CARD=== 中出現原作人名、地名、書名或組織，也不要寫「不准/禁止/不要」負面清單。',
       '',
       '===CHARACTER_VOICES===',
-      `若範文中出現有明確角色名的對話與性格差異，請列出最多 6 位關鍵角色，每行 1 位，嚴格使用格式：${voiceSchemaHint}（某一欄位空白可省略該小項，切勿虛構角色或編造書中不存在的角色）；若範文無人名對白或無法分辨角色，請只輸出 NONE。`,
+      `若提供了「全書高頻出場角色排行與代表對白」或範文中有明確具名角色的對白，請**嚴格依全書出場頻率由高到低優先順序**列出最多 **14 位**主要／高頻常駐角色（優先覆蓋前 10～14 位有明確說話特徵的常駐主角與重要配角，**嚴禁把只在單一段落客串的一閃而過龍套充數，更切勿虛構書中不存在的角色**；若書中具名有對白角色不足 14 位則有幾位寫幾位）。每行 1 位，嚴格使用格式：${voiceSchemaHint}（某一欄位空白可省略該小項）；若範文完全無人名對白或無法分辨角色，請只輸出 NONE。`,
     ].join('\n')
     const userPrompt = [
       fileName ? `【檔案參考】${String(fileName).slice(0, 80)}` : '',
       statsBlock && !analyzed.excerpt.startsWith('【客觀語言指紋') ? statsBlock : '',
+      freqCandidatesBlock,
       `【範文樣本】\n${analyzed.excerpt}`,
     ].filter(Boolean).join('\n\n')
     try {
@@ -4194,7 +4220,7 @@ export function apply(ctx) {
         system,
         user: userPrompt,
         sessionId: gameId,
-        timeoutMs: 90000,
+        timeoutMs: 120000,
       })
       const { styleRaw, voiceRaw } = splitExtractStyleSections(out)
       let cleaned = cleanModelText(styleRaw).slice(0, 1200)
@@ -4211,7 +4237,23 @@ export function apply(ctx) {
       if (voiceRaw) {
         const fixedVoiceRaw = applyCharFixes(voiceRaw, { enablePhrases: true, toScript }).text
         const parsedVoices = parseCharacterVoices(fixedVoiceRaw)
-        characterVoicesText = serializeCharacterVoices(parsedVoices, toScript)
+        let sortedVoices = parsedVoices
+        if (rankedOrder.length > 0 && parsedVoices.length > 1) {
+          const rankMap = new Map()
+          rankedOrder.forEach((n, idx) => {
+            const k = String(n || '').trim().toLowerCase()
+            if (k && !rankMap.has(k)) rankMap.set(k, idx)
+          })
+          sortedVoices = parsedVoices
+            .map((vp, origIdx) => {
+              const key = String(vp?.name || '').trim().toLowerCase()
+              const rIdx = rankMap.has(key) ? rankMap.get(key) : 9999
+              return { vp, rIdx, origIdx }
+            })
+            .sort((a, b) => a.rIdx - b.rIdx || a.origIdx - b.origIdx)
+            .map((x) => x.vp)
+        }
+        characterVoicesText = serializeCharacterVoices(sortedVoices, toScript, 16)
         characterVoicesCount = parseCharacterVoices(characterVoicesText).length
       }
       const autoAnchors = extractStyleAnchorsFromText(raw, { maxAnchors: 6, tagScene: true })
@@ -4225,6 +4267,7 @@ export function apply(ctx) {
         styleCardChars: cleaned.length,
         anchorsCount: autoAnchors.length,
         characterVoicesCount,
+        rankedCandidatesCount: rankedOrder.length,
         ok: true,
       })
       return {
@@ -4234,6 +4277,7 @@ export function apply(ctx) {
         anchorsCount: autoAnchors.length,
         characterVoicesText,
         characterVoicesCount,
+        rankedCharacters: rankedOrder.slice(0, 16),
         statsSummary: statsBlock,
         toScript,
       }
@@ -4335,6 +4379,8 @@ export const __test = Object.freeze({
   applyEntityLocks,
   detectInfoDumpDialogue,
   analyzeAndSampleNovel,
+  rankFrequentDialogueCharacters,
+  formatFrequentCharactersForPrompt,
   analyzeDialogueAiFlavor,
   CONFUSABLE_CHARS,
   calcBigramJaccard,

@@ -1,4 +1,4 @@
-// dsh-tavern-autoproof v1.43.1 瀏覽器側模組（澄文 · AutoProof：英文專名保護 + Tier 2 零降質加速排程與耗時遙測 + 工具殘片守門 + 獨立模型解耦 + 全皮膚自適應高定 UI）
+// dsh-tavern-autoproof v1.44.0 瀏覽器側模組（澄文 · AutoProof：全書高頻角色排行與多角色語言基因擴容 + 英文專名保護 + Tier 2 零降質加速排程 + 全皮膚自適應高定 UI）
 window.__ModuleLoader__.load({
   id: 'dsh-tavern-autoproof',
   factory: (require) => {
@@ -365,10 +365,141 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function rankFrequentCharactersInBrowser(src) {
+      if (!src) return { block: '', count: 0 }
+      const NON_NAMES = new Set([
+        '眾人', '众人', '大家', '旁人', '來人', '来人', '對方', '对方', '兩人', '两人', '二人', '三人', '幾人', '几人',
+        '聲音', '声音', '語氣', '语气', '神色', '表情', '眼神', '目光', '心裡', '心里', '心中',
+        '忽然', '突然', '連忙', '连忙', '趕緊', '赶紧', '急忙', '不禁', '頓時', '顿时', '片刻',
+        '此時', '此时', '這時', '这时', '那時', '那时', '隨即', '随即', '接著', '接着', '然後', '然后', '於是', '于是',
+        '不過', '不过', '然而', '可是', '但是', '雖然', '虽然', '如果', '畢竟', '毕竟', '其實', '其实', '原來', '原来',
+        '果然', '顯然', '显然', '終於', '终于', '剛剛', '刚刚', '已經', '已经', '甚至', '幾乎', '几乎', '大概', '也許', '也许', '或許', '或许',
+        '話音', '话音', '說罷', '说罢', '說完', '说完', '聽罷', '听罢', '聽完', '听完', '聞言', '闻言', '見狀', '见状',
+        '抬頭', '抬头', '低頭', '低头', '轉頭', '转头', '回頭', '回头', '點頭', '点头', '搖頭', '摇头', '皺眉', '皱眉', '挑眉',
+        '冷笑', '微笑', '輕笑', '轻笑', '苦笑', '大笑', '一笑', '嘆氣', '叹气', '開口', '开口',
+        '低聲', '低声', '輕聲', '轻声', '沉聲', '沉声', '大聲', '大声', '小聲', '小声',
+        '淡淡', '冷冷', '緩緩', '缓缓', '慢慢', '輕輕', '轻轻', '微微', '靜靜', '静静', '默默', '暗暗',
+        '一個', '一个', '兩個', '两个', '幾個', '几个', '一些', '一點', '一点', '一聲', '一声', '一句', '一旁', '一邊', '一边',
+        '身後', '身后', '身旁', '眼前', '面前', '耳邊', '耳边', '口中', '嘴裡', '嘴里', '手中', '手裡', '手里',
+        '心道', '暗道', '自語', '自语', '低語', '低语', '喃喃',
+        '少年', '少女', '男子', '女子', '男人', '女人', '老人', '老者', '青年', '中年',
+        '黑衣', '白衣', '青衣', '紅衣', '红衣', '侍女', '丫鬟', '小廝', '小厮', '夥計', '伙计', '掌櫃', '掌柜',
+        '路人', '弟子', '護衛', '护卫', '侍衛', '侍卫', '士兵', '管家', '僕人', '仆人',
+        '長老', '长老', '宗主', '家主', '門主', '门主', '師父', '师父', '師尊', '师尊', '老師', '老师', '同學', '同学',
+        '隊長', '队长', '教練', '教练', '記者', '记者', '解說', '解说', '主持人',
+      ])
+      const EN_STOP = new Set([
+        'THE', 'AND', 'FOR', 'WITH', 'FROM', 'THAT', 'THIS', 'YOU', 'YOUR', 'NOT', 'ARE', 'WAS', 'WERE',
+        'WILL', 'MUST', 'NEVER', 'ALWAYS', 'ONLY', 'WHEN', 'WHERE', 'WHAT', 'WHO', 'HOW', 'WHY',
+        'NOTE', 'RULE', 'SYSTEM', 'USER', 'PROMPT', 'HTML', 'CSS', 'JSON', 'XML', 'AI', 'LLM', 'NPC',
+      ])
+      const PARTICLE_RE = /[我你他她它咱誰谁這这那每各某什怎哪的了著着過过是在和與与及或把被讓让給给對对於于其所以但而卻却只便就才又也還还很太最更都已將将沒没]/
+      const LEAD_RE = /^[一二三四五六七八九十百千萬兩半每各幾多最更太很卻又也還再忽突趕急微輕淡緩慢靜默暗說問笑喊叫罵嘆看盯望聽]/
+      const TRAIL_RE = /[說说道問问笑喊叫罵骂嘆叹看盯望聽听走跑站坐躺起落推拉伸抬低轉转回點点搖摇皺皱咬抿哼咳喘哭怒驚惊愣怔頓顿停忙急輕轻冷淡慢緩缓微靜静默暗連连趕赶忽突]$/
+      const isValid = (raw) => {
+        const w = String(raw || '').trim()
+        if (!w || w.length < 2) return ''
+        if (/^[A-Za-z]/.test(w)) {
+          if (!/^[A-Z][a-zA-Z'-]{1,18}$/.test(w)) return ''
+          return EN_STOP.has(w.toUpperCase()) ? '' : w
+        }
+        if (!/^[\u4e00-\u9fff]{2,4}$/.test(w)) return ''
+        if (NON_NAMES.has(w) || PARTICLE_RE.test(w) || LEAD_RE.test(w) || TRAIL_RE.test(w)) return ''
+        return w
+      }
+      const chunks = []
+      if (src.length <= 600000) {
+        const segLen = Math.max(1, Math.ceil(src.length / 12))
+        for (let s = 0; s < 12; s++) {
+          const start = s * segLen
+          if (start >= src.length) break
+          chunks.push({ segIdx: s, text: src.slice(start, start + segLen) })
+        }
+      } else {
+        for (let i = 0; i < 24; i++) {
+          const start = Math.max(0, Math.min(src.length - 18000, Math.floor(src.length * (0.02 + (0.96 / 23) * i))))
+          chunks.push({ segIdx: Math.min(11, Math.floor((i / 24) * 12)), text: src.slice(start, start + 18000) })
+        }
+      }
+      const VERBS = '冷笑道|微笑道|輕笑道|轻笑道|苦笑道|大笑道|笑道|低聲道|低声道|輕聲道|轻声道|沉聲道|沉声道|淡淡道|嘆道|叹道|問道|问道|說道|说道|喊道|哼道|應道|应道|回道|開口道|开口道|冷冷道|慢悠悠道|急道|怒道|叫道|罵道|骂道|嚷道|嘟囔道|咕噥道|咕哝道|反問道|反问道|追問道|追问道|插嘴道|接話道|接话道|點頭道|点头道|搖頭道|摇头道|皺眉道|皱眉道|挑眉道|嘆氣道|叹气道|開口說|开口说|低聲說|低声说|輕聲說|轻声说|笑著說|笑着说|冷冷說|冷冷说|淡淡說|淡淡说|忙說|忙说|急說|急说|說|说|道|問|问|答|回|喊|嚷|叫|罵|骂|喝|嘆|叹|哼|笑|嘟囔|咕噥|咕哝|反問|反问|追問|追问|插嘴|接話|接话|低聲|低声|輕聲|轻声|沉聲|沉声|開口|开口|提醒|打斷|打断|補了一句|补了一句|接了一句|回了一句'
+      const PVERBS = '冷笑|微笑|輕笑|轻笑|苦笑|笑|低聲|低声|輕聲|轻声|沉聲|沉声|淡淡|冷冷|說|说|道|問|问|答|回|喊|嘆|叹|哼|開口|开口'
+      const NAME_PAT = '([A-Z][a-zA-Z\'-]{1,18}|[\\u4e00-\\u9fff]{2,4}?)'
+      const preRe = new RegExp(`(?:^|[\\n。！？!?…；;：:，,「」『』“”"\\s])${NAME_PAT}(?:${VERBS})[：:，,]?\\s*([「『“"][^」』”"\\n]{2,140}[」』”"])`, 'g')
+      const postRe = new RegExp(`([「『“"][^」』”"\\n]{2,140}[」』”"])[ \\t]*${NAME_PAT}(?:${PVERBS})`, 'g')
+      const colRe = new RegExp(`(?:^|\\n)\\s*${NAME_PAT}\\s*[：:]\\s*([「『“"][^」』”"\\n]{2,140}[」』”"])`, 'g')
+      const stats = new Map()
+      const hit = (rawName, quote, segIdx) => {
+        const name = isValid(rawName)
+        if (!name) return
+        if (!stats.has(name)) stats.set(name, { name, dialogueCount: 0, segs: new Set(), samples: [], sampleSegs: new Set() })
+        const e = stats.get(name)
+        e.dialogueCount += 1
+        e.segs.add(segIdx)
+        const q = String(quote || '').replace(/\s+/g, ' ').trim().slice(0, 120)
+        if (q && e.samples.length < 2 && (e.samples.length === 0 || (!e.sampleSegs.has(segIdx) && e.samples[0] !== q))) {
+          e.samples.push(q)
+          e.sampleSegs.add(segIdx)
+        }
+      }
+      for (const ch of chunks) {
+        let m
+        preRe.lastIndex = 0
+        while ((m = preRe.exec(ch.text)) !== null) hit(m[1], m[2], ch.segIdx)
+        postRe.lastIndex = 0
+        while ((m = postRe.exec(ch.text)) !== null) hit(m[2], m[1], ch.segIdx)
+        colRe.lastIndex = 0
+        while ((m = colRe.exec(ch.text)) !== null) hit(m[1], m[2], ch.segIdx)
+      }
+      const cjkLong = Array.from(stats.values()).filter((e) => /^[\u4e00-\u9fff]{3,4}$/.test(e.name)).sort((a, b) => b.name.length - a.name.length || b.dialogueCount - a.dialogueCount)
+      const cjkShort = Array.from(stats.values()).filter((e) => /^[\u4e00-\u9fff]{2}$/.test(e.name))
+      for (const sh of cjkShort) {
+        const parent = cjkLong.find((lg) => lg.name.includes(sh.name) && lg.dialogueCount >= Math.max(2, sh.dialogueCount * 0.25))
+        if (!parent) continue
+        parent.dialogueCount += sh.dialogueCount
+        for (const s of sh.segs) parent.segs.add(s)
+        for (const smp of sh.samples) if (parent.samples.length < 2 && !parent.samples.includes(smp)) parent.samples.push(smp)
+        stats.delete(sh.name)
+      }
+      const prelim = Array.from(stats.values()).sort((a, b) => b.dialogueCount - a.dialogueCount || b.segs.size - a.segs.size).slice(0, 48)
+      const isLong = src.length >= 6000
+      const ranked = []
+      for (const item of prelim) {
+        const esc = item.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        const re = /^[A-Za-z]/.test(item.name) ? new RegExp(`(?<![A-Za-z0-9])${esc}(?![A-Za-z0-9])`, 'g') : new RegExp(esc, 'g')
+        let mentionCount = 0
+        const spreadSegs = new Set(item.segs)
+        for (const ch of chunks) {
+          const mm = ch.text.match(re)
+          if (mm && mm.length) {
+            mentionCount += mm.length
+            spreadSegs.add(ch.segIdx)
+          }
+        }
+        const spreadCount = spreadSegs.size
+        if (isLong && !(item.dialogueCount >= 2 || (item.dialogueCount >= 1 && mentionCount >= 6 && spreadCount >= 2))) continue
+        const score = item.dialogueCount * 3 + Math.min(mentionCount, item.dialogueCount * 5 + 40) + spreadCount * 12
+        ranked.push({ name: item.name, dialogueCount: item.dialogueCount, mentionCount, spreadCount, score, samples: item.samples })
+      }
+      ranked.sort((a, b) => b.score - a.score || b.dialogueCount - a.dialogueCount || b.mentionCount - a.mentionCount)
+      const top = ranked.slice(0, 16)
+      if (!top.length) return { block: '', count: 0 }
+      const lines = ['【全書高頻出場角色排行與代表對白（依全書出場頻率由高到低排序，請優先萃取下列高頻人物）】']
+      let len = lines[0].length
+      for (let i = 0; i < top.length; i++) {
+        const r = top[i]
+        const sp = r.samples.length ? `｜例句：${r.samples.join('／')}` : ''
+        const line = `${i + 1}. ${r.name}（對話 ${r.dialogueCount} 次｜提及 ${r.mentionCount} 次｜跨 ${r.spreadCount}/12 區段）${sp}`
+        if (len + line.length + 1 > 3400 && lines.length > 1) break
+        lines.push(line)
+        len += line.length + 1
+      }
+      return { block: lines.length > 1 ? lines.join('\n') : '', count: top.length }
+    }
+
     function sampleNovelInBrowser(rawText) {
       const CHAPTER_RE = /^(?:第[一二三四五六七八九十百千萬\d]+[章回節卷部集篇]|Chapter\s+\d+|序章|楔子|尾聲|後記|番外)[^\n]{0,40}$/i
       const src = String(rawText || '').replace(/\r\n?/g, '\n').trim()
-      if (!src) return { totalChars: 0, statsSummary: '', previewText: '' }
+      if (!src) return { totalChars: 0, statsSummary: '', previewText: '', characterCandidates: '', topCharacterCount: 0 }
       const totalChars = src.replace(/\s+/g, '').length
       let scanText = src
       if (src.length > 120000) {
@@ -411,11 +542,18 @@ window.__ModuleLoader__.load({
       const wanLabel = totalChars >= 10000 ? `約 ${(totalChars / 10000).toFixed(1)} 萬字` : `${totalChars} 字`
       const statsSummary = `【客觀語言指紋（${wanLabel}）】對話行佔比 ${dialogueRatio}%｜平均句長 ${avgSentLen} 字｜短句(<=15字) ${shortSentRatio}%｜長句(>=50字) ${longSentRatio}%｜段均 ${avgParaSents} 句(${avgParaLen}字)｜破折號 ${dashPer1k}/千字｜省略號 ${ellipsisPer1k}/千字｜括號 ${parensPer1k}/千字`
 
-      if (src.length <= 4600) {
-        return { totalChars, statsSummary, previewText: `${statsSummary}\n\n${src}` }
+      const charRank = rankFrequentCharactersInBrowser(src)
+      if (src.length <= 5400) {
+        return {
+          totalChars,
+          statsSummary,
+          previewText: `${statsSummary}\n\n${src}`,
+          characterCandidates: charRank.block,
+          topCharacterCount: charRank.count,
+        }
       }
       const sliceCount = 6
-      const perSlice = 680
+      const perSlice = 820
       const anchors = Array.from({ length: sliceCount }, (_, i) => 0.08 + (0.8 / (sliceCount - 1)) * i)
       const excerpts = []
       let prevEnd = 0
@@ -442,8 +580,14 @@ window.__ModuleLoader__.load({
           excerpts.push(`--- 採樣片段 ${excerpts.length + 1}（約 ${pct}% 處）---\n${chunkLines.join('\n')}`)
         }
       }
-      const previewText = `${statsSummary}\n\n${excerpts.join('\n\n') || src.slice(0, 4500)}`
-      return { totalChars, statsSummary, previewText }
+      const previewText = `${statsSummary}\n\n${excerpts.join('\n\n') || src.slice(0, 5200)}`
+      return {
+        totalChars,
+        statsSummary,
+        previewText,
+        characterCandidates: charRank.block,
+        topCharacterCount: charRank.count,
+      }
     }
 
     const formatBytes = (bytes) => {
@@ -487,6 +631,7 @@ window.__ModuleLoader__.load({
             sampleText: target,
             bookStatsSummary: meta.statsSummary || '',
             fileName: meta.fileName || '',
+            characterCandidates: meta.characterCandidates || '',
           })
           if (res?.ok && res.styleCard) {
             setDraft((prev) => ({
@@ -498,7 +643,7 @@ window.__ModuleLoader__.load({
             }))
             const extras = []
             if (res.anchorsCount) extras.push(`${res.anchorsCount} 段輪轉寫作範例`)
-            if (res.characterVoicesCount) extras.push(`${res.characterVoicesCount} 位角色語言基因`)
+            if (res.characterVoicesCount) extras.push(`${res.characterVoicesCount} 位高頻角色語言基因`)
             const extraNote = extras.length ? `（同時收錄 ${extras.join('、')}）` : ''
             setStatusMsg(`✓ 已萃取出正面文風卡${extraNote}，請記得點擊下方「儲存至本角色卡」`)
           } else {
@@ -534,11 +679,12 @@ window.__ModuleLoader__.load({
             return
           }
           setSampleText(sampled.previewText)
-          setUploadedBookMeta(`${file.name}｜${sampled.statsSummary.replace(/^【客觀語言指紋（|）】/g, (m) => (m === '）】' ? '：' : ''))}`)
+          setUploadedBookMeta(`${file.name}｜${sampled.statsSummary.replace(/^【客觀語言指紋（|）】/g, (m) => (m === '）】' ? '：' : ''))}${sampled.topCharacterCount ? `｜偵測高頻角色 ${sampled.topCharacterCount} 位` : ''}`)
           await runExtractStyle(sampled.previewText, {
             fileName: file.name,
             statsSummary: sampled.statsSummary,
-            preMsg: `已讀取《${file.name}》完成全書均勻採樣，正在調用後台模型萃取文風卡…`,
+            characterCandidates: sampled.characterCandidates || '',
+            preMsg: `已讀取《${file.name}》完成全書統計與高頻角色排行，正在調用後台模型萃取文風卡…`,
           })
         } catch (err) {
           setExtracting(false)
@@ -689,7 +835,7 @@ window.__ModuleLoader__.load({
         try {
           const payload = {
             format: 'dsh-tavern-autoproof-settings',
-            version: pluginVersion || '1.43.1',
+            version: pluginVersion || '1.44.0',
             exportedAt: new Date().toISOString(),
             settings: draft,
           }

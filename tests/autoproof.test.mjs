@@ -2774,3 +2774,157 @@ test('v1.43.1 英文專名保護與 englishPolicy 策略（防止 Harlequin/Pier
     dispose2()
   }
 })
+
+test('v1.44.0 全書高頻角色排行與多角色語言基因擴容（優先常駐主角、排除龍套）', async () => {
+  const {
+    rankFrequentDialogueCharacters,
+    formatFrequentCharactersForPrompt,
+    parseCharacterVoices,
+    serializeCharacterVoices,
+    formatVoiceInjectionBlock,
+    normalizeSettings,
+  } = __test
+
+  // 1. 構造多章節長篇語料（>6000 字）：12 位常駐角色（含 藍忘機/忘機 簡稱合併 + Harlequin/Pierrot）+ 4 位單段龍套 + 非人名陷阱
+  const recurringNames = [
+    '藍忘機', '魏無羨', '江澄', '金光瑤', '藍曦臣', '溫寧',
+    '聶懷桑', '曉星塵', '薛洋', '江厭離', 'Harlequin', 'Pierrot',
+  ]
+  const chapters = []
+  for (let ch = 1; ch <= 8; ch++) {
+    const lines = [`第${ch}章 長夜議事`]
+    for (let r = 0; r < recurringNames.length; r++) {
+      const nm = recurringNames[r]
+      // 讓前幾位登場與對白更密集，並在第 2/4/6 章加入「忘機」簡稱測試歸併
+      const repeats = r < 4 ? 3 : 2
+      for (let k = 0; k < repeats; k++) {
+        lines.push(`${nm}說道：「第${ch}章關於此事還需從長計議，各自穩住陣腳便是。」`)
+      }
+      if (nm === '藍忘機' && ch % 2 === 0) {
+        lines.push('忘機低聲道：「兄長，此事我自有分寸。」')
+      }
+    }
+    // 插入非人名對白陷阱
+    lines.push('眾人說道：「確實如此，我們聽候調遣。」')
+    lines.push('少年笑道：「前輩說笑了，晚輩怎敢造次。」')
+    lines.push('忽然開口：「外頭風聲緊，大家先撤。」')
+    lines.push('冷笑道：「這點小伎倆也敢拿出來現眼。」')
+    // 僅在第 1 章客串一次的龍套角色
+    if (ch === 1) {
+      lines.push('客串甲說道：「見過各位。」')
+      lines.push('客串乙問道：「請問往哪邊走？」')
+      lines.push('客串丙答道：「往前拐彎便是。」')
+      lines.push('客串丁笑道：「多謝指路。」')
+    }
+    chapters.push(lines.join('\n'))
+  }
+  const novelText = chapters.join('\n\n')
+  assert.ok(novelText.length >= 6000)
+
+  const ranked = rankFrequentDialogueCharacters(novelText, { maxCharacters: 16 })
+  const rankedNames = ranked.map((r) => r.name)
+  for (const nm of recurringNames) {
+    assert.ok(rankedNames.includes(nm), `高頻常駐角色 ${nm} 應進入排行`)
+  }
+  assert.ok(!rankedNames.includes('忘機'), '2 字簡稱「忘機」應歸併進「藍忘機」')
+  for (const trap of ['眾人', '少年', '忽然', '冷笑']) {
+    assert.ok(!rankedNames.includes(trap), `非人名陷阱「${trap}」不應入榜`)
+  }
+  for (const cameo of ['客串甲', '客串乙', '客串丙', '客串丁']) {
+    assert.ok(!rankedNames.includes(cameo), `單章客串龍套「${cameo}」應被濾除`)
+  }
+  const lan = ranked.find((r) => r.name === '藍忘機')
+  assert.ok(lan && lan.dialogueCount >= 28 && lan.samples.length >= 1)
+  const promptBlock = formatFrequentCharactersForPrompt(ranked)
+  assert.ok(promptBlock.includes('【全書高頻出場角色排行與代表對白'))
+  assert.ok(promptBlock.includes('藍忘機'))
+
+  // 2. parseCharacterVoices (<=20)、serializeCharacterVoices (<=16)、characterVoices maxLen (<=4000)
+  const twentyLines = Array.from({ length: 22 }, (_, i) => `角色${i + 1} | 語氣=沉穩第${i + 1}式 | 口頭禪=嗯${i + 1}`).join('\n')
+  const parsed20 = parseCharacterVoices(twentyLines)
+  assert.equal(parsed20.length, 20)
+  const ser16 = serializeCharacterVoices(parsed20, 'trad', 16)
+  assert.equal(parseCharacterVoices(ser16).length, 16)
+
+  const longVoices = Array.from({ length: 20 }, (_, i) => `長名角色${i + 1} | 語氣=${'節奏穩定'.repeat(18)} | 口頭禪=口癖${i + 1} | 絕不說=禁詞${i + 1}`).join('\n')
+  assert.ok(longVoices.length > 2000 && longVoices.length < 4000)
+  assert.equal(normalizeSettings({ characterVoices: longVoices }).characterVoices.length, longVoices.length)
+
+  // 3. formatVoiceInjectionBlock 場景感知排序：本輪登場角色浮頂優先注入
+  const twelveProfiles = Array.from({ length: 12 }, (_, i) => ({
+    name: `角色${i + 1}`,
+    tone: `風格${i + 1}`,
+    tics: [`口癖${i + 1}`],
+    taboo: [],
+  }))
+  const sceneBlock = formatVoiceInjectionBlock(twelveProfiles, {
+    maxItems: 6,
+    activeText: '這輪要跟角色12和角色9談判。',
+  })
+  const blockLines = sceneBlock.split('\n').slice(1)
+  assert.equal(blockLines.length, 6)
+  assert.ok(blockLines[0].includes('角色9'))
+  assert.ok(blockLines[1].includes('角色12'))
+  assert.ok(blockLines[2].includes('角色1'))
+
+  // 4. 端到端 extract-style：注入高頻排行提示、請求最多 14 位、並依頻率重新排序回傳全部 12 位（不截斷為 6 位）
+  const handlers = new Map()
+  let seenSystem = ''
+  let seenUser = ''
+  const dispose = apply({
+    _disableLog: true,
+    llm: {
+      async prepareCall() {
+        return {
+          config: {},
+          async *stream(req) {
+            seenSystem = req.system || ''
+            seenUser = req.messages?.[0]?.content?.[0]?.text || ''
+            // 故意以「倒序」回傳 12 位角色，驗證後端會依全書高頻順序重排並完整保留 12 位
+            const reversedVoices = [...recurringNames].reverse().map((nm) => `${nm} | 語氣=克制簡練 | 口頭禪=嗯`).join('\n')
+            yield {
+              type: 'text-delta',
+              text: [
+                '===STYLE_CARD===',
+                '【量化節奏基準】短句(<=15字)佔比35%，段均1.8句，破折號0.2/千字，省略號0.5/千字，括號0/千字。敘事簡練俐落。',
+                '===CHARACTER_VOICES===',
+                reversedVoices,
+              ].join('\n'),
+            }
+          },
+        }
+      },
+    },
+    tavern: {
+      apiVersion: 11,
+      gameSettings() {},
+      turnSection() {},
+      onTurnSettled() {},
+      onTimelineChanged() {},
+      onGameRemoved() {},
+      handle(name, fn) { handlers.set(name, fn) },
+      async backgroundModel() { return { provider: 'mock', model: 'glm-5.3-flash' } },
+      async getGameSettings() { return { enabled: true, script: 'trad' } },
+      async getCard() { return { name: '群像測試卡', description: '繁體群像。' } },
+      async getTurnState() { return { turn: 1 } },
+      async getTurn() { return { turn: 1, textVersion: 'v1', rawText: '' } },
+      async readTurnData() { return null },
+      async saveTurnData() {},
+    },
+  })
+
+  const ext = await handlers.get('dsh-tavern-autoproof/extract-style')({
+    gameId: 'g-v1440-voices',
+    sampleText: novelText,
+  })
+  assert.equal(ext.ok, true)
+  assert.ok(seenSystem.includes('14 位'))
+  assert.ok(seenUser.includes('【全書高頻出場角色排行與代表對白'))
+  assert.equal(ext.characterVoicesCount, 12)
+  const outVoiceNames = parseCharacterVoices(ext.characterVoicesText).map((v) => v.name)
+  assert.equal(outVoiceNames.length, 12)
+  // 最前 4 位高頻（藍忘機/魏無羨/江澄/金光瑤）應排在原本倒序最前面、實則頻率較低的 Pierrot 前面
+  assert.ok(outVoiceNames.indexOf('藍忘機') < outVoiceNames.indexOf('Pierrot'))
+  assert.ok(outVoiceNames.indexOf('魏無羨') < outVoiceNames.indexOf('Pierrot'))
+  dispose()
+})
