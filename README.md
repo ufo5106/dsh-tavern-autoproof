@@ -1,8 +1,8 @@
 # 澄文-AutoProof-自適應敘事精修與去AI味引擎
 
-> **LucidProse · AutoProof (`v1.44.0`)** —— 專為 [DSH Tavern](https://github.com/flizzywine/dsh-tavern) 打造的中文互動小說／長篇角色扮演 **生成前行為導航、純本地 0-Token 淨化、自適應並行精編與可回溯校審引擎**。
+> **LucidProse · AutoProof (`v1.45.0`)** —— 專為 [DSH Tavern](https://github.com/flizzywine/dsh-tavern) 打造的中文互動小說／長篇角色扮演 **生成前行為導航、純本地 0-Token 淨化、自適應並行精編與可回溯校審引擎**。
 
-[![Version](https://img.shields.io/badge/version-v1.44.0-10b981)](#v1430-%E6%A0%B8%E5%BF%83%E6%9E%B6%E6%A7%8B%E8%88%87%E8%83%BD%E5%8A%9B%E7%9F%A9%E9%99%A3)
+[![Version](https://img.shields.io/badge/version-v1.45.0-10b981)](#v1430-%E6%A0%B8%E5%BF%83%E6%9E%B6%E6%A7%8B%E8%88%87%E8%83%BD%E5%8A%9B%E7%9F%A9%E9%99%A3)
 [![Platform](https://img.shields.io/badge/host-DSH%20Tavern-38bdf8)](#%E5%AE%89%E8%A3%9D%E8%88%87%E5%B9%B3%E6%BB%91%E5%8D%87%E7%B4%9A)
 [![Dependency](https://img.shields.io/badge/dependencies-zero%20(Node%20ESM)-6ee7b7)](#%E6%B8%AC%E8%A9%A6%E8%88%87%E8%A8%BA%E6%96%B7)
 
@@ -16,7 +16,7 @@
 
 **澄文 · AutoProof** 秉持 **「最小干預、留住角色靈魂、純本地優先、改後可審可退」** 四項核心原則，在不更動既有事件、因果與角色關係的前提下，透過四階段自適應流水線把文本拉回真實、乾淨、有呼吸感的真人敘事。
 
-> **平滑升級保證**：為確保所有老用戶零痛升級，底層套件識別 ID（`dsh-tavern-autoproof`）與事件通道維持不變；從舊版升級至 **v1.44.0** 後，既有**正面文風卡、寫作範例、多角色語言基因卡、專名鎖、白名單與歷史校對資料**均完整繼承，無需任何重新設定。
+> **平滑升級保證**：為確保所有老用戶零痛升級，底層套件識別 ID（`dsh-tavern-autoproof`）與事件通道維持不變；從舊版升級至 **v1.45.0** 後，既有**正面文風卡、寫作範例、多角色語言基因卡、專名鎖、白名單與歷史校對資料**均完整繼承，無需任何重新設定。
 
 ---
 
@@ -97,15 +97,14 @@ flowchart LR
 | **知而不言邊界** | `utteranceGate` | 偵測熟人對話間突兀背誦公開設定的「設定集科普腔」（預設 `adaptive` 命中時提醒 2 輪）。 |
 | **AI 味綜合濃度引擎** | `calcAiConcentration` | 串聯 **200 字局部滑窗**、句法翻譯腔（自動豁免口語「的時候」）、相鄰句結構同構、列表感開頭、雙字偽詞 MTLD、刻意同義換詞、一句一段電報體 (`>= 45%`) 與言說賓語語病；若句內富含具體細節錨點或真人口語猶豫（「不對，其實…」「我想想」），自動給予濃度折扣以免誤傷紮實描寫。 |
 
-### 四、正面風格錨定與多角色一致性（區分「原創卡」與「同人／小說卡」）
+### 四、正面風格錨定與多角色一致性（原創卡／同人卡皆適用）
 
 - **多角色語言基因卡 (`characterVoices`) ＋ 稱謂混用監測（✨ 原創卡／同人卡皆適用）**
   - 支援 `角色名 | 語氣=... | 口頭禪=... | 絕不說=...` 格式（最多支援 20 位）；生成前依「本輪登場角色優先 ＋ 全書高頻常駐補齊」注入說話人語氣錨點，生成後於子句邊界檢查是否誤觸人物禁忌詞，並由 `checkAddressConsistency` 監測單一角色多種稱謂變體混用。
-- **正面文風萃取 ＋ 寫作範例輪轉（📌 同人／小說改編卡適用，原創卡可留白略過）**
-  - 在輸入列 **`校對設定 → 正面文風 ✨`** 上傳原作 `.txt`／`.md`（自動辨識 UTF-8 / UTF-16LE / UTF-16BE / GB18030 / Big5）或貼入範文，點擊 **「一鍵萃取文風與基因」** 即可於單次請求同步填入：
-    1. **正面文風錨點 (`styleCardText`)**：130～240 字純節奏指南（自動抽離原作人名地名）。
-    2. **寫作範例輪轉庫 (`sampleAnchorsText`)**：精選敘事與對白平衡片段（每輪確定性輪轉 2 段供主模型參考句法呼吸，並附嚴禁抄襲劇情警示）。
-    3. **多角色語言基因卡 (`characterVoices`)**：先以全書對白頻率與跨度排行鎖定常駐主角群、排除客串龍套，一次自動抽離最多 **14～16 位**主要人物的說話特徵與禁忌詞（無明確具名角色時保留既有設定）。
+- **正面文風萃取 ＋ 脫敏／原作寫作範例輪轉（🎨 原創借文風 ／ 📚 同人完整萃取）**
+  - 在輸入列 **`校對設定 → 正面文風 ✨`** 上傳參考 `.txt`／`.md`（自動辨識 UTF-8 / UTF-16LE / UTF-16BE / GB18030 / Big5）或貼入範文，依卡片類型選擇萃取模式：
+    - **`🎨 僅借文風（原創／通用，預設）`**：僅萃取純筆法節奏指南 (`styleCardText`) 與完全去人名／設定詞的**脫敏寫作範例 (`sampleAnchorsText`)**，跳過人物分析且**不覆寫既有 `characterVoices`**，原創卡也能安心移植喜愛作家的文筆與呼吸感。
+    - **`📚 完整萃取（同人／小說）`**：同步以全書對白頻率與跨度排行鎖定常駐主角群、排除客串龍套，一次抽離最多 **14～16 位**主要人物的說話特徵與禁忌詞，並收錄原作寫作範例片段。
 - **破除模式坍塌 (`verbalizedSampling`)**：可選開啟；引導主模型在思考區先比較兩種對話切入角度再下筆，刻意避開高機率套路開局。
 
 ### 五、智能對白保護、NSFW 安全分流與多層防退化護欄
@@ -150,19 +149,19 @@ https://github.com/ufo5106/dsh-tavern-autoproof
 | **總控與安全分流** | `enabled`、`nsfwRouting`、`mode`、`script`、`metaLeakGuard`、`customModelId` | `bypass_local` ＋ `standard` ＋ `metaLeakGuard: clean`（若用高思考模型建議專用校對推理設 `low`/`medium`） | 同左（若原作簡體或繁體固定，可鎖定 `script`） |
 | **純本地淨化 🟢** | `entityLockMode`、`styleWhitelist`、`preCleanFillers`、`utteranceGate`、`cooldownPool`、`narrativeSteering` | 建議開啟 `preCleanFillers`、`entityLockMode`、`utteranceGate: adaptive` 與 `cooldownPool: inject` | 同左；可於 `entityLockMode` 補入易錯譯名／技能名 |
 | **線上改寫與保護 🟡** | `tier2`、`tier2BatchMode`、`tier2Concurrency`、`protectDialogue`、`modelFamilyAdapt`、`hallucinationGuard`、`tier2Route`、`bestOfN` | `tier2BatchMode: batch` ＋ `tier2Concurrency: 4` ＋ `protectDialogue: smart` ＋ `modelFamilyAdapt: behavioral` ＋ `hallucinationGuard: strict` | 同左；若遇特定模型偶發拒審可切 `tier2Route: tool_then_text` |
-| **正面文風 ✨** | `styleCardText`、`sampleAnchorsText`、`characterVoices`、`verbalizedSampling` | **萃取區留白**；僅填 `characterVoices` 區分多角色語氣 | 上傳原作 `.txt`/`.md` 執行 **一鍵萃取文風與基因**（三欄聯動填入） |
+| **正面文風 ✨** | `styleCardText`、`sampleAnchorsText`、`characterVoices`、`verbalizedSampling` | 上傳喜愛風格文本選 **僅借文風（脫敏範例＋保留手動 `characterVoices`）** | 切至 **完整萃取**，三欄聯動填入高頻角色基因與原作範例 |
 
-> 查看效果：生成結束後點訊息下方 **`校對`** 可檢視三分區報告、**Tier 2 耗時分析**、展開 **改前／改後 Diff** 或執行 **↩ 一鍵還原原文**；點輸入列 **`重新校對`** 可強制重新跑完整流程。
+> 查看效果：生成結束後點訊息下方 **`校對結果`** 可檢視三分區報告、**Tier 2 耗時分析**、展開 **改前／改後 Diff** 或執行 **↩ 一鍵還原原文**；點輸入列 **`重新校對`** 可強制重新跑完整流程。
 
 ---
 
 ## 測試與診斷
 
-在插件根目錄執行以下指令進行語法檢查、36 項單元／整合／紅隊測試與 Tier 2 速度基準對比（無任何外部相依）：
+在插件根目錄執行以下指令進行語法檢查、39 項單元／整合／紅隊測試與 Tier 2 速度基準對比（無任何外部相依）：
 
 ```bash
 node --check index.mjs client.js lib/local-rules.mjs lib/llm-client.mjs lib/tier2-scheduler.mjs
-npm test                      # 執行 tests/autoproof.test.mjs 與 tests/tier2-speed.test.mjs（共 36 項）
+npm test                      # 執行 tests/autoproof.test.mjs 與 tests/tier2-speed.test.mjs（共 39 項）
 node tests/tier2-bench.mjs    # 4 模型畫像 × 8 實戰場景 Tier 2 仿真基準測試
 ```
 

@@ -2928,3 +2928,192 @@ test('v1.44.0 全書高頻角色排行與多角色語言基因擴容（優先常
   assert.ok(outVoiceNames.indexOf('沈無塵') < outVoiceNames.indexOf('Elena'))
   dispose()
 })
+
+test('v1.45.0 通用原創卡純文風萃取＋脫敏寫作範例（可選跳過角色基因、防誤覆蓋）', async () => {
+  const {
+    splitExtractStyleSections,
+    parseAnonymizedStyleAnchors,
+  } = __test
+
+  // 1. splitExtractStyleSections 支援三區塊、二區塊與任意順序
+  const threeSec = [
+    '===STYLE_CARD===',
+    '【量化節奏基準】短句(<=15字)佔比42%，段均1.7句，破折號0/千字。敘事短促俐落。',
+    '===STYLE_ANCHORS===',
+    '[日常過場] 他把瓷杯擱在木几邊緣，聽見簷下雨水順著瓦片滴落。',
+    '---',
+    '[對白交鋒] 「這件事你沒問過我。」對方只抬了下眼，「問了你會答應？」',
+    '===CHARACTER_VOICES===',
+    '林清遠 | 語氣=簡短克制 | 口頭禪=算了',
+  ].join('\n')
+  const p3 = splitExtractStyleSections(threeSec)
+  assert.ok(p3.styleRaw.includes('【量化節奏基準】'))
+  assert.ok(p3.anchorRaw.includes('[日常過場]'))
+  assert.ok(p3.voiceRaw.includes('林清遠'))
+
+  const twoAnon = [
+    '===STYLE_ANCHORS===',
+    '範例1：他沒接話，只伸手撥開窗簾看了一眼外頭的長街。',
+    '---',
+    'NONE',
+    '---',
+    '[心理張力] 燈影晃了一下，她忽然覺得手裡的紙比剛才更沉了些。',
+    '===STYLE_CARD===',
+    '【量化節奏基準】短句(<=15字)佔比38%，段均1.9句。',
+  ].join('\n')
+  const p2a = splitExtractStyleSections(twoAnon)
+  assert.ok(p2a.styleRaw.includes('短句(<=15字)佔比38%'))
+  assert.ok(p2a.anchorRaw.includes('窗簾'))
+  assert.equal(p2a.voiceRaw, '')
+
+  const legacyTwo = [
+    '===STYLE_CARD===',
+    '【量化節奏基準】短句佔比30%。',
+    '===CHARACTER_VOICES===',
+    '蘇禾 | 語氣=語速較快 | 口頭禪=等等',
+  ].join('\n')
+  const pLeg = splitExtractStyleSections(legacyTwo)
+  assert.equal(pLeg.anchorRaw, '')
+  assert.ok(pLeg.voiceRaw.includes('蘇禾'))
+
+  // 2. parseAnonymizedStyleAnchors：拆分、去前綴/NONE、補齊場景標籤與上限控制
+  const parsedAnchors = parseAnonymizedStyleAnchors([
+    '範例1：他把瓷杯擱在木几邊緣，聽見簷下雨水順著瓦片滴落進青石縫裡。',
+    '---',
+    'NONE',
+    '---',
+    '太短了',
+    '---',
+    '[對白交鋒] 「這件事你沒問過我。」對方只抬了下眼，「問了你會答應？」',
+    '---',
+    '2. 屋裡安靜下來，她盯著桌上那封沒拆封的信，指尖遲遲沒有落下去。',
+    '---',
+    '3. 他轉身走出門廊，街角風燈在暮色裡微微搖晃。',
+  ].join('\n'), { maxAnchors: 3, tagScene: true })
+  assert.equal(parsedAnchors.length, 3)
+  assert.ok(/^\[(?:對白交鋒|動作緊張|心理張力|日常過場)\] /.test(parsedAnchors[0]))
+  assert.ok(parsedAnchors[1].startsWith('[對白交鋒] 「這件事你沒問過我。」'))
+  assert.ok(!parsedAnchors.some((x) => x.includes('NONE') || x.startsWith('範例1') || x.startsWith('2.')))
+
+  // 3～5. 端到端 extract-style 三種模式驗證
+  const sampleRefNovel = [
+    '林清遠說道：「這場雨恐怕一時半會停不了，先把窗戶掩上。」',
+    '蘇禾接話道：「我早看過天色了，外頭的風向一直沒變。」',
+    '屋裡安靜了一瞬，只剩壺裡水氣輕響，誰也沒有再提方才的舊帳。',
+    '林清遠笑道：「既然如此，那便等天亮再做計較，先歇著吧。」',
+    '蘇禾點點頭，吹熄了案角那盞小燈，屋內頓時暗下幾分。',
+  ].join('\n')
+
+  const seenReqs = []
+  const handlers = new Map()
+  const dispose = apply({
+    _disableLog: true,
+    llm: {
+      async prepareCall() {
+        return {
+          config: {},
+          async *stream(req) {
+            const sys = req.system || ''
+            const usr = req.messages?.[0]?.content?.[0]?.text || ''
+            seenReqs.push({ sys, usr })
+            if (sys.includes('===STYLE_ANCHORS===') && !sys.includes('===CHARACTER_VOICES===')) {
+              yield {
+                type: 'text-delta',
+                text: [
+                  '===STYLE_CARD===',
+                  '【量化節奏基準】短句(<=15字)佔比40%，段均1.8句，破折號0/千字，省略號0/千字，括號0/千字。克制留白、以動作與對白接話推進。',
+                  '===STYLE_ANCHORS===',
+                  '[對白交鋒] 「雨一時半會停不了，先把窗掩上。」對方只應了一聲，順手把案邊燈芯撥暗。',
+                  '---',
+                  '[日常過場] 壺裡水氣輕響了一陣，兩人誰也沒有再提方才沒說完的那句話。',
+                  '---',
+                  '[心理張力] 燈光暗下去的瞬間，屋裡只剩窗縫漏進來的微風聲。',
+                ].join('\n'),
+              }
+            } else if (!sys.includes('===CHARACTER_VOICES===')) {
+              yield {
+                type: 'text-delta',
+                text: '===STYLE_CARD===\n【量化節奏基準】短句(<=15字)佔比40%，段均1.8句。克制留白、敘事簡潔。',
+              }
+            } else {
+              yield {
+                type: 'text-delta',
+                text: [
+                  '===STYLE_CARD===',
+                  '【量化節奏基準】短句(<=15字)佔比40%，段均1.8句。克制留白、敘事簡潔。',
+                  '===CHARACTER_VOICES===',
+                  '林清遠 | 語氣=克制簡短 | 口頭禪=算了',
+                  '蘇禾 | 語氣=俐落直爽 | 口頭禪=早看過了',
+                ].join('\n'),
+              }
+            }
+          },
+        }
+      },
+    },
+    tavern: {
+      apiVersion: 11,
+      gameSettings() {},
+      turnSection() {},
+      onTurnSettled() {},
+      onTimelineChanged() {},
+      onGameRemoved() {},
+      handle(name, fn) { handlers.set(name, fn) },
+      async backgroundModel() { return { provider: 'mock', model: 'glm-5.3-flash' } },
+      async getGameSettings() { return { enabled: true, script: 'trad' } },
+      async getCard() { return { name: '原創測試卡', description: '繁體原創故事。' } },
+      async getTurnState() { return { turn: 1 } },
+      async getTurn() { return { turn: 1, textVersion: 'v1', rawText: '' } },
+      async readTurnData() { return null },
+      async saveTurnData() {},
+    },
+  })
+
+  // (3) 僅借文風 + 脫敏範例（extractVoices: false, extractAnchors: true, anchorMode: 'anonymized'）
+  const resStyleAnon = await handlers.get('dsh-tavern-autoproof/extract-style')({
+    gameId: 'g-v1450-anon',
+    sampleText: sampleRefNovel,
+    extractVoices: false,
+    extractAnchors: true,
+    anchorMode: 'anonymized',
+  })
+  assert.equal(resStyleAnon.ok, true)
+  assert.equal(resStyleAnon.anchorMode, 'anonymized')
+  assert.equal(resStyleAnon.anchorsCount, 3)
+  assert.equal(resStyleAnon.characterVoicesText, '')
+  assert.equal(resStyleAnon.characterVoicesCount, 0)
+  assert.ok(!resStyleAnon.anchorsText.includes('林清遠') && !resStyleAnon.anchorsText.includes('蘇禾'))
+  assert.ok(seenReqs[0].sys.includes('===STYLE_ANCHORS==='))
+  assert.ok(seenReqs[0].sys.includes('跨題材'))
+  assert.ok(!seenReqs[0].sys.includes('===CHARACTER_VOICES==='))
+  assert.ok(!seenReqs[0].usr.includes('【全書高頻出場角色排行與代表對白'))
+
+  // (4) 純文風卡（extractVoices: false, extractAnchors: false）
+  const resPureStyle = await handlers.get('dsh-tavern-autoproof/extract-style')({
+    gameId: 'g-v1450-pure',
+    sampleText: sampleRefNovel,
+    extractVoices: false,
+    extractAnchors: false,
+  })
+  assert.equal(resPureStyle.ok, true)
+  assert.equal(resPureStyle.anchorMode, 'off')
+  assert.equal(resPureStyle.anchorsText, '')
+  assert.equal(resPureStyle.anchorsCount, 0)
+  assert.equal(resPureStyle.characterVoicesText, '')
+  assert.equal(resPureStyle.characterVoicesCount, 0)
+
+  // (5) 向下相容：不傳新參數時預設 extractVoices=true, extractAnchors=true, anchorMode='raw'
+  const resCompat = await handlers.get('dsh-tavern-autoproof/extract-style')({
+    gameId: 'g-v1450-compat',
+    sampleText: sampleRefNovel,
+  })
+  assert.equal(resCompat.ok, true)
+  assert.equal(resCompat.anchorMode, 'raw')
+  assert.equal(resCompat.extractVoices, true)
+  assert.equal(resCompat.extractAnchors, true)
+  assert.equal(resCompat.characterVoicesCount, 2)
+  assert.ok(seenReqs[2].sys.includes('===CHARACTER_VOICES==='))
+  assert.ok(seenReqs[2].usr.includes('【全書高頻出場角色排行與代表對白'))
+
+  dispose()
+})

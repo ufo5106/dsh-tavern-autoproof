@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.45.0
+
+### Feature：原創卡通用純文風＋脫敏寫作範例萃取（可選跳過角色基因、防誤覆蓋）
+- **「正面文風 ✨」萃取面板升級為快捷場景模式 ＋ 獨立勾選範圍 (`client.js`)**：
+  - 預設切換為 **`🎨 僅借文風（原創／通用）`**（記憶偏好於 `localStorage`）：只萃取正面文風卡與無原作人名／設定的「脫敏寫作範例」，**不觸發全書角色排行掃描，也不會覆蓋原本手動填寫的 `characterVoices`**。
+  - 同人／小說卡可一鍵切換為 **`📚 完整萃取（同人／小說）`**，恢復同步抽取全書高頻角色語言基因與原作寫作範例；下方三個勾選框（`正面文風卡`、`寫作範例輪轉`［可選脫敏範例／原文摘錄］、`多角色語言基因`）亦可自由微調。
+  - 上傳 `.txt`／`.md` 後會於本地記憶體暫存解碼全文 (`uploadedRawRef`)，若後續臨時改勾「多角色語言基因」重抽，免重新選檔即可立即執行全書角色排行。
+- **後端按需萃取與脫敏示範段落生成 (`index.mjs` / `lib/local-rules.mjs`)**：
+  - `dsh-tavern-autoproof/extract-style` 新增向下相容參數 `extractAnchors`、`anchorMode`（`'anonymized'` / `'raw'`）與 `extractVoices`。
+  - 當 `extractVoices: false` 時省略 `===CHARACTER_VOICES===` 與全書角色候選清單，大幅節省輸入 Token，並強化提示詞「跨題材抽離原作人名、地名與設定詞彙」。
+  - 當 `anchorMode: 'anonymized'` 時由模型於 `===STYLE_ANCHORS===` 產出 3～4 段完全匿名化的純筆法示範短段（`parseAnonymizedStyleAnchors()` 自動補齊場景標籤與格式清洗），讓原創卡也能安心開啟範例輪轉而零串戲。
+- **三區塊解析強化 (`splitExtractStyleSections`)**：
+  - 支援任意順序解析 `===STYLE_CARD===`、`===STYLE_ANCHORS===`、`===CHARACTER_VOICES===`，完整向下相容舊版二區塊輸出。
+
 ## 1.44.0
 
 ### Feature：全書高頻角色排行與多角色語言基因擴容（優先常駐主角、排除龍套）＋ 場景感知注入

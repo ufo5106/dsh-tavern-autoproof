@@ -1,4 +1,4 @@
-// dsh-tavern-autoproof v1.44.0 瀏覽器側模組（澄文 · AutoProof：全書高頻角色排行與多角色語言基因擴容 + 英文專名保護 + Tier 2 零降質加速排程 + 全皮膚自適應高定 UI）
+// dsh-tavern-autoproof v1.45.0 瀏覽器側模組（澄文 · AutoProof：原創卡純文風＋脫敏範例萃取 + 全書高頻角色排行 + 英文專名保護 + Tier 2 加速排程 + 高定 UI）
 window.__ModuleLoader__.load({
   id: 'dsh-tavern-autoproof',
   factory: (require) => {
@@ -408,16 +408,27 @@ window.__ModuleLoader__.load({
         return w
       }
       const chunks = []
-      if (src.length <= 600000) {
-        const segLen = Math.max(1, Math.ceil(src.length / 12))
-        for (let s = 0; s < 12; s++) {
-          const start = s * segLen
-          if (start >= src.length) break
-          chunks.push({ segIdx: s, text: src.slice(start, start + segLen) })
+      if (src.length < 3000) {
+        chunks.push({ segIdx: 0, text: src })
+      } else if (src.length <= 600000) {
+        const numSegs = Math.min(12, Math.max(2, Math.floor(src.length / 600)))
+        let cursor = 0
+        for (let s = 0; s < numSegs && cursor < src.length; s++) {
+          let end = s === numSegs - 1 ? src.length : Math.floor(((s + 1) / numSegs) * src.length)
+          if (end < src.length) {
+            const nl = src.indexOf('\n', end)
+            if (nl >= 0 && nl - end < 500) end = nl + 1
+          }
+          if (end > cursor) {
+            chunks.push({ segIdx: Math.min(11, Math.floor((s / numSegs) * 12)), text: src.slice(cursor, end) })
+            cursor = end
+          }
         }
       } else {
         for (let i = 0; i < 24; i++) {
-          const start = Math.max(0, Math.min(src.length - 18000, Math.floor(src.length * (0.02 + (0.96 / 23) * i))))
+          let start = Math.max(0, Math.min(src.length - 18000, Math.floor(src.length * (0.02 + (0.96 / 23) * i))))
+          const nl = src.indexOf('\n', start)
+          if (nl >= 0 && nl - start < 400) start = nl + 1
           chunks.push({ segIdx: Math.min(11, Math.floor((i / 24) * 12)), text: src.slice(start, start + 18000) })
         }
       }
@@ -496,7 +507,7 @@ window.__ModuleLoader__.load({
       return { block: lines.length > 1 ? lines.join('\n') : '', count: top.length }
     }
 
-    function sampleNovelInBrowser(rawText) {
+    function sampleNovelInBrowser(rawText, options = {}) {
       const CHAPTER_RE = /^(?:第[一二三四五六七八九十百千萬\d]+[章回節卷部集篇]|Chapter\s+\d+|序章|楔子|尾聲|後記|番外)[^\n]{0,40}$/i
       const src = String(rawText || '').replace(/\r\n?/g, '\n').trim()
       if (!src) return { totalChars: 0, statsSummary: '', previewText: '', characterCandidates: '', topCharacterCount: 0 }
@@ -542,7 +553,7 @@ window.__ModuleLoader__.load({
       const wanLabel = totalChars >= 10000 ? `約 ${(totalChars / 10000).toFixed(1)} 萬字` : `${totalChars} 字`
       const statsSummary = `【客觀語言指紋（${wanLabel}）】對話行佔比 ${dialogueRatio}%｜平均句長 ${avgSentLen} 字｜短句(<=15字) ${shortSentRatio}%｜長句(>=50字) ${longSentRatio}%｜段均 ${avgParaSents} 句(${avgParaLen}字)｜破折號 ${dashPer1k}/千字｜省略號 ${ellipsisPer1k}/千字｜括號 ${parensPer1k}/千字`
 
-      const charRank = rankFrequentCharactersInBrowser(src)
+      const charRank = options?.skipCharacterRanking ? { block: '', count: 0 } : rankFrequentCharactersInBrowser(src)
       if (src.length <= 5400) {
         return {
           totalChars,
@@ -614,38 +625,98 @@ window.__ModuleLoader__.load({
       const [storageInfo, setStorageInfo] = React.useState(null)
       const [modelCatalog, setModelCatalog] = React.useState({ supported: true, loading: false, groups: [], error: '' })
       const [reasoningState, setReasoningState] = React.useState({ key: '', efforts: [], loading: false, error: '' })
+      const EXTRACT_PREFS_KEY = 'dsh-autoproof-extract-prefs'
+      const DEFAULT_EXTRACT_PREFS = {
+        mode: 'style_only',
+        extractAnchors: true,
+        anchorMode: 'anonymized',
+        extractVoices: false,
+      }
+      const [extractPrefs, setExtractPrefs] = React.useState(() => {
+        try {
+          const rawSaved = typeof localStorage !== 'undefined' ? localStorage.getItem(EXTRACT_PREFS_KEY) : ''
+          if (!rawSaved) return DEFAULT_EXTRACT_PREFS
+          const parsed = JSON.parse(rawSaved)
+          if (!parsed || typeof parsed !== 'object') return DEFAULT_EXTRACT_PREFS
+          return {
+            mode: parsed.mode === 'full_novel' ? 'full_novel' : 'style_only',
+            extractAnchors: parsed.extractAnchors !== false,
+            anchorMode: parsed.anchorMode === 'raw' ? 'raw' : 'anonymized',
+            extractVoices: Boolean(parsed.extractVoices),
+          }
+        } catch {
+          return DEFAULT_EXTRACT_PREFS
+        }
+      })
       const fileInputRef = React.useRef(null)
       const importJsonRef = React.useRef(null)
+      const uploadedRawRef = React.useRef('')
+
+      const saveExtractPrefs = (updater) => {
+        setExtractPrefs((prev) => {
+          const next = typeof updater === 'function' ? updater(prev) : updater
+          try {
+            if (typeof localStorage !== 'undefined') {
+              localStorage.setItem(EXTRACT_PREFS_KEY, JSON.stringify(next))
+            }
+          } catch {}
+          return next
+        })
+      }
+
+      const applyExtractMode = (mode) => {
+        if (mode === 'full_novel') {
+          saveExtractPrefs({ mode: 'full_novel', extractAnchors: true, anchorMode: 'raw', extractVoices: true })
+        } else {
+          saveExtractPrefs({ mode: 'style_only', extractAnchors: true, anchorMode: 'anonymized', extractVoices: false })
+        }
+      }
 
       const runExtractStyle = async (textOverride, meta = {}) => {
         const target = String(textOverride ?? sampleText ?? '').trim()
         if (!target) {
-          setStatusMsg('請先上傳小說檔案（.txt / .md），或直接貼上一段原作範文')
+          setStatusMsg('請先上傳小說／參考文本檔案（.txt / .md），或直接貼上一段範文')
           return
         }
+        const prefs = meta.prefsOverride || extractPrefs
         setExtracting(true)
         setStatusMsg(meta.preMsg || '')
         try {
+          let charCands = ''
+          if (prefs.extractVoices) {
+            charCands = meta.characterCandidates || ''
+            if (!charCands && uploadedRawRef.current) {
+              charCands = rankFrequentCharactersInBrowser(uploadedRawRef.current).block
+            }
+          }
           const res = await ui.callHost('dsh-tavern-autoproof/extract-style', {
             gameId: gameId || '',
             sampleText: target,
             bookStatsSummary: meta.statsSummary || '',
             fileName: meta.fileName || '',
-            characterCandidates: meta.characterCandidates || '',
+            characterCandidates: charCands,
+            extractAnchors: prefs.extractAnchors,
+            anchorMode: prefs.anchorMode,
+            extractVoices: prefs.extractVoices,
           })
           if (res?.ok && res.styleCard) {
             setDraft((prev) => ({
               ...prev,
               styleCardText: res.styleCard,
               styleCardEnabled: true,
-              ...(res.anchorsText ? { sampleAnchorsText: res.anchorsText, sampleAnchorsEnabled: true } : {}),
-              ...(res.characterVoicesText ? { characterVoices: res.characterVoicesText } : {}),
+              ...(prefs.extractAnchors && res.anchorsText ? { sampleAnchorsText: res.anchorsText, sampleAnchorsEnabled: true } : {}),
+              ...(prefs.extractVoices && res.characterVoicesText ? { characterVoices: res.characterVoicesText } : {}),
             }))
             const extras = []
-            if (res.anchorsCount) extras.push(`${res.anchorsCount} 段輪轉寫作範例`)
+            if (res.anchorsCount) {
+              extras.push(`${res.anchorsCount} 段${res.anchorMode === 'anonymized' ? '脫敏' : '輪轉'}寫作範例`)
+            }
             if (res.characterVoicesCount) extras.push(`${res.characterVoicesCount} 位高頻角色語言基因`)
             const extraNote = extras.length ? `（同時收錄 ${extras.join('、')}）` : ''
-            setStatusMsg(`✓ 已萃取出正面文風卡${extraNote}，請記得點擊下方「儲存至本角色卡」`)
+            const keptVoiceNote = (!prefs.extractVoices && String(draft.characterVoices || '').trim())
+              ? '（保留既有角色基因未動）'
+              : ''
+            setStatusMsg(`✓ 已萃取出正面文風卡${extraNote}${keptVoiceNote}，請記得點擊下方「儲存至本角色卡」`)
           } else {
             setStatusMsg(`萃取失敗：${res?.error || '未回傳有效文風卡'}`)
           }
@@ -672,7 +743,9 @@ window.__ModuleLoader__.load({
           setStatusMsg(`正在讀取《${file.name}》並進行全書統計與均勻採樣…`)
           const buf = await file.arrayBuffer()
           const decoded = decodeNovelBuffer(buf)
-          const sampled = sampleNovelInBrowser(decoded)
+          uploadedRawRef.current = decoded
+          const skipVoices = !extractPrefs.extractVoices
+          const sampled = sampleNovelInBrowser(decoded, { skipCharacterRanking: skipVoices })
           if (sampled.totalChars < 60) {
             setExtracting(false)
             setStatusMsg('檔案內容過短或無法解碼（請確認為有效 .txt / .md 純文字檔）')
@@ -680,11 +753,14 @@ window.__ModuleLoader__.load({
           }
           setSampleText(sampled.previewText)
           setUploadedBookMeta(`${file.name}｜${sampled.statsSummary.replace(/^【客觀語言指紋（|）】/g, (m) => (m === '）】' ? '：' : ''))}${sampled.topCharacterCount ? `｜偵測高頻角色 ${sampled.topCharacterCount} 位` : ''}`)
+          const modeLabel = extractPrefs.extractVoices
+            ? '全書統計與高頻角色排行'
+            : (extractPrefs.extractAnchors && extractPrefs.anchorMode === 'anonymized' ? '純文風與脫敏範例採樣' : '純文風節奏採樣')
           await runExtractStyle(sampled.previewText, {
             fileName: file.name,
             statsSummary: sampled.statsSummary,
             characterCandidates: sampled.characterCandidates || '',
-            preMsg: `已讀取《${file.name}》完成全書統計與高頻角色排行，正在調用後台模型萃取文風卡…`,
+            preMsg: `已讀取《${file.name}》完成${modeLabel}，正在調用後台模型萃取…`,
           })
         } catch (err) {
           setExtracting(false)
@@ -835,7 +911,7 @@ window.__ModuleLoader__.load({
         try {
           const payload = {
             format: 'dsh-tavern-autoproof-settings',
-            version: pluginVersion || '1.44.0',
+            version: pluginVersion || '1.45.0',
             exportedAt: new Date().toISOString(),
             settings: draft,
           }
@@ -1150,7 +1226,7 @@ window.__ModuleLoader__.load({
                       h(
                         'div',
                         { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' } },
-                        h('span', { style: { fontSize: '13px', fontWeight: 700, color: 'var(--ap-accent)' } }, '一鍵從範文／整本小說萃取（同人卡／小說卡適用）'),
+                        h('span', { style: { fontSize: '13px', fontWeight: 700, color: 'var(--ap-accent)' } }, '一鍵從範文／小說萃取文風（原創卡／同人卡皆適用）'),
                         h(
                           'div',
                           { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
@@ -1174,7 +1250,7 @@ window.__ModuleLoader__.load({
                                 color: 'var(--ap-good)',
                               },
                             },
-                            '上傳整本小說 (.txt/.md)'
+                            '上傳文本 (.txt/.md)'
                           ),
                           h(
                             'button',
@@ -1189,7 +1265,121 @@ window.__ModuleLoader__.load({
                                 color: 'var(--ap-accent-ink)',
                               },
                             },
-                            extracting ? '萃取中…' : '✦ 一鍵萃取文風與基因'
+                            extracting
+                              ? '萃取中…'
+                              : (extractPrefs.extractVoices
+                                ? '✦ 一鍵萃取文風與基因'
+                                : (extractPrefs.extractAnchors
+                                  ? (extractPrefs.anchorMode === 'anonymized' ? '✦ 萃取純文風＋脫敏範例' : '✦ 萃取純文風＋範例')
+                                  : '✦ 僅萃取正面文風'))
+                          )
+                        )
+                      ),
+                      h(
+                        'div',
+                        {
+                          style: {
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            alignItems: 'center',
+                            gap: '8px',
+                            marginBottom: '8px',
+                            padding: '7px 9px',
+                            borderRadius: 'var(--ap-radius-sm)',
+                            background: 'var(--ap-panel-soft)',
+                            border: '1px solid var(--ap-border)',
+                          },
+                        },
+                        h(
+                          'div',
+                          { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
+                          [
+                            { id: 'style_only', label: '🎨 僅借文風（原創／通用）' },
+                            { id: 'full_novel', label: '📚 完整萃取（同人／小說）' },
+                          ].map((mOpt) => {
+                            const active = extractPrefs.mode === mOpt.id
+                            return h(
+                              'button',
+                              {
+                                key: mOpt.id,
+                                type: 'button',
+                                disabled: extracting,
+                                onClick: () => applyExtractMode(mOpt.id),
+                                className: 'ap-btn',
+                                style: {
+                                  padding: '3px 9px',
+                                  fontSize: '11px',
+                                  border: `1px solid ${active ? 'var(--ap-accent)' : 'var(--ap-border)'}`,
+                                  background: active ? 'var(--ap-accent)' : 'transparent',
+                                  color: active ? 'var(--ap-accent-ink)' : 'var(--ap-ink)',
+                                },
+                              },
+                              mOpt.label
+                            )
+                          })
+                        ),
+                        h(
+                          'div',
+                          { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '10px', fontSize: '11px', color: 'var(--ap-ink)' } },
+                          h(
+                            'label',
+                            { style: { display: 'inline-flex', alignItems: 'center', gap: '4px', opacity: 0.78 } },
+                            h('input', { type: 'checkbox', checked: true, disabled: true }),
+                            '正面文風卡'
+                          ),
+                          h(
+                            'label',
+                            { style: { display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer' } },
+                            h('input', {
+                              type: 'checkbox',
+                              disabled: extracting,
+                              checked: Boolean(extractPrefs.extractAnchors),
+                              onChange: (e) => {
+                                const checked = Boolean(e.target.checked)
+                                saveExtractPrefs((prev) => ({
+                                  ...prev,
+                                  extractAnchors: checked,
+                                  mode: prev.extractVoices ? 'full_novel' : 'style_only',
+                                }))
+                              },
+                            }),
+                            '寫作範例輪轉'
+                          ),
+                          extractPrefs.extractAnchors
+                            ? h(
+                                'select',
+                                {
+                                  'aria-label': '寫作範例類型',
+                                  className: 'ap-select',
+                                  disabled: extracting,
+                                  value: extractPrefs.anchorMode,
+                                  onChange: (e) => {
+                                    const nextMode = e.target.value === 'raw' ? 'raw' : 'anonymized'
+                                    saveExtractPrefs((prev) => ({ ...prev, anchorMode: nextMode }))
+                                  },
+                                  style: { padding: '2px 6px', fontSize: '11px', cursor: 'pointer' },
+                                },
+                                h('option', { value: 'anonymized' }, '脫敏範例（防串戲）'),
+                                h('option', { value: 'raw' }, '原文摘錄（同人）')
+                              )
+                            : null,
+                          h(
+                            'label',
+                            { style: { display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer' } },
+                            h('input', {
+                              type: 'checkbox',
+                              disabled: extracting,
+                              checked: Boolean(extractPrefs.extractVoices),
+                              onChange: (e) => {
+                                const checked = Boolean(e.target.checked)
+                                saveExtractPrefs((prev) => ({
+                                  ...prev,
+                                  extractVoices: checked,
+                                  mode: checked ? 'full_novel' : 'style_only',
+                                }))
+                              },
+                            }),
+                            '多角色語言基因'
                           )
                         )
                       ),
@@ -1207,7 +1397,7 @@ window.__ModuleLoader__.load({
                             lineHeight: 1.5,
                           },
                         },
-                        '📌 適用說明：文風萃取與寫作範例輪轉主要推薦用於「同人卡／小說改編卡」；一鍵萃取會同步填入「正面文風卡」「寫作範例輪轉庫」與「多角色語言基因卡」。純原創卡或找不到參考文本時可略過本區留白，直接手動填寫下方「多角色語言基因卡」並搭配「純本地淨化」即可發揮完整效果。'
+                        '📌 適用說明：原創／非同人卡可用預設「僅借文風」，只抽出純筆法節奏與去人名／設定的「脫敏範例」，不會覆寫你手動填寫的角色語言基因；同人／小說卡切到「完整萃取」即可同步抽取出場高頻角色基因與原作摘錄。'
                       ),
                       uploadedBookMeta
                         ? h(
@@ -1228,7 +1418,7 @@ window.__ModuleLoader__.load({
                         className: 'ap-textarea',
                         value: sampleText,
                         rows: 4,
-                        placeholder: '可點「上傳整本小說 (.txt/.md)」自動統計全書節奏並均勻採樣（支援 UTF-8／GBK／Big5），或直接貼上一段範文後按「一鍵萃取文風卡」…',
+                        placeholder: '可點「上傳文本 (.txt/.md)」自動統計節奏並採樣（支援 UTF-8／GBK／Big5），或直接貼上一段範文後按上方萃取按鈕…',
                         onChange: (e) => setSampleText(e.target.value),
                         style: {
                           width: '100%',

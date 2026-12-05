@@ -1,7 +1,7 @@
 {
   "name": "dsh-tavern-autoproof",
-  "version": "1.44.0",
-  "description": "澄文-AutoProof-自適應敘事精修與去AI味引擎（v1.44.0：全書高頻角色排行與多角色語言基因擴容、場景感知注入、英文專名保護與 Tier 2 加速排程）",
+  "version": "1.45.0",
+  "description": "澄文-AutoProof-自適應敘事精修與去AI味引擎（v1.45.0：原創卡通用純文風與脫敏寫作範例萃取、可選跳過角色基因與防誤覆蓋、全書高頻角色排行與 Tier 2 加速排程）",
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.mjs"

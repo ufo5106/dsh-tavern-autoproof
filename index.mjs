@@ -55,6 +55,7 @@ import {
   formatVoiceInjectionBlock,
   serializeCharacterVoices,
   splitExtractStyleSections,
+  parseAnonymizedStyleAnchors,
   findSpeechObjDefects,
   scanWindowClusters,
   scanSyntaxAndTranslationese,
@@ -151,9 +152,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 export const PLUGIN_VERSION = (() => {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'))
-    return String(pkg?.version || '1.44.0').trim()
+    return String(pkg?.version || '1.45.0').trim()
   } catch {
-    return '1.44.0'
+    return '1.45.0'
   }
 })()
 const LOG_PATH = path.join(__dirname, 'proof.log')
@@ -4150,13 +4151,26 @@ export function apply(ctx) {
     return { ok: true, settings: effective, storage: await getStorageStatus() }
   }))
 
-  track(ctx.tavern.handle('dsh-tavern-autoproof/extract-style', async ({ gameId, sampleText = '', bookStatsSummary = '', fileName = '', characterCandidates = '' } = {}) => {
+  track(ctx.tavern.handle('dsh-tavern-autoproof/extract-style', async ({
+    gameId,
+    sampleText = '',
+    bookStatsSummary = '',
+    fileName = '',
+    characterCandidates = '',
+    extractAnchors = true,
+    anchorMode = 'raw',
+    extractVoices = true,
+  } = {}) => {
     const raw = String(sampleText || '').trim()
     if (raw.length < 30) return { ok: false, error: '請貼上至少 30 字的小說或對話範文，或上傳 .txt / .md 小說檔。' }
     const llm = ctx.llm || (typeof ctx.get === 'function' ? ctx.get('llm') : null)
     const cfg = await getEffectiveSettings(gameId)
     const bgModel = await resolveProofModel(gameId, cfg)
     if (!llm || !bgModel?.model) return { ok: false, error: '沒有可用的後台或專用校對模型（llm / backgroundModel）' }
+
+    const wantVoices = extractVoices !== false
+    const wantAnchors = extractAnchors !== false
+    const resolvedAnchorMode = !wantAnchors ? 'off' : (anchorMode === 'anonymized' ? 'anonymized' : 'raw')
 
     const cardSpec = await getCardSpec(gameId)
     const scriptPref = cfg.script || 'auto'
@@ -4173,27 +4187,35 @@ export function apply(ctx) {
 
     let freqCandidatesBlock = ''
     let rankedOrder = []
-    const clientFreqText = String(characterCandidates || '').trim()
-    if (clientFreqText) {
-      freqCandidatesBlock = clientFreqText.slice(0, 4200)
-      for (const ln of freqCandidatesBlock.split(/\r?\n/)) {
-        const mm = ln.match(/^\d+\.\s*([^\s（(｜|]+)/)
-        if (mm && mm[1]) rankedOrder.push(mm[1].trim())
+    if (wantVoices) {
+      const clientFreqText = String(characterCandidates || '').trim()
+      if (clientFreqText) {
+        freqCandidatesBlock = clientFreqText.slice(0, 4200)
+        for (const ln of freqCandidatesBlock.split(/\r?\n/)) {
+          const mm = ln.match(/^\d+\.\s*([^\s（(｜|]+)/)
+          if (mm && mm[1]) rankedOrder.push(mm[1].trim())
+        }
+      } else {
+        const ranked = rankFrequentDialogueCharacters(raw, {
+          maxCharacters: 16,
+          knownNames: [...(cardSpec.properNouns || []), ...(cardSpec.englishNames || [])],
+        })
+        rankedOrder = ranked.map((r) => r.name)
+        freqCandidatesBlock = formatFrequentCharactersForPrompt(ranked, { maxChars: 3600 })
       }
-    } else {
-      const ranked = rankFrequentDialogueCharacters(raw, {
-        maxCharacters: 16,
-        knownNames: [...(cardSpec.properNouns || []), ...(cardSpec.englishNames || [])],
-      })
-      rankedOrder = ranked.map((r) => r.name)
-      freqCandidatesBlock = formatFrequentCharactersForPrompt(ranked, { maxChars: 3600 })
     }
 
     const voiceSchemaHint = toScript === 'simp'
       ? '角色名 | 语气=10~25字说话节奏/性格 | 口头禅=词1,词2 | 绝不说=违和AI腔或禁词1,词2'
       : '角色名 | 語氣=10~25字說話節奏/性格 | 口頭禪=詞1,詞2 | 絕不說=違和AI腔或禁詞1,詞2'
-    const system = [
-      '你是小說文體與人物語氣分析專家。請綜合「客觀語言統計指紋」、「全書高頻出場角色排行」與「小說範文」，一次萃取兩部分內容，並嚴格使用以下兩個區塊標記輸出：',
+    const sceneTagsExample = toScript === 'simp'
+      ? '[对白交锋]、[动作紧张]、[心理张力]、[日常过场]'
+      : '[對白交鋒]、[動作緊張]、[心理張力]、[日常過場]'
+
+    const sysSections = [
+      wantVoices
+        ? '你是小說文體與人物語氣分析專家。請綜合「客觀語言統計指紋」、「全書高頻出場角色排行」與「小說範文」，一次萃取以下指定區塊內容，並嚴格使用區塊標記輸出：'
+        : '你是跨題材小說文體分析專家。請綜合「客觀語言統計指紋」與「小說範文」，精準萃取出可移植的純文風（嚴禁帶入原作人名、地名與世界觀設定），並嚴格使用以下區塊標記輸出：',
       scriptHint,
       '',
       '===STYLE_CARD===',
@@ -4201,10 +4223,29 @@ export function apply(ctx) {
       '1) 第一行寫「【量化節奏基準】」直接轉錄客觀語言指紋中的短句(<=15字)佔比、段均句數、破折號/省略號/括號千字密度（方便輕量模型精準執行）；',
       '2) 後續緊接句長與段落節奏、對話接話密度與留白方式、動作與感官顆粒度、情緒表達特徵。',
       '嚴格禁止在 ===STYLE_CARD=== 中出現原作人名、地名、書名或組織，也不要寫「不准/禁止/不要」負面清單。',
-      '',
-      '===CHARACTER_VOICES===',
-      `若提供了「全書高頻出場角色排行與代表對白」或範文中有明確具名角色的對白，請**嚴格依全書出場頻率由高到低優先順序**列出最多 **14 位**主要／高頻常駐角色（優先覆蓋前 10～14 位有明確說話特徵的常駐主角與重要配角，**嚴禁把只在單一段落客串的一閃而過龍套充數，更切勿虛構書中不存在的角色**；若書中具名有對白角色不足 14 位則有幾位寫幾位）。每行 1 位，嚴格使用格式：${voiceSchemaHint}（某一欄位空白可省略該小項）；若範文完全無人名對白或無法分辨角色，請只輸出 NONE。`,
-    ].join('\n')
+      !wantVoices
+        ? '此文風卡將跨題材套用於其他原創故事，必須徹底抽離所有原作人名、地名、朝代／組織名稱與特定設定詞彙，僅保留可遷移的純筆法與敘事節奏。'
+        : '',
+    ].filter(Boolean)
+
+    if (resolvedAnchorMode === 'anonymized') {
+      sysSections.push(
+        '',
+        '===STYLE_ANCHORS===',
+        `請依據範文筆法改寫／創作 **3～4 段完全脫敏的「純筆法示範短段」**，每段 70～160 字，段與段之間以獨立一行 \`---\` 分隔。`,
+        `每段開頭標註一個場景標籤（擇一：${sceneTagsExample}），精準還原範文的句長節奏、對話接話密度、感官顆粒度與情緒留白；`,
+        '【最高脫敏紅線】嚴禁出現原作任何真實人名、地名、朝代、宗門、組織或專屬設定名詞，一律改用「他」「她」「對方」「來人」「桌上那盞茶」等匿名代稱與通用日常物件，確保套用到全新原創世界時零串戲。'
+      )
+    }
+    if (wantVoices) {
+      sysSections.push(
+        '',
+        '===CHARACTER_VOICES===',
+        `若提供了「全書高頻出場角色排行與代表對白」或範文中有明確具名角色的對白，請**嚴格依全書出場頻率由高到低優先順序**列出最多 **14 位**主要／高頻常駐角色（優先覆蓋前 10～14 位有明確說話特徵的常駐主角與重要配角，**嚴禁把只在單一段落客串的一閃而過龍套充數，更切勿虛構書中不存在的角色**；若書中具名有對白角色不足 14 位則有幾位寫幾位）。每行 1 位，嚴格使用格式：${voiceSchemaHint}（某一欄位空白可省略該小項）；若範文完全無人名對白或無法分辨角色，請只輸出 NONE。`
+      )
+    }
+
+    const system = sysSections.join('\n')
     const userPrompt = [
       fileName ? `【檔案參考】${String(fileName).slice(0, 80)}` : '',
       statsBlock && !analyzed.excerpt.startsWith('【客觀語言指紋') ? statsBlock : '',
@@ -4222,7 +4263,7 @@ export function apply(ctx) {
         sessionId: gameId,
         timeoutMs: 120000,
       })
-      const { styleRaw, voiceRaw } = splitExtractStyleSections(out)
+      const { styleRaw, anchorRaw, voiceRaw } = splitExtractStyleSections(out)
       let cleaned = cleanModelText(styleRaw).slice(0, 1200)
       if (cleaned) {
         cleaned = applyCharFixes(cleaned, { enablePhrases: true, toScript }).text
@@ -4234,7 +4275,7 @@ export function apply(ctx) {
       }
       let characterVoicesText = ''
       let characterVoicesCount = 0
-      if (voiceRaw) {
+      if (wantVoices && voiceRaw) {
         const fixedVoiceRaw = applyCharFixes(voiceRaw, { enablePhrases: true, toScript }).text
         const parsedVoices = parseCharacterVoices(fixedVoiceRaw)
         let sortedVoices = parsedVoices
@@ -4256,8 +4297,19 @@ export function apply(ctx) {
         characterVoicesText = serializeCharacterVoices(sortedVoices, toScript, 16)
         characterVoicesCount = parseCharacterVoices(characterVoicesText).length
       }
-      const autoAnchors = extractStyleAnchorsFromText(raw, { maxAnchors: 6, tagScene: true })
-      const anchorsText = autoAnchors.join('\n---\n')
+
+      let anchorsList = []
+      if (resolvedAnchorMode === 'anonymized') {
+        if (anchorRaw) {
+          let fixedAnchorRaw = applyCharFixes(anchorRaw, { enablePhrases: true, toScript }).text
+          fixedAnchorRaw = normalizeQuotes(fixedAnchorRaw, toScript === 'simp' ? 'simp_curly' : 'trad_corner').text
+          anchorsList = parseAnonymizedStyleAnchors(fixedAnchorRaw, { maxAnchors: 4, tagScene: true })
+        }
+      } else if (resolvedAnchorMode === 'raw') {
+        anchorsList = extractStyleAnchorsFromText(raw, { maxAnchors: 6, tagScene: true })
+      }
+      const anchorsText = anchorsList.join('\n---\n')
+
       emitLog({
         evt: 'extract-style',
         gameId,
@@ -4265,7 +4317,9 @@ export function apply(ctx) {
         toScript,
         inputChars: raw.length,
         styleCardChars: cleaned.length,
-        anchorsCount: autoAnchors.length,
+        anchorsCount: anchorsList.length,
+        anchorMode: resolvedAnchorMode,
+        extractVoices: wantVoices,
         characterVoicesCount,
         rankedCandidatesCount: rankedOrder.length,
         ok: true,
@@ -4274,9 +4328,12 @@ export function apply(ctx) {
         ok: true,
         styleCard: cleaned,
         anchorsText,
-        anchorsCount: autoAnchors.length,
+        anchorsCount: anchorsList.length,
+        anchorMode: resolvedAnchorMode,
         characterVoicesText,
         characterVoicesCount,
+        extractVoices: wantVoices,
+        extractAnchors: wantAnchors,
         rankedCharacters: rankedOrder.slice(0, 16),
         statsSummary: statsBlock,
         toScript,
@@ -4396,6 +4453,7 @@ export const __test = Object.freeze({
   formatVoiceInjectionBlock,
   serializeCharacterVoices,
   splitExtractStyleSections,
+  parseAnonymizedStyleAnchors,
   findSpeechObjDefects,
   scanWindowClusters,
   scanSyntaxAndTranslationese,
