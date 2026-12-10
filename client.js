@@ -2282,11 +2282,24 @@ window.__ModuleLoader__.load({
         )
 
         // 2. Verbalized Sampling
+        let vsVal = '未開啟（預設關閉）'
+        let vsColor = 'var(--ap-muted)'
+        if (f.verbalizedSampling) {
+          if (f.verbalizedSamplingGenInjected) {
+            vsVal = '已開啟（本輪生成前已置頂注入 2 行強制取樣任務）'
+            vsColor = 'var(--ap-good)'
+          } else if (f.turnSectionTruncated && (f.turnSectionDropped || []).includes('Verbalized Sampling')) {
+            vsVal = '已開啟（本輪因字數預算上限遭裁減）'
+            vsColor = 'var(--ap-warn)'
+          } else {
+            vsVal = '已開啟（本輪未經生成前注入，如手動重校或重啟後首輪）'
+          }
+        }
         rows.push(
           item(
             'Verbalized Sampling（破套路）',
-            f.verbalizedSampling ? '已開啟（於主模型生成前引導思考區多路取樣）' : '未開啟（預設關閉）',
-            f.verbalizedSampling ? 'var(--ap-good)' : 'var(--ap-muted)'
+            vsVal,
+            vsColor
           )
         )
 

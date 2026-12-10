@@ -75,6 +75,7 @@ import {
   isRhetoricalSkeleton,
   extractRhetoricalSkeletons,
   computeDecayedCooldown,
+  stripNonNarrativeBlocks,
   classifyTurnOpening,
   analyzeTurnBehavioralMetrics,
   deriveBehavioralAdaptation,
@@ -152,9 +153,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 export const PLUGIN_VERSION = (() => {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'))
-    return String(pkg?.version || '1.45.0').trim()
+    return String(pkg?.version || '1.45.1').trim()
   } catch {
-    return '1.45.0'
+    return '1.45.1'
   }
 })()
 const LOG_PATH = path.join(__dirname, 'proof.log')
@@ -1467,6 +1468,32 @@ export function readCardStyleSpec(card) {
   return { limits, styleGuide }
 }
 
+export function buildVerbalizedSamplingBlock({
+  recurringKeys = [],
+  structuralFlags = [],
+  cooldownWords = [],
+  openingMonotony = '',
+} = {}) {
+  const focusItems = []
+  if (openingMonotony === 'weather_time') focusItems.push('景物／時間套路起手')
+  else if (openingMonotony === 'character_micro') focusItems.push('人物微動作套路起手')
+  if (structuralFlags.includes('dialogue_sandwich')) focusItems.push('「台詞＋動作＋台詞」三明治模板')
+  if (structuralFlags.includes('telegraph_short_paras')) focusItems.push('一句一段碎句電報體')
+  if (structuralFlags.includes('iso_rhythm') || recurringKeys.includes('isomorphic_rhythm')) focusItems.push('同字數同構句拍')
+  if (recurringKeys.includes('dialogue_ai_tone')) focusItems.push('說教／翻譯腔對白')
+  if (recurringKeys.includes('ledger_metaphor')) focusItems.push('帳本算帳隱喻')
+  if (Array.isArray(cooldownWords) && cooldownWords.length > 0) {
+    focusItems.push(`高頻動作「${cooldownWords.slice(0, 2).join('／')}」`)
+  }
+  const focusSuffix = focusItems.length ? `（本輪重點避開：${focusItems.slice(0, 2).join('、')}）` : ''
+  return [
+    '【動筆前強制步驟｜Verbalized Sampling（破除套路，僅寫於思考／規劃區、嚴禁輸出至正文）】',
+    '動筆前先在思考區或規劃區用 2 行完成取樣：',
+    `1) 直覺套路（p≈0.7，捨棄）：寫出第一直覺最常見的開場或接話套路${focusSuffix}。`,
+    '2) 改採方案（p≈0.2，採用）：改用一個反套路但貼合人設與當下情境的切入角度或接話動作。',
+  ].join('\n')
+}
+
 // 跨輪次生成前輕量文體提醒（含分層總字數預算護欄，供 turnSection 注入）
 export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'standard', extra = {}) {
   const {
@@ -1479,6 +1506,7 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
     sampleAnchors = [],
     voiceBlock = '',
     verbalizedSampling = false,
+    openingMonotony = '',
     behaviorHints = [],
     maxTotalChars = 2200,
   } = extra
@@ -1546,22 +1574,24 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
   if (utteranceGateActive) {
     hints.push('【知而不言邊界】心裡知道的設定 ≠ 嘴上要解釋的話。熟人或同陣營角色對話時，禁止在台詞裡複誦彼此早已知情的公開履歷、歷史沿革或世界觀百科，只說當下互動所需的口語。')
   }
-  if (verbalizedSampling) {
-    hints.push('【多樣性構思（Verbalized Sampling）】動筆前先在思考區比較兩種截然不同的對話接法或切入角度並評估典型度，刻意捨棄最俗套的第一直覺模板，選用新鮮但貼合人設的那一種。')
-  }
-
+  let curVsBlock = verbalizedSampling
+    ? buildVerbalizedSamplingBlock({ recurringKeys, structuralFlags, cooldownWords, openingMonotony })
+    : ''
   let curCard = String(styleCardText || '').trim()
   let curAnchors = Array.isArray(sampleAnchors) ? sampleAnchors.map((x) => String(x || '').trim()).filter(Boolean) : []
   let curVoice = String(voiceBlock || '').trim()
   let curHints = hints.slice(0, 8)
   const budget = (Number.isFinite(maxTotalChars) && maxTotalChars > 0) ? Math.floor(maxTotalChars) : 0
 
-  if (!curHints.length && !curCard && !curAnchors.length && !curVoice) {
-    return { text: '', chars: 0, budget, truncated: false, droppedParts: [] }
+  if (!curVsBlock && !curHints.length && !curCard && !curAnchors.length && !curVoice) {
+    return { text: '', chars: 0, budget, truncated: false, droppedParts: [], verbalizedSamplingInjected: false }
   }
 
   const compose = () => {
     const out = []
+    if (curVsBlock) {
+      out.push(curVsBlock)
+    }
     if (curCard) {
       out.push(`【正面文風參考（Style Card）】\n${curCard}`)
     }
@@ -1607,6 +1637,11 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
       }
       if (!droppedParts.includes('角色基因')) droppedParts.push('角色基因')
     }
+    if (curVsBlock && text.length > budget) {
+      curVsBlock = ''
+      if (!droppedParts.includes('Verbalized Sampling')) droppedParts.push('Verbalized Sampling')
+      text = compose()
+    }
     if (curCard && text.length > budget) {
       const header = '【正面文風參考（Style Card）】\n'
       const avail = Math.max(24, budget - header.length - 1)
@@ -1622,6 +1657,7 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
     budget,
     truncated: droppedParts.length > 0,
     droppedParts,
+    verbalizedSamplingInjected: Boolean(curVsBlock),
   }
 }
 
@@ -2160,8 +2196,13 @@ export function apply(ctx) {
                 sampleAnchorsTotal: rotated.total,
                 voiceProfilesCount: 0,
                 verbalizedSampling: false,
+                verbalizedSamplingInjected: false,
                 utteranceGateActive: false,
                 preHintActive: false,
+                turnSectionChars: 0,
+                turnSectionBudget: 2200,
+                turnSectionTruncated: false,
+                turnSectionDropped: [],
                 cooldownWords: [],
                 structuralFlags: [],
               })
@@ -2209,6 +2250,7 @@ export function apply(ctx) {
             sampleAnchors: rotated.selected,
             voiceBlock,
             verbalizedSampling,
+            openingMonotony: behaviorAdapt.openingMonotony || '',
             behaviorHints: behaviorAdapt.hints,
           })
           if (gameId) {
@@ -2221,6 +2263,7 @@ export function apply(ctx) {
               sampleAnchorsSceneMatched: rotated.matchedCount || 0,
               voiceProfilesCount: voiceProfiles.length,
               verbalizedSampling,
+              verbalizedSamplingInjected: Boolean(builtMeta.verbalizedSamplingInjected),
               utteranceGateActive,
               behaviorAdaptActive: behaviorAdapt.active,
               behaviorAdaptSummary: behaviorAdapt.summary,
@@ -2605,6 +2648,7 @@ export function apply(ctx) {
             rlhfFunctionRatio: rhythmAudit.rlhfFunctionRatio ?? 0,
             addressWarnings,
             verbalizedSampling: Boolean(cfg.verbalizedSampling),
+            verbalizedSamplingGenInjected: Boolean(lastHook?.verbalizedSamplingInjected),
             entityLockMode,
             entityLockRuleCount: mergedEntityRules.length,
             entityLockCustomCount: customRules.length,
@@ -3734,6 +3778,11 @@ export function apply(ctx) {
           dedupReverted: report.tier2.dedupReverted || 0,
           deletionGuardTripped: Boolean(report.tier2.deletionGuardTripped),
           verbalizedSampling: Boolean(cfg.verbalizedSampling),
+          verbalizedSamplingGenInjected: Boolean(report.features?.verbalizedSamplingGenInjected),
+          turnSectionChars: report.features?.turnSectionChars || 0,
+          turnSectionBudget: report.features?.turnSectionBudget || 2200,
+          turnSectionTruncated: Boolean(report.features?.turnSectionTruncated),
+          turnSectionDropped: report.features?.turnSectionDropped || [],
           cooldownWords: report.localAudit?.cooldownWords || [],
           structuralRecurring: report.localAudit?.structuralRecurring || [],
           applied: report.tier2.applied || 0,
@@ -4407,6 +4456,7 @@ export const __test = Object.freeze({
   surgicalPolishParagraph,
   runLocalTier1Pipeline,
   runOfflineProof,
+  buildVerbalizedSamplingBlock,
   buildTurnConstraintHint,
   buildTurnConstraintHintWithMeta,
   SETTINGS_SCHEMA,
@@ -4475,6 +4525,7 @@ export const __test = Object.freeze({
   isRhetoricalSkeleton,
   extractRhetoricalSkeletons,
   computeDecayedCooldown,
+  stripNonNarrativeBlocks,
   classifyTurnOpening,
   analyzeTurnBehavioralMetrics,
   deriveBehavioralAdaptation,

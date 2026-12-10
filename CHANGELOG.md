@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.45.1
+
+### Fix & Feature：Verbalized Sampling 置頂硬格式取樣強化、開場分類思考標籤過濾修復與 `turnSection` 注入遙測補全
+- **Verbalized Sampling 升級為置頂 2 行強制取樣任務 (`index.mjs`)**：
+  - 新增 `buildVerbalizedSamplingBlock()`：將 Verbalized Sampling 從 `【敘事文體微調提醒（AutoProof）】` 尾端的軟建議抽離為獨立區塊 `【動筆前強制步驟｜Verbalized Sampling（破除套路，僅寫於思考／規劃區、嚴禁輸出至正文）】`，要求主模型於思考區或自訂規劃區先用 2 行完成 `1) 直覺套路（p≈0.7，捨棄）` → `2) 改採方案（p≈0.2，採用）`，並自動帶入最多 2 項當下會話高頻復發套路（如連續開場單調、三明治對話、碎句電報體、同構句拍、對白 AI 腔、帳本隱喻或高頻冷卻動作）。
+  - 於 `buildTurnConstraintHintWithMeta()` 中置頂輸出於正面文風卡之前，免受 `hints.slice(0, 8)` 裁切；2,200 字預算護欄的裁減順位延後至寫作範例、部分習慣提醒與角色基因之後（僅在極端小預算下為了保住 Style Card 才裁減並記錄 `'Verbalized Sampling'`）。
+- **修復開場分類與行為指標盲點 (`lib/local-rules.mjs`)**：
+  - 新增 `stripNonNarrativeBlocks()`，在分類與統計前濾除各類自訂思考／規劃區塊（如 `<think>`、`<thought>`、`*_think`、`*_planning~` 等）與外層 `<story_continuation>` 包裝標籤。
+  - 擴充 `isNonNarrativeHeaderLine()`，略過 `NPC名稱:...` 等短元資料行與 `地點·場所`、`場景代號 地點·場所·時間` 等場景標題行，讓 `classifyTurnOpening()` 與 `analyzeTurnBehavioralMetrics()`（`openingKind`、`frontLoadChars`、`openingMonotony`）恢復準確追蹤正文首段。
+- **補全 `proof.log` 與報告面板注入遙測 (`index.mjs` / `client.js`)**：
+  - `report.features` 與 `proof.log` 補記 `verbalizedSamplingGenInjected`、`turnSectionChars`、`turnSectionBudget`、`turnSectionTruncated`、`turnSectionDropped`，便於後續從日誌精準做 A/B 歸因。
+  - 報告面板區分「本輪生成前已置頂注入 2 行強制取樣任務」「因字數預算上限遭裁減」與「未經生成前注入（如手動重校）」。
+
 ## 1.45.0
 
 ### Feature：原創卡通用純文風＋脫敏寫作範例萃取（可選跳過角色基因、防誤覆蓋）

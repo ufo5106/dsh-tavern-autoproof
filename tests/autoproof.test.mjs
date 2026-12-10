@@ -3117,3 +3117,131 @@ test('v1.45.0 通用原創卡純文風萃取＋脫敏寫作範例（可選跳過
 
   dispose()
 })
+
+test('Verbalized Sampling 置頂硬格式取樣、標籤/場景標頭過濾與遙測補全', async () => {
+  const {
+    buildTurnConstraintHintWithMeta,
+    stripNonNarrativeBlocks,
+    classifyTurnOpening,
+    analyzeTurnBehavioralMetrics,
+  } = __test
+
+  // 1. Verbalized Sampling 置頂且免受 hints.slice(0, 8) 截斷，並帶入近期套路焦點
+  const vsMeta = buildTurnConstraintHintWithMeta(
+    ['paired_reversal', 'action_inflation', 'reduplication_cluster', 'soft_suspense_escalation', 'ledger_metaphor', 'vague_mystique_shell', 'dialogue_ai_tone', 'isomorphic_rhythm'],
+    'aggressive',
+    {
+      styleCardText: '短句推進，直給反應。',
+      sampleAnchors: ['範例一：門開了，風灌進屋裡。'.repeat(4)],
+      cooldownWords: ['挑眉', '垂眼'],
+      structuralFlags: ['dialogue_sandwich', 'telegraph_short_paras', 'tidy_ending', 'flat_pacing'],
+      openingMonotony: 'weather_time',
+      utteranceGateActive: true,
+      verbalizedSampling: true,
+      behaviorHints: ['行為提示 A'],
+    }
+  )
+  assert.equal(vsMeta.verbalizedSamplingInjected, true)
+  const vsPos = vsMeta.text.indexOf('【動筆前強制步驟｜Verbalized Sampling')
+  const cardPos = vsMeta.text.indexOf('【正面文風參考（Style Card）】')
+  const hintPos = vsMeta.text.indexOf('【敘事文體微調提醒（AutoProof）】')
+  assert.equal(vsPos, 0)
+  assert.ok(cardPos > vsPos)
+  assert.ok(hintPos > cardPos)
+  assert.ok(vsMeta.text.includes('p≈0.7'))
+  assert.ok(vsMeta.text.includes('p≈0.2'))
+  assert.ok(vsMeta.text.includes('景物／時間套路起手'))
+  assert.ok(vsMeta.text.includes('「台詞＋動作＋台詞」三明治模板'))
+
+  // 2. 中等預算先裁寫作範例與部分習慣提醒時，VS 仍存活；極端小預算時為保 Style Card 可正常裁減並標記
+  const midBudget = buildTurnConstraintHintWithMeta(['dialogue_ai_tone', 'ledger_metaphor'], 'aggressive', {
+    styleCardText: '人物多用短句與具體動作推進。',
+    sampleAnchors: ['寫作範例：'.repeat(40), '第二組範例：'.repeat(40)],
+    structuralFlags: ['dialogue_sandwich', 'telegraph_short_paras', 'tidy_ending'],
+    verbalizedSampling: true,
+    maxTotalChars: 340,
+  })
+  assert.equal(midBudget.verbalizedSamplingInjected, true)
+  assert.ok(midBudget.droppedParts.includes('寫作範例'))
+
+  const tinyBudget = buildTurnConstraintHintWithMeta([], 'standard', {
+    styleCardText: '核心文風基準：'.repeat(12),
+    verbalizedSampling: true,
+    maxTotalChars: 220,
+  })
+  assert.equal(tinyBudget.verbalizedSamplingInjected, false)
+  assert.ok(tinyBudget.droppedParts.includes('Verbalized Sampling'))
+  assert.ok(tinyBudget.text.includes('【正面文風參考（Style Card）】'))
+
+  // 3. stripNonNarrativeBlocks / classifyTurnOpening / analyzeTurnBehavioralMetrics 跳過思考規劃標籤與地點標頭
+  const dialogueWrapped = [
+    '<custom_think>',
+    'NPC名稱:甲角色(冷靜+敏銳)',
+    '</custom_think>',
+    '',
+    '<custom_planning~>',
+    '- 回顧當前情況：夜晚，客棧內',
+    '</custom_planning~>',
+    '',
+    '<story_continuation>',
+    '城南客棧·二樓',
+    '',
+    '「這杯茶你喝不喝？」她把杯子往前一推。',
+    '</story_continuation>',
+  ].join('\n')
+  assert.ok(!stripNonNarrativeBlocks(dialogueWrapped).includes('甲角色(冷靜+敏銳)'))
+  assert.equal(classifyTurnOpening(dialogueWrapped), 'dialogue')
+  const dlgMetrics = analyzeTurnBehavioralMetrics(dialogueWrapped)
+  assert.equal(dlgMetrics.openingKind, 'dialogue')
+  assert.equal(dlgMetrics.frontLoadChars, 0)
+
+  const weatherWrapped = '<custom_think>\nNPC名稱:乙角色\n</custom_think>\n\n北山·石亭\n\n夜色壓得很低，窗外飄著細雨。'
+  assert.equal(classifyTurnOpening(weatherWrapped), 'weather_time')
+
+  const microWrapped = '<custom_think>\nNPC名稱:丙角色\n</custom_think>\n\nS1 城北小院·廊下·子時\n\n她微微垂下眼簾，手指輕敲桌面。'
+  assert.equal(classifyTurnOpening(microWrapped), 'character_micro')
+
+  // 4. turnSection -> settledHandler -> report 端到端遙測與開場分類驗證
+  let turnSectionProvider = null
+  let settledHandler = null
+  const handlers = new Map()
+  let curText = dialogueWrapped
+  const dispose = apply({
+    _disableLog: true,
+    tavern: {
+      apiVersion: 11,
+      gameSettings() {},
+      turnSection(def) { turnSectionProvider = def },
+      onTurnSettled(fn) { settledHandler = fn },
+      onTimelineChanged() {},
+      onGameRemoved() {},
+      handle(name, fn) { handlers.set(name, fn) },
+      async getGameSettings() {
+        return {
+          enabled: true,
+          tier2: false,
+          verbalizedSampling: true,
+          styleCardEnabled: true,
+          styleCardText: '白描短句為主。',
+        }
+      },
+      async getCard() { return { id: 'card-vs-telemetry', name: 'VS遙測測試卡', description: '繁體設定。' } },
+      async getTurnState() { return { turn: 1 } },
+      async getTurn() { return { turn: 1, textVersion: 'v1', rawText: curText } },
+      async readTurnData() { return null },
+      async saveTurnData() {},
+      async editTurn({ text }) { curText = text; return { textVersion: 'v2', text } },
+    },
+  })
+
+  const injected = await turnSectionProvider.text({ gameId: 'g-vs-tel' })
+  assert.ok(injected.startsWith('【動筆前強制步驟｜Verbalized Sampling'))
+  await settledHandler({ gameId: 'g-vs-tel', turn: 1, textVersion: 'v1', text: curText })
+  const rpt = await handlers.get('dsh-tavern-autoproof/report')({ gameId: 'g-vs-tel', turn: 1 })
+  assert.equal(rpt.features.verbalizedSampling, true)
+  assert.equal(rpt.features.verbalizedSamplingGenInjected, true)
+  assert.equal(rpt.features.turnSectionChars, injected.length)
+  assert.equal(rpt.features.turnSectionTruncated, false)
+  assert.equal(rpt.features.openingKind, 'dialogue')
+  dispose()
+})
