@@ -20,6 +20,7 @@ import {
   isSensitiveNsfwSegment,
   isModelRefusalText,
   isDialogueProtectedParagraph,
+  detectTier2MetaLeak,
   validateTier2Rewrite,
   locateParagraphIssues,
   pickContrastiveExemplars,
@@ -165,9 +166,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 export const PLUGIN_VERSION = (() => {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'))
-    return String(pkg?.version || '1.46.0').trim()
+    return String(pkg?.version || '1.46.1').trim()
   } catch {
-    return '1.46.0'
+    return '1.46.1'
   }
 })()
 const LOG_PATH = path.join(__dirname, 'proof.log')
@@ -1522,8 +1523,8 @@ export function buildVerbalizedSamplingBlock({
   const uniqueFocus = [...new Set(focusItems)].slice(0, 2)
   const focusSuffix = uniqueFocus.length ? `（本輪重點避開：${uniqueFocus.join('、')}）` : ''
   return [
-    '【動筆前強制步驟｜Verbalized Sampling（破除套路，僅寫於思考／規劃區、嚴禁輸出至正文）】',
-    '動筆前先在思考區或規劃區用 2 行完成取樣：',
+    '【動筆前強制步驟｜Verbalized Sampling（僅限內部推理或工具思考欄位，嚴禁輸出至正文或自創 XML 標籤）】',
+    '動筆前先在模型內部思考或工具 think／analysis 欄位用 2 行完成取樣（切勿寫進正文、切勿新增規劃或狀態標籤）：',
     `1) 直覺套路（p≈0.7，捨棄）：寫出第一直覺最常見的開場或接話套路${focusSuffix}。`,
     '2) 改採方案（p≈0.2，採用）：改用一個反套路但貼合人設與當下情境的切入角度或接話動作。',
   ].join('\n')
@@ -1757,8 +1758,21 @@ export function buildTurnConstraintHint(recurringKeys = [], mode = 'standard', e
 export function cleanModelText(s) {
   let t = String(s ?? '').trim()
   t = t.replace(/^\s*```[a-zA-Z]*\s*\n?/, '').replace(/\n?```\s*$/, '')
-  t = t.replace(/^\s*\[\d+\]\s*/, '')
-  t = t.replace(/^\s*(?:改寫|改写|校對後|校对后|結果|结果|以下是)[^\n]{0,12}[：:]\s*\n?/, '')
+  t = t.replace(/<(?:think|thought|reasoning|analysis)\b[^>]*>[\s\S]*?<\/(?:think|thought|reasoning|analysis)>\s*/gi, '')
+  let prev = ''
+  while (t !== prev) {
+    prev = t
+    t = t.replace(/^\s*\[\d+\]\s*/, '')
+    t = t.replace(
+      /^\s*[（(【\[][^）)】\]\n]{4,140}(?:命中|其餘保留|其余保留|保留原|去掉了|刪去了|删去了|已順|已顺|改後|改后|修改後|修改后|改寫|改写|潤飾|润饰|校對|校对|對仗|对仗|AI腔|句式|原句|無需修改|无需修改)[^）)】\]\n]{0,40}[）)】\]]\s*(?:[—\-–]{1,3}\s*)?(?:(?:改後|改后|改寫後|改写后|修改後|修改后|潤飾後|润饰后|校對後|校对后|修正後|修正后|優化後|优化后|結果|结果|正文)\s*[：:]\s*)?\n+/i,
+      ''
+    )
+    t = t.replace(
+      /^\s*(?:[—\-–]{1,3}\s*)?(?:改寫後|改写后|改寫|改写|改後|改后|修改後|修改后|潤飾後|润饰后|校對後|校对后|修正後|修正后|優化後|优化后|結果|结果|以下是(?:改寫|改写|修改|潤飾|润饰|校對|校对)?(?:結果|结果|正文)?)[^\n]{0,12}[：:]\s*\n?/i,
+      ''
+    )
+  }
+  t = t.replace(/\n+\s*[（(【\[](?:註|注|說明|说明|修改說明|修改说明|校對說明|校对说明|改動說明|改动说明)[：:][^）)】\]\n]{2,120}[）)】\]]\s*$/i, '')
   return t.trim()
 }
 
@@ -4740,6 +4754,7 @@ export const __test = Object.freeze({
   buildVerbalizedSamplingBlock,
   buildTurnConstraintHint,
   buildTurnConstraintHintWithMeta,
+  cleanModelText,
   SETTINGS_SCHEMA,
   DEFAULT_SETTINGS,
   normalizeSettings,
@@ -4837,4 +4852,5 @@ export const __test = Object.freeze({
   evaluateInterventionEfficacy,
   harvestGoldenAnchor,
   shouldBypassTier2ByCleanStreak,
+  detectTier2MetaLeak,
 })

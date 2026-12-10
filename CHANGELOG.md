@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.46.1
+
+### Fix：攔截 Tier 2 思考／校對說明洩漏、清理破損工具／規劃 XML 與收緊 VS 提示
+- **Tier 2 校對元說明清理與寫回守門 (`cleanModelText` / `detectTier2MetaLeak` / `validateTier2Rewrite`)**：
+  - `cleanModelText()` 現可剝離 `<think>`／`<thought>`／`<reasoning>`／`<analysis>` 區塊、括號內部校對評語接「`——改後：`／`修改後：`／`潤飾後：`」前綴以及段尾編輯說明註記。
+  - 新增 `detectTier2MetaLeak()` 並整合進 `validateTier2Rewrite()`（即使 `guardLevel='off'` 亦無條件守門），凡未洗淨的思考標籤、校對元說明或單行無故拆出帶評語首尾行者直接以 `tier2-meta-leak` 整段拒收退回原文，避免污染正文與推偏 Diff 行號。
+- **Tier 1 工具／規劃殘片與誤洩漏 VS 行清理 (`scanAndCleanMetaLeakage`)**：
+  - 擴充 `TOOL_XML_TRACE_PATTERNS` 與 `META_LEAK_LINE_PATTERNS`，保守清除破損／孤立工具關閉標籤鏈（如 `</aar_value></arg></invoke><status>…</tool_result>`）、`<think>`、空規劃標籤、孤立包裝標籤及誤寫入正文的 Verbalized Sampling 兩行草稿；保留預設專用思考／記憶標籤與帶屬性保護標籤完整性。
+- **收緊 Verbalized Sampling 措辭與自照鏡引號邊界 (`buildVerbalizedSamplingBlock` / `extractHabitMirrorSnippets`)**：
+  - `buildVerbalizedSamplingBlock()` 改明確規範「僅限內部推理或工具 `think`／`analysis` 欄位，嚴禁輸出至正文或自創 XML 標籤」。
+  - `extractHabitMirrorSnippets()` 跳過 `<=4` 字短歸因標記，並將對話三明治片段標準化為 `「…」動作描寫「…」`，避免切出 `」…「` 半截引號。
+
 ## 1.46.0
 
 ### Major Feature：多輪文風恆溫器引擎（EWMA 漂移向量、原句自照鏡閉環、黃金段落自舉與潔淨連勝省流）

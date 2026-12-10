@@ -3509,3 +3509,88 @@ test('v1.46.0 多輪文風恆溫器（P0 EWMA 漂移／自照鏡閉環／結尾�
   assert.ok(nextPrompt.includes('銅鑰匙') || nextPrompt.includes('茶涼了就別喝'))
   dispose()
 })
+
+test('v1.46.1 防思考／校對說明洩漏、破損工具／規劃標籤清理與自照鏡引號邊界修復', () => {
+  const {
+    cleanModelText,
+    validateTier2Rewrite,
+    detectTier2MetaLeak,
+    scanAndCleanMetaLeakage,
+    extractHabitMirrorSnippets,
+    buildVerbalizedSamplingBlock,
+    splitSegments,
+    reassemble,
+  } = __test
+
+  // 1. cleanModelText：剝離括號校對評語＋——改後：、<think> 區塊與尾部修改說明
+  const dirtyTier2 = '（命中成立的句子已順，去掉了少許彙報式對仗，其餘保留。）——改後：\n「城南客棧已打點妥當。」'
+  assert.equal(cleanModelText(dirtyTier2), '「城南客棧已打點妥當。」')
+
+  const thinkTier2 = '<think>先分析這段的節奏</think>\n甲角色把茶盞放回桌面。'
+  assert.equal(cleanModelText(thinkTier2), '甲角色把茶盞放回桌面。')
+
+  const trailingNoteTier2 = '甲角色推開木窗，望向街角。\n（修改說明：刪去冗詞）'
+  assert.equal(cleanModelText(trailingNoteTier2), '甲角色推開木窗，望向街角。')
+
+  // 2. validateTier2Rewrite & detectTier2MetaLeak：即使 guardLevel='off' 也拒收校對元說明或思考標籤洩漏
+  const origLine = '甲角色把茶杯推到桌角，起身往城南客棧門外走去。'
+  const badMetaNext = '（已修正對仗，其餘保留）——改後：\n甲角色把茶杯推到桌角，起身往門外走去。'
+  assert.equal(detectTier2MetaLeak(origLine, badMetaNext), true)
+  const metaReject = validateTier2Rewrite(origLine, badMetaNext, 'off')
+  assert.equal(metaReject.ok, false)
+  assert.equal(metaReject.reason, 'tier2-meta-leak')
+
+  const thinkReject = validateTier2Rewrite(origLine, '<think>檢查對仗</think>\n甲角色把茶杯推到桌角，起身往門外走去。', 'strict')
+  assert.equal(thinkReject.ok, false)
+  assert.equal(thinkReject.reason, 'tier2-meta-leak')
+
+  assert.equal(validateTier2Rewrite(origLine, '甲角色將茶杯擱到桌角，隨即推門步入暮色。', 'strict').ok, true)
+
+  // 3. scanAndCleanMetaLeakage：清理破損工具關閉鏈、<think>、<acg_planning_done>、孤立 <story_continuation> 與誤洩漏 VS 行，並保持合法標籤與 HTML 保護完整
+  const leakedDoc = [
+    '<role_think>',
+    'NPC名稱:甲角色(冷靜+果斷)',
+    '</role_think>',
+    '<think>這是內部思考草稿，不應進正文</think>',
+    '<story_continuation>',
+    '【動筆前強制步驟｜Verbalized Sampling（僅限內部推理或工具思考欄位，嚴禁輸出至正文或自創 XML 標籤）】',
+    '1) 直覺套路（p≈0.7，捨棄）：先寫人物皺眉停頓。',
+    '2) 改採方案（p≈0.2，採用）：直接推門而入接上對話。',
+    '甲角色伸手推開木門，桌上茶盞微晃。',
+    '</aar_value></arg></invoke><status></status><message></message></tool_result>',
+    '<acg_planning_done></acg_planning_done>',
+    '<MemoryEdit>',
+    '追加 客棧會面記錄',
+    '</MemoryEdit>',
+  ].join('\n')
+  const cleanedDoc = scanAndCleanMetaLeakage(leakedDoc, { clean: true })
+  assert.ok(!cleanedDoc.text.includes('這是內部思考草稿'))
+  assert.ok(!cleanedDoc.text.includes('<story_continuation>'))
+  assert.ok(!cleanedDoc.text.includes('Verbalized Sampling'))
+  assert.ok(!cleanedDoc.text.includes('</aar_value>'))
+  assert.ok(!cleanedDoc.text.includes('<acg_planning_done>'))
+  assert.ok(cleanedDoc.text.includes('<role_think>'))
+  assert.ok(cleanedDoc.text.includes('NPC名稱:甲角色(冷靜+果斷)'))
+  assert.ok(cleanedDoc.text.includes('甲角色伸手推開木門，桌上茶盞微晃。'))
+  assert.ok(cleanedDoc.text.includes('<MemoryEdit>'))
+  assert.ok(cleanedDoc.toolTraceRemovedCount >= 4)
+
+  const segsCheck = splitSegments(cleanedDoc.text)
+  assert.ok(reassemble(segsCheck).includes('甲角色伸手推開木門，桌上茶盞微晃。'))
+
+  // 4. extractHabitMirrorSnippets：三明治片段不出現「」開頭或「結尾」的半截引號，短歸因標籤（<=4字）略過
+  const swText = '「這茶涼了。」甲角色盯著桌上那隻白瓷碗，頭也不抬，「你先下去吧。」'
+  const swSnips = extractHabitMirrorSnippets(swText, { structuralFlags: ['dialogue_sandwich'] })
+  assert.ok(swSnips.dialogue_sandwich.startsWith('「…」'))
+  assert.ok(!swSnips.dialogue_sandwich.startsWith('」'))
+  assert.ok(!swSnips.dialogue_sandwich.endsWith('「'))
+
+  const bareAttrib = '「這茶涼了。」甲道，「你先下去。」'
+  const bareSnips = extractHabitMirrorSnippets(bareAttrib, { structuralFlags: ['dialogue_sandwich'] })
+  assert.equal(bareSnips.dialogue_sandwich, undefined)
+
+  // 5. buildVerbalizedSamplingBlock：收緊措辭
+  const vsText = buildVerbalizedSamplingBlock({ structuralFlags: ['dialogue_sandwich'] })
+  assert.ok(vsText.includes('【動筆前強制步驟｜Verbalized Sampling'))
+  assert.ok(vsText.includes('嚴禁輸出至正文或自創 XML 標籤'))
+})

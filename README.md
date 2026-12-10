@@ -1,8 +1,8 @@
 # 澄文-AutoProof-自適應敘事精修與去AI味引擎
 
-> **LucidProse · AutoProof (`v1.46.0`)** —— 專為 [DSH Tavern](https://github.com/flizzywine/dsh-tavern) 打造的中文互動小說／長篇角色扮演 **生成前多輪文風恆溫器、純本地 0-Token 淨化、自適應並行精編與可回溯校審引擎**。
+> **LucidProse · AutoProof (`v1.46.1`)** —— 專為 [DSH Tavern](https://github.com/flizzywine/dsh-tavern) 打造的中文互動小說／長篇角色扮演 **生成前多輪文風恆溫器、純本地 0-Token 淨化、自適應並行精編與可回溯校審引擎**。
 
-[![Version](https://img.shields.io/badge/version-v1.46.0-10b981)](#v1430-%E6%A0%B8%E5%BF%83%E6%9E%B6%E6%A7%8B%E8%88%87%E8%83%BD%E5%8A%9B%E7%9F%A9%E9%99%A3)
+[![Version](https://img.shields.io/badge/version-v1.46.1-10b981)](#v1430-%E6%A0%B8%E5%BF%83%E6%9E%B6%E6%A7%8B%E8%88%87%E8%83%BD%E5%8A%9B%E7%9F%A9%E9%99%A3)
 [![Platform](https://img.shields.io/badge/host-DSH%20Tavern-38bdf8)](#%E5%AE%89%E8%A3%9D%E8%88%87%E5%B9%B3%E6%BB%91%E5%8D%87%E7%B4%9A)
 [![Dependency](https://img.shields.io/badge/dependencies-zero%20(Node%20ESM)-6ee7b7)](#%E6%B8%AC%E8%A9%A6%E8%88%87%E8%A8%BA%E6%96%B7)
 
@@ -16,7 +16,7 @@
 
 **澄文 · AutoProof** 秉持 **「最小干預、留住角色靈魂、純本地優先、改後可審可退」** 四項核心原則，在不更動既有事件、因果與角色關係的前提下，透過四階段自適應流水線把文本拉回真實、乾淨、有呼吸感的真人敘事。
 
-> **平滑升級保證**：為確保所有老用戶零痛升級，底層套件識別 ID（`dsh-tavern-autoproof`）與事件通道維持不變；從舊版升級至 **v1.46.0** 後，既有**正面文風卡、寫作範例、多角色語言基因卡、專名鎖、白名單與歷史校對資料**均完整繼承，無需任何重新設定。
+> **平滑升級保證**：為確保所有老用戶零痛升級，底層套件識別 ID（`dsh-tavern-autoproof`）與事件通道維持不變；從舊版升級至 **v1.46.1** 後，既有**正面文風卡、寫作範例、多角色語言基因卡、專名鎖、白名單與歷史校對資料**均完整繼承，無需任何重新設定。
 
 ---
 
@@ -161,11 +161,11 @@ https://github.com/ufo5106/dsh-tavern-autoproof
 
 ## 測試與診斷
 
-在插件根目錄執行以下指令進行語法檢查、41 項單元／整合／紅隊測試與 Tier 2 速度基準對比（無任何外部相依）：
+在插件根目錄執行以下指令進行語法檢查、42 項單元／整合／紅隊測試與 Tier 2 速度基準對比（無任何外部相依）：
 
 ```bash
 node --check index.mjs client.js lib/local-rules.mjs lib/multi-turn-thermostat.mjs lib/llm-client.mjs lib/tier2-scheduler.mjs
-npm test                      # 執行 tests/autoproof.test.mjs 與 tests/tier2-speed.test.mjs（共 41 項）
+npm test                      # 執行 tests/autoproof.test.mjs 與 tests/tier2-speed.test.mjs（共 42 項）
 node tests/tier2-bench.mjs    # 4 模型畫像 × 8 實戰場景 Tier 2 仿真基準測試
 ```
 

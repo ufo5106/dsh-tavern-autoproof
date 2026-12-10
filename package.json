@@ -1,7 +1,7 @@
 {
   "name": "dsh-tavern-autoproof",
-  "version": "1.46.0",
-  "description": "澄文-AutoProof-自適應敘事精修與去AI味引擎（v1.46.0：多輪文風恆溫器引擎——EWMA 漂移向量、原句自照鏡閉環、爆發與結尾冷卻、反漂移範例與黃金段落自舉、潔淨連勝省流）",
+  "version": "1.46.1",
+  "description": "澄文-AutoProof-自適應敘事精修與去AI味引擎（v1.46.1：攔截 Tier 2 思考／校對說明洩漏、清理破損工具與規劃標籤、收緊 VS 提示與自照鏡邊界）",
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.mjs"
