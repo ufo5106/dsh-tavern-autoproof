@@ -1,8 +1,8 @@
 # 澄文-AutoProof-自适应叙事精修与去AI味引擎
 
-> **LucidProse · AutoProof (`v1.45.1`)** —— 专为 [DSH Tavern](https://github.com/flizzywine/dsh-tavern) 打造的中文互动小说／长篇角色扮演 **生成前行为导航、纯本地 0-Token 净化、自适应并行精编与可回溯校审引擎**。
+> **LucidProse · AutoProof (`v1.46.0`)** —— 专为 [DSH Tavern](https://github.com/flizzywine/dsh-tavern) 打造的中文互动小说／长篇角色扮演 **生成前多轮文风恒温器、纯本地 0-Token 净化、自适应并行精编与可回溯校审引擎**。
 
-[![Version](https://img.shields.io/badge/version-v1.45.1-10b981)](#v1430-%E6%A0%B8%E5%BF%83%E6%9E%B6%E6%9E%84%E4%B8%8E%E8%83%BD%E5%8A%9B%E7%9F%A9%E9%98%B5)
+[![Version](https://img.shields.io/badge/version-v1.46.0-10b981)](#v1430-%E6%A0%B8%E5%BF%83%E6%9E%B6%E6%9E%84%E4%B8%8E%E8%83%BD%E5%8A%9B%E7%9F%A9%E9%98%B5)
 [![Platform](https://img.shields.io/badge/host-DSH%20Tavern-38bdf8)](#%E5%AE%89%E8%A3%85%E4%B8%8E%E5%B9%B3%E6%BB%91%E5%8D%87%E7%BA%A7)
 [![Dependency](https://img.shields.io/badge/dependencies-zero%20(Node%20ESM)-6ee7b7)](#%E6%B5%8B%E8%AF%95%E4%B8%8E%E8%AF%8A%E6%96%AD)
 
@@ -16,7 +16,7 @@
 
 **澄文 · AutoProof** 秉持 **“最小干预、留住角色灵魂、纯本地优先、改后可审可退”** 四项核心原则，在不改动既有事件、因果与角色关系的前提下，通过四阶段自适应流水线把文本拉回真实、干净、有呼吸感的真人叙事。
 
-> **平滑升级保证**：为确保所有老用户零痛升级，底层插件识别 ID（`dsh-tavern-autoproof`）与事件通道维持不变；从旧版升级至 **v1.45.1** 后，既有**正面文风卡、写作范例、多角色语言基因卡、专名锁、白名单与历史校对数据**均完整继承，无需任何重新设置。
+> **平滑升级保证**：为确保所有老用户零痛升级，底层插件识别 ID（`dsh-tavern-autoproof`）与事件通道维持不变；从旧版升级至 **v1.46.0** 后，既有**正面文风卡、写作范例、多角色语言基因卡、专名锁、白名单与历史校对数据**均完整继承，无需任何重新设置。
 
 ---
 
@@ -24,7 +24,7 @@
 
 ```mermaid
 flowchart LR
-  S1["1. 生成前牵引 (turnSection)<br/>2200字分层预算 · 行为自适应 · 骨架冷却<br/>StoryScope+ · 知而不言 · 文风与角色基因"] --> GEN["主模型生成回复"]
+  S1["1. 生成前多轮恒温器 (turnSection)<br/>EWMA 漂移回正 · 自照镜闭环 · 黄金自举<br/>反漂移范例 · 稳态/动态双层 · VS 取样"] --> GEN["主模型生成回复"]
   GEN --> S2["2. Tier 1 纯本地净化 (0 Token)<br/>白名单掩码 · 专名锁 · 繁简字词 · 双向引号<br/>废话预清 · 出戏/工具残片清理 · 浓度评估"]
   S2 --> S3["3. 低信号过滤 ＋ Tier 2 并行精编<br/>独立模型与推理强度 · 思考/快慢自适应切批<br/>全域并发与 429 AIMD · 串流早派发与 NSFW 并行"]
   S3 --> S4["4. 多层防退化验收 ＋ 可回溯报告<br/>纯思考/审核错误识别 · 数字承诺保真<br/>改前／改后 Diff · 耗时分析 · 一键还原锁定"]
@@ -104,7 +104,11 @@ flowchart LR
   - 在输入栏 **`校对设置 → 正面文风 ✨`** 上传参考 `.txt`／`.md`（自动识别 UTF-8 / UTF-16LE / UTF-16BE / GB18030 / Big5）或贴入范文，依卡片类型选择萃取模式：
     - **`🎨 仅借文风（原创／通用，默认）`**：仅萃取纯笔法节奏指南 (`styleCardText`) 与完全去人名／设定词的**脱敏写作范例 (`sampleAnchorsText`)**，跳过人物分析且**不覆写既有 `characterVoices`**，原创卡也能安心移植喜爱作家的文笔与呼吸感。
     - **`📚 完整萃取（同人／小说）`**：同步以全书对白频率与跨度排行锁定常驻主角群、排除客串龙套，一次抽离最多 **14～16 位**主要人物的说话特征与禁忌词，并收录原作写作范例片段。
-- **破除模式坍塌 (`verbalizedSampling`)**：可选开启；置顶于生成前注入区，要求主模型在思考／规划区先用 2 行完成“直觉套路（p≈0.7，舍弃）→ 改采方案（p≈0.2，采用）”取样，并动态带入当下复发套路焦点。
+- **多轮文风恒温器与自我学习 (`lib/multi-turn-thermostat.mjs`)**：
+  - **EWMA 漂移向量**：以 `0.45` 指数加权追踪句长、段长、对白占比与标点密度，对齐 `Style Card` 或会话早期洁净原点，仅在持续偏离时注入具体数值纠偏，平稳时零噪音。
+  - **原句自照镜闭环 ＋ 结尾单调／爆发短语冷却**：已改善习惯自动撤除提醒；连犯 2 轮套路附上上轮真实切片升级进 `Verbalized Sampling`；同步捕捉连 3 轮同型结尾与跨轮爆发短语。
+  - **反漂移选段 ＋ 黄金段落自举 ＋ 连胜免审省流**：漂移时优先挑选对位范例；原创卡自动采收洁净回合优秀段落；多轮 EWMA 绿区且无 P0 病灶时自动略过线上 Tier 2（`clean-streak-bypass`）。
+- **破除模式坍塌 (`verbalizedSampling`)**：可选开启；置于 `turnSection` 动态导航层，要求主模型在思考／规划区先用 2 行完成“直觉套路（p≈0.7，舍弃）→ 改采方案（p≈0.2，采用）”取样，并优先带入连犯自照镜焦点。
 
 ### 五、智能对白保护、NSFW 安全分流与多层防退化护栏
 
@@ -156,11 +160,11 @@ https://github.com/ufo5106/dsh-tavern-autoproof
 
 ## 测试与诊断
 
-在插件根目录执行以下指令进行语法检查、40 项单元／整合／红队测试与 Tier 2 速度基准对比（无任何外部依赖）：
+在插件根目录执行以下指令进行语法检查、41 项单元／整合／红队测试与 Tier 2 速度基准对比（无任何外部依赖）：
 
 ```bash
-node --check index.mjs client.js lib/local-rules.mjs lib/llm-client.mjs lib/tier2-scheduler.mjs
-npm test                      # 执行 tests/autoproof.test.mjs 与 tests/tier2-speed.test.mjs（共 40 项）
+node --check index.mjs client.js lib/local-rules.mjs lib/multi-turn-thermostat.mjs lib/llm-client.mjs lib/tier2-scheduler.mjs
+npm test                      # 执行 tests/autoproof.test.mjs 与 tests/tier2-speed.test.mjs（共 41 项）
 node tests/tier2-bench.mjs    # 4 模型画像 × 8 实战场景 Tier 2 仿真基准测试
 ```
 

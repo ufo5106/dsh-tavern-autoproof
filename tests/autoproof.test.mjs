@@ -3143,10 +3143,14 @@ test('Verbalized Sampling 置頂硬格式取樣、標籤/場景標頭過濾與�
   assert.equal(vsMeta.verbalizedSamplingInjected, true)
   const vsPos = vsMeta.text.indexOf('【動筆前強制步驟｜Verbalized Sampling')
   const cardPos = vsMeta.text.indexOf('【正面文風參考（Style Card）】')
+  const anchorPos = vsMeta.text.indexOf('【寫作範例輪轉')
   const hintPos = vsMeta.text.indexOf('【敘事文體微調提醒（AutoProof）】')
-  assert.equal(vsPos, 0)
-  assert.ok(cardPos > vsPos)
-  assert.ok(hintPos > cardPos)
+  assert.ok(cardPos === 0)
+  assert.ok(anchorPos > cardPos)
+  assert.ok(vsPos > anchorPos)
+  assert.ok(hintPos > vsPos)
+  assert.ok(vsMeta.stablePrefixChars > 0)
+  assert.ok(vsMeta.dynamicDeltaChars > 0)
   assert.ok(vsMeta.text.includes('p≈0.7'))
   assert.ok(vsMeta.text.includes('p≈0.2'))
   assert.ok(vsMeta.text.includes('景物／時間套路起手'))
@@ -3234,7 +3238,8 @@ test('Verbalized Sampling 置頂硬格式取樣、標籤/場景標頭過濾與�
   })
 
   const injected = await turnSectionProvider.text({ gameId: 'g-vs-tel' })
-  assert.ok(injected.startsWith('【動筆前強制步驟｜Verbalized Sampling'))
+  assert.ok(injected.includes('【動筆前強制步驟｜Verbalized Sampling'))
+  assert.ok(injected.indexOf('【正面文風參考（Style Card）】') < injected.indexOf('【動筆前強制步驟｜Verbalized Sampling'))
   await settledHandler({ gameId: 'g-vs-tel', turn: 1, textVersion: 'v1', text: curText })
   const rpt = await handlers.get('dsh-tavern-autoproof/report')({ gameId: 'g-vs-tel', turn: 1 })
   assert.equal(rpt.features.verbalizedSampling, true)
@@ -3242,5 +3247,265 @@ test('Verbalized Sampling 置頂硬格式取樣、標籤/場景標頭過濾與�
   assert.equal(rpt.features.turnSectionChars, injected.length)
   assert.equal(rpt.features.turnSectionTruncated, false)
   assert.equal(rpt.features.openingKind, 'dialogue')
+  dispose()
+})
+
+test('v1.46.0 多輪文風恆溫器（P0 EWMA 漂移／自照鏡閉環／結尾單調與爆發冷卻＋P1 反漂移範例與黃金段落自舉＋P2 連勝免審與雙層快取佈局）', async () => {
+  const {
+    parseStyleCardTargets,
+    extractTurnStylometry,
+    computeStyleDriftVector,
+    classifyTurnEnding,
+    deriveBehavioralAdaptation,
+    extractTurnBurstPhrases,
+    computeCrossTurnBurstCooldown,
+    extractHabitMirrorSnippets,
+    evaluateInterventionEfficacy,
+    rotateSampleAnchors,
+    harvestGoldenAnchor,
+    shouldBypassTier2ByCleanStreak,
+    prunePluginDataToBudget,
+  } = __test
+
+  // 1. P0-1: parseStyleCardTargets + extractTurnStylometry + computeStyleDriftVector (Style Card & Session Anchor)
+  const cardTargets = parseStyleCardTargets('【量化節奏基準】短句(<=15字)佔比55%｜段均1.8句(45字)｜對話行佔比60%｜破折號0.2/千字｜省略號1.5/千字')
+  assert.equal(cardTargets.hasCardTarget, true)
+  assert.equal(cardTargets.shortSentRatio, 55)
+  assert.equal(cardTargets.avgParaLen, 45)
+  assert.equal(cardTargets.dialogueRatio, 60)
+  assert.equal(cardTargets.dashPer1k, 0.2)
+
+  const longProseBody = [
+    '他在長街盡頭慢慢停下腳步的時候，心裡反覆把這幾天發生的所有細枝末節又重新梳理了一遍。',
+    '路旁茶攤的竹簾在晚風裡輕輕晃動著，幾名過路客低聲交談著今年城裡的糧價與天氣變化，誰也沒注意角落的動靜。',
+    '他把手按在袖口內側的木牌上，仔細思量著待會兒進門之後究竟該先試探哪一個口風才不會打草驚蛇。',
+  ].join('\n')
+  const stylo = extractTurnStylometry(longProseBody)
+  assert.ok(stylo.totalChars > 100)
+  assert.equal(stylo.dialogueRatio, 0)
+  assert.ok(stylo.shortSentRatio < 20)
+
+  const driftedRes = computeStyleDriftVector([
+    { turn: 1, stylo: { totalChars: 200, shortSentRatio: 22, avgParaLen: 90, dialogueRatio: 15, dashPer1k: 0.2, ellipsisPer1k: 0.5, sentLenStdDev: 9 } },
+    { turn: 2, stylo: { totalChars: 220, shortSentRatio: 15, avgParaLen: 105, dialogueRatio: 10, dashPer1k: 0.3, ellipsisPer1k: 0.5, sentLenStdDev: 8 } },
+    { turn: 3, stylo: { totalChars: 210, shortSentRatio: 12, avgParaLen: 110, dialogueRatio: 8, dashPer1k: 0.2, ellipsisPer1k: 0.4, sentLenStdDev: 8 } },
+  ], { styleCardText: '短句(<=15字)佔比55%｜段均2.0句(45字)｜對話行佔比60%' })
+  assert.equal(driftedRes.active, true)
+  assert.equal(driftedRes.source, 'style_card')
+  assert.equal(driftedRes.isGreen, false)
+  assert.ok(driftedRes.drifts.some((d) => d.direction === 'dialogue_too_low'))
+  assert.ok(driftedRes.drifts.some((d) => d.direction === 'too_long_sentences'))
+  assert.ok(driftedRes.hints.length >= 1 && driftedRes.hints.length <= 2)
+
+  // Session Anchor fallback (無 Style Card 時以會話早期潔淨輪次為原點)
+  const sessionDrift = computeStyleDriftVector([
+    { turn: 1, concentration: 0.08, stylo: { totalChars: 200, shortSentRatio: 60, avgParaLen: 38, dialogueRatio: 60, dashPer1k: 0.2, ellipsisPer1k: 1, sentLenStdDev: 10 } },
+    { turn: 2, concentration: 0.09, stylo: { totalChars: 210, shortSentRatio: 58, avgParaLen: 40, dialogueRatio: 58, dashPer1k: 0.2, ellipsisPer1k: 1, sentLenStdDev: 9 } },
+    { turn: 3, concentration: 0.20, stylo: { totalChars: 240, shortSentRatio: 20, avgParaLen: 95, dialogueRatio: 12, dashPer1k: 0.2, ellipsisPer1k: 1, sentLenStdDev: 9 } },
+    { turn: 4, concentration: 0.22, stylo: { totalChars: 250, shortSentRatio: 15, avgParaLen: 100, dialogueRatio: 10, dashPer1k: 0.2, ellipsisPer1k: 1, sentLenStdDev: 9 } },
+  ])
+  assert.equal(sessionDrift.source, 'session_anchor')
+  assert.equal(sessionDrift.isGreen, false)
+
+  // 2. P0-2: 自照鏡切片與閉環升降級（已改善則收斂撤除；連 2 輪未改則升級進 VS）
+  const mirrorSample = '「你真覺得能算清？」他語氣很平，手卻攥緊了茶盞，「那我就等著看。」\n這不是意外，而是早就排好的局。'
+  const snips = extractHabitMirrorSnippets(mirrorSample, {
+    structuralFlags: ['dialogue_sandwich'],
+    keys: ['paired_reversal'],
+  })
+  assert.ok(snips.dialogue_sandwich)
+  assert.ok(snips.paired_reversal)
+
+  const efficacy = evaluateInterventionEfficacy([
+    {
+      turn: 4,
+      keys: ['paired_reversal'],
+      structuralFlags: ['dialogue_sandwich'],
+      injectedHabits: ['dialogue_sandwich', 'paired_reversal'],
+      mirrorSnippets: { dialogue_sandwich: '他語氣很平，手卻攥緊了茶盞' },
+    },
+    {
+      turn: 5,
+      keys: [],
+      structuralFlags: ['dialogue_sandwich'],
+      injectedHabits: ['dialogue_sandwich', 'paired_reversal'],
+      mirrorSnippets: { dialogue_sandwich: '她聲音很輕，指節卻泛白' },
+    },
+  ])
+  assert.ok(efficacy.resolvedHabits.includes('paired_reversal'))
+  assert.ok(efficacy.escalatedHabits.includes('dialogue_sandwich'))
+  assert.ok(efficacy.vsMirrorNotes.some((n) => n.includes('連 2 輪未改') && n.includes('指節卻泛白')))
+
+  // 3. P0-3: 結尾單調分類與跨輪爆發短語冷卻
+  assert.equal(classifyTurnEnding('門外忽然傳來一聲輕響……'), 'ellipsis_hang')
+  assert.equal(classifyTurnEnding('這件事，你當真以為就這麼算了？'), 'rhetorical_question')
+  const endAdapt = deriveBehavioralAdaptation([
+    { behavior: { openingKind: 'dialogue', endingKind: 'ellipsis_hang', dashPer1k: 0.5, frontLoadChars: 0, directSpeechRatio: 0.5, paragraphs: 6, embodiedHits: 0 } },
+    { behavior: { openingKind: 'action', endingKind: 'ellipsis_hang', dashPer1k: 0.5, frontLoadChars: 0, directSpeechRatio: 0.5, paragraphs: 6, embodiedHits: 0 } },
+    { behavior: { openingKind: 'other', endingKind: 'ellipsis_hang', dashPer1k: 0.5, frontLoadChars: 0, directSpeechRatio: 0.5, paragraphs: 6, embodiedHits: 0 } },
+  ])
+  assert.equal(endAdapt.endingMonotony, 'ellipsis_hang')
+  assert.ok(endAdapt.hints.some((h) => h.includes('省略號懸停')))
+
+  const bp1 = extractTurnBurstPhrases('窗邊掛著銅鈴，風一吹就響，蒼穹隊員走過走廊。', { excludeTerms: ['蒼穹'] })
+  const bp2 = extractTurnBurstPhrases('夜深後窗邊掛著銅鈴又輕輕晃了一下，蒼穹眾人沒回頭。', { excludeTerms: ['蒼穹'] })
+  const bp3 = extractTurnBurstPhrases('天快亮時，窗邊掛著銅鈴再度作響。', { excludeTerms: ['蒼穹'] })
+  const burstCd = computeCrossTurnBurstCooldown([
+    { turn: 1, burstPhrases: bp1 },
+    { turn: 2, burstPhrases: bp2 },
+    { turn: 3, burstPhrases: bp3 },
+  ], { excludeTerms: ['蒼穹'], minTurns: 3 })
+  assert.ok(burstCd.some((w) => w.includes('銅鈴') || w.includes('窗邊')))
+  assert.ok(!burstCd.includes('蒼穹'))
+
+  // 4. P1-4: 反漂移範例選段（dialogue_too_low 優先挑出高對白片段）
+  const anchorsPool = [
+    '[日常過場] 午後陽光斜斜穿過窗櫺，在青石磚地上切出幾條明暗交錯的細線，巷口賣茶的攤子早早收了起來，整條街靜悄悄的。',
+    '[對白交鋒] 「鑰匙呢？」「丟井裡了。」「你真捨得？」「不扔留著過年嗎？」他把袖子往上一挽，轉身就走。',
+    '[日常過場] 院牆上的爬山虎被連日陰雨澆得發亮，屋簷水滴在石階上砸出一個個淺淺的小水坑，半天不見散去。',
+    '[對白交鋒] 「別回頭。」「後面有人？」「兩個，都帶著傢伙。」「那往東巷鑽。」她壓低聲音，反手推開後門。',
+  ].join('\n---\n')
+  const driftPicked = rotateSampleAnchors(anchorsPool, {
+    offset: 0,
+    limit: 2,
+    driftVector: { drifts: [{ direction: 'dialogue_too_low' }] },
+  })
+  assert.equal(driftPicked.driftAligned, true)
+  assert.equal(driftPicked.driftAlignedReason, 'dialogue_too_low')
+  assert.ok(driftPicked.selected.every((s) => s.includes('[對白交鋒]')))
+
+  // 5. P1-5 & P2-6 & P2-7: 黃金段落自舉、預算優先淘汰 goldenAnchorsByGame 與多輪潔淨連勝 Tier 2 省流
+  const cleanNarrative = [
+    '「帳本我放在二樓暗格裡，木匣子上面還壓了兩冊舊賬簿。」甲角色把茶盞往前推了半寸，指腹在杯沿磕了一下，「鑰匙只有一把，你自己上樓去拿。」',
+    '乙角色沒接茶，只抬眼掃過樓梯口與長廊盡頭的陰影，確定四下沒人跟上來，這才輕輕點頭應了一聲。',
+  ].join('\n')
+  const gold = harvestGoldenAnchor(cleanNarrative, { concentration: 0.06, targetSegments: 1, hasP0: false, reverted: false, turn: 3 })
+  assert.ok(gold && gold.text.length >= 90)
+
+  const prunedGolden = prunePluginDataToBudget({
+    styleHistory: { g1: [{ turn: 1, keys: [] }] },
+    settingsByCard: { 'id:c1': { styleCardText: '保留此文風卡' } },
+    goldenAnchorsByGame: {
+      'cold-g': [{ turn: 1, text: 'A'.repeat(400) }, { turn: 2, text: 'B'.repeat(400) }],
+      'active-g': [{ turn: 3, text: 'C'.repeat(120) }],
+    },
+  }, 500, { activeGameId: 'active-g' })
+  assert.equal(prunedGolden.data.settingsByCard['id:c1'].styleCardText, '保留此文風卡')
+  assert.ok(!prunedGolden.data.goldenAnchorsByGame?.['cold-g'])
+
+  // P2-6 clean streak bypass 單元與端到端驗證
+  const greenDrift = { active: true, isGreen: true, source: 'style_card', drifts: [] }
+  assert.equal(shouldBypassTier2ByCleanStreak({
+    history: [{ concentration: 0.08 }, { concentration: 0.09 }, { concentration: 0.07 }],
+    driftRes: greenDrift,
+    concentration: 0.08,
+    hasP0: false,
+    locatedSpanCount: 0,
+    scriptViolation: false,
+    mode: 'standard',
+    force: false,
+  }).bypass, true)
+  assert.equal(shouldBypassTier2ByCleanStreak({
+    history: [{ concentration: 0.08 }, { concentration: 0.09 }],
+    driftRes: greenDrift,
+    concentration: 0.08,
+    hasP0: false,
+    locatedSpanCount: 0,
+    scriptViolation: false,
+    mode: 'standard',
+    force: true,
+  }).bypass, false)
+
+  // 端到端驗證：無 user sampleAnchorsText 時，自動採收黃金段落並在下一輪 turnSection 注入；且潔淨連勝跳過 Tier 2
+  let llmCallCount = 0
+  let turnSec = null
+  let settledFn = null
+  const handlers = new Map()
+  const store = {
+    styleHistory: {
+      'g-thermo': [
+        {
+          turn: 1,
+          keys: [],
+          concentration: 0.07,
+          structuralFlags: [],
+          stylo: { totalChars: 240, shortSentRatio: 50, avgParaLen: 45, dialogueRatio: 55, dashPer1k: 0.2, ellipsisPer1k: 1, sentLenStdDev: 9 },
+        },
+        {
+          turn: 2,
+          keys: [],
+          concentration: 0.08,
+          structuralFlags: [],
+          stylo: { totalChars: 250, shortSentRatio: 52, avgParaLen: 44, dialogueRatio: 56, dashPer1k: 0.2, ellipsisPer1k: 1, sentLenStdDev: 9 },
+        },
+      ],
+    },
+    settingsByGame: {},
+    settingsByCard: {},
+  }
+  const cleanMixedTurn = [
+    '「茶涼了就別喝，我讓夥計另外沏一壺熱茶上來，免得夜裡著涼。」甲角色起身推開半扇木窗，城南客棧外頭的晚風一下子湧進屋裡。',
+    '乙角色看著桌上那把銅鑰匙，他把白瓷杯端起來又放下，隨即轉身往木樓梯口走去。',
+  ].join('\n')
+  const softHedgeTurn = [
+    '「茶涼了就別喝，我讓夥計另外沏一壺熱茶上來，免得夜裡著涼。」甲角色起身推開半扇木窗。',
+    '乙角色看著桌上那把銅鑰匙，心裡微微一動，眉頭也微微一皺，指尖微微發涼，卻還是伸手微微推開半扇木窗。',
+  ].join('\n')
+  let activeTurn = 3
+  let activeRawText = softHedgeTurn
+  const dispose = apply({
+    _disableLog: true,
+    llm: {
+      async prepareCall() { llmCallCount += 1; return { text: '' } },
+    },
+    tavern: {
+      apiVersion: 11,
+      gameSettings() {},
+      turnSection(def) { turnSec = def },
+      onTurnSettled(fn) { settledFn = fn },
+      onTimelineChanged() {},
+      onGameRemoved() {},
+      handle(name, fn) { handlers.set(name, fn) },
+      async backgroundModel() { return { provider: 'mock', model: 'mock-fast' } },
+      async readPluginData() { return store },
+      async savePluginData({ data }) { Object.assign(store, data) },
+      async getGameSettings() {
+        return {
+          enabled: true,
+          tier2: true,
+          mode: 'standard',
+          styleCardEnabled: true,
+          styleCardText: '短句(<=15字)佔比50%｜段均1.8句(45字)｜對話行佔比55%',
+          sampleAnchorsEnabled: true,
+          sampleAnchorsText: '',
+        }
+      },
+      async getCard() { return { id: 'card-thermo', name: '恆溫測試卡', description: '繁體設定。' } },
+      async getTurnState() { return { turn: activeTurn } },
+      async getTurn() { return { turn: activeTurn, textVersion: 'v1', rawText: activeRawText } },
+      async readTurnData() { return null },
+      async saveTurnData() {},
+      async editTurn({ text }) { return { textVersion: 'v2', text } },
+    },
+  })
+
+  await turnSec.text({ gameId: 'g-thermo' })
+  await settledFn({ gameId: 'g-thermo', turn: 3, textVersion: 'v1', text: softHedgeTurn })
+  const rpt3 = await handlers.get('dsh-tavern-autoproof/report')({ gameId: 'g-thermo', turn: 3 })
+  assert.equal(llmCallCount, 0)
+  assert.equal(rpt3.tier2.ran, false)
+  assert.equal(rpt3.tier2.cleanStreakBypassed, true)
+  assert.equal(rpt3.tier2.skipReason, 'clean-streak-bypass')
+
+  activeTurn = 4
+  activeRawText = cleanMixedTurn
+  await settledFn({ gameId: 'g-thermo', turn: 4, textVersion: 'v1', text: cleanMixedTurn })
+  const rpt4 = await handlers.get('dsh-tavern-autoproof/report')({ gameId: 'g-thermo', turn: 4 })
+  assert.equal(llmCallCount, 0)
+  assert.ok(rpt4.features.goldenAnchorsCount >= 1)
+
+  const nextPrompt = await turnSec.text({ gameId: 'g-thermo' })
+  assert.ok(nextPrompt.includes('【寫作範例輪轉'))
+  assert.ok(nextPrompt.includes('銅鑰匙') || nextPrompt.includes('茶涼了就別喝'))
   dispose()
 })

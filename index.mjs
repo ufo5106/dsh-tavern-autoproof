@@ -77,6 +77,7 @@ import {
   computeDecayedCooldown,
   stripNonNarrativeBlocks,
   classifyTurnOpening,
+  classifyTurnEnding,
   analyzeTurnBehavioralMetrics,
   deriveBehavioralAdaptation,
   scanAndCleanMetaLeakage,
@@ -97,6 +98,17 @@ import {
   utf8ByteLength,
   prunePluginDataToBudget,
 } from './lib/local-rules.mjs'
+import {
+  parseStyleCardTargets,
+  extractTurnStylometry,
+  computeStyleDriftVector,
+  extractTurnBurstPhrases,
+  computeCrossTurnBurstCooldown,
+  extractHabitMirrorSnippets,
+  evaluateInterventionEfficacy,
+  harvestGoldenAnchor,
+  shouldBypassTier2ByCleanStreak,
+} from './lib/multi-turn-thermostat.mjs'
 import {
   CHAR_FIXES,
   CHAR_FIXES_T2S,
@@ -153,9 +165,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 export const PLUGIN_VERSION = (() => {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'))
-    return String(pkg?.version || '1.45.1').trim()
+    return String(pkg?.version || '1.46.0').trim()
   } catch {
-    return '1.45.1'
+    return '1.46.0'
   }
 })()
 const LOG_PATH = path.join(__dirname, 'proof.log')
@@ -1473,19 +1485,42 @@ export function buildVerbalizedSamplingBlock({
   structuralFlags = [],
   cooldownWords = [],
   openingMonotony = '',
+  endingMonotony = '',
+  escalatedHabits = [],
+  vsMirrorNotes = [],
 } = {}) {
   const focusItems = []
+  const habitLabelMap = {
+    dialogue_sandwich: '「台詞＋動作＋台詞」三明治模板',
+    telegraph_short_paras: '一句一段碎句電報體',
+    iso_rhythm: '同字數同構句拍',
+    isomorphic_rhythm: '同字數同構句拍',
+    dialogue_ai_tone: '說教／翻譯腔對白',
+    ledger_metaphor: '帳本算帳隱喻',
+    paired_reversal: '「不是A而是B」對舉句',
+    opening_monotony: '連輪固定開場套路',
+    ending_monotony: '連輪固定收尾套路',
+  }
+  for (const mn of Array.isArray(vsMirrorNotes) ? vsMirrorNotes : []) {
+    if (mn) focusItems.push(mn)
+  }
+  for (const eh of Array.isArray(escalatedHabits) ? escalatedHabits : []) {
+    const lbl = habitLabelMap[eh]
+    if (lbl && !focusItems.some((x) => x.includes(lbl))) focusItems.push(`連犯「${lbl}」`)
+  }
   if (openingMonotony === 'weather_time') focusItems.push('景物／時間套路起手')
   else if (openingMonotony === 'character_micro') focusItems.push('人物微動作套路起手')
+  if (endingMonotony) focusItems.push('連輪同型收尾套路')
   if (structuralFlags.includes('dialogue_sandwich')) focusItems.push('「台詞＋動作＋台詞」三明治模板')
   if (structuralFlags.includes('telegraph_short_paras')) focusItems.push('一句一段碎句電報體')
   if (structuralFlags.includes('iso_rhythm') || recurringKeys.includes('isomorphic_rhythm')) focusItems.push('同字數同構句拍')
   if (recurringKeys.includes('dialogue_ai_tone')) focusItems.push('說教／翻譯腔對白')
   if (recurringKeys.includes('ledger_metaphor')) focusItems.push('帳本算帳隱喻')
   if (Array.isArray(cooldownWords) && cooldownWords.length > 0) {
-    focusItems.push(`高頻動作「${cooldownWords.slice(0, 2).join('／')}」`)
+    focusItems.push(`高頻詞「${cooldownWords.slice(0, 2).join('／')}」`)
   }
-  const focusSuffix = focusItems.length ? `（本輪重點避開：${focusItems.slice(0, 2).join('、')}）` : ''
+  const uniqueFocus = [...new Set(focusItems)].slice(0, 2)
+  const focusSuffix = uniqueFocus.length ? `（本輪重點避開：${uniqueFocus.join('、')}）` : ''
   return [
     '【動筆前強制步驟｜Verbalized Sampling（破除套路，僅寫於思考／規劃區、嚴禁輸出至正文）】',
     '動筆前先在思考區或規劃區用 2 行完成取樣：',
@@ -1494,7 +1529,7 @@ export function buildVerbalizedSamplingBlock({
   ].join('\n')
 }
 
-// 跨輪次生成前輕量文體提醒（含分層總字數預算護欄，供 turnSection 注入）
+// 跨輪次生成前輕量文體提醒（穩態前綴 → 自適應範例 → 動態導航層，含分層總字數預算護欄）
 export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'standard', extra = {}) {
   const {
     cooldownWords = [],
@@ -1507,62 +1542,80 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
     voiceBlock = '',
     verbalizedSampling = false,
     openingMonotony = '',
+    endingMonotony = '',
+    driftHints = [],
+    mirrorHints = [],
+    escalatedHabits = [],
+    vsMirrorNotes = [],
+    resolvedHabits = [],
     behaviorHints = [],
     maxTotalChars = 2200,
   } = extra
+
+  const resolvedSet = new Set(Array.isArray(resolvedHabits) ? resolvedHabits : [])
+  const activeRecurringKeys = (Array.isArray(recurringKeys) ? recurringKeys : []).filter((k) => !resolvedSet.has(k))
+  const activeStructFlags = (Array.isArray(structuralFlags) ? structuralFlags : []).filter((f) => !resolvedSet.has(f))
+
   const hints = []
-  if (includeStyleHints && (recurringKeys.length || mode !== 'conservative')) {
-    if (recurringKeys.includes('paired_reversal') || recurringKeys.includes('omitted_antithesis')) {
+  for (const dh of Array.isArray(driftHints) ? driftHints.slice(0, 2) : []) {
+    if (dh) hints.push(dh)
+  }
+  for (const mh of Array.isArray(mirrorHints) ? mirrorHints.slice(0, 2) : []) {
+    if (mh) hints.push(mh)
+  }
+
+  if (includeStyleHints && (activeRecurringKeys.length || mode !== 'conservative')) {
+    if (activeRecurringKeys.includes('paired_reversal') || activeRecurringKeys.includes('omitted_antithesis')) {
       hints.push('避免反覆使用「不是A，而是/是B」的否定揭示句式，多數場景事實請直接正面敘述。')
     }
-    if (recurringKeys.includes('action_inflation') || recurringKeys.includes('soft_dialogue_stage')) {
+    if (activeRecurringKeys.includes('action_inflation') || activeRecurringKeys.includes('soft_dialogue_stage')) {
       hints.push('人物動作只在具劇情或人物關係意義時描寫，避免「做了A，A得如何」的頂真拆解，也不必每句對話都配低頭、抬頭等舞台動作。')
     }
-    if (recurringKeys.includes('reduplication_cluster')) {
+    if (activeRecurringKeys.includes('reduplication_cluster')) {
       hints.push('控制「一X一X」疊詞量詞密度，避免同一段內連續堆疊三組以上相同節奏的量詞。')
     }
-    if (recurringKeys.includes('soft_suspense_escalation')) {
+    if (activeRecurringKeys.includes('soft_suspense_escalation')) {
       hints.push('注意敘事節奏呼吸，不必在每個小節結尾都套用「發現異常→人物反應→更大異常」的加碼公式，允許自然的人物交流與情緒緩衝。')
     }
   }
-  if (recurringKeys.includes('ledger_metaphor') || (Array.isArray(motifCooldown) && motifCooldown.includes('ledger_motif'))) {
+  if (activeRecurringKeys.includes('ledger_metaphor') || (Array.isArray(motifCooldown) && motifCooldown.includes('ledger_motif'))) {
     hints.push('【禁止帳本算帳母題】最近幾輪已多次把人情、關係或語氣寫成「算帳／還帳／報帳／幾筆帳／人情帳／一筆也不算」；本輪請透過具體舉動、留白或尋常禮數表現人物的謹慎與分寸，禁止再用帳本、籌碼或買賣隱喻概括關係與台詞。')
   }
-  if (recurringKeys.includes('vague_mystique_shell') || recurringKeys.includes('detached_echo') || recurringKeys.includes('character_aphorism')) {
+  if (activeRecurringKeys.includes('vague_mystique_shell') || activeRecurringKeys.includes('detached_echo') || activeRecurringKeys.includes('character_aphorism')) {
     hints.push('【避免高冷謎語與空指代】少用「某種說不清的東西」「比誰都快」等模糊空殼與空誇比較級，直接寫具體感官或實物；對白避開「V不出X，也不打算V」「向來先A，轉身才B」類格言對偶。')
   }
   if (Array.isArray(cooldownWords) && cooldownWords.length > 0) {
-    hints.push(`【高頻動作／意象冷卻】最近幾輪已重複出現「${cooldownWords.slice(0, 5).join('、')}」，本輪請改用其他具體感官或動作描寫，暫時避開上述詞彙。`)
+    hints.push(`【高頻動作／意象／短語冷卻】最近幾輪已重複出現「${cooldownWords.slice(0, 6).join('、')}」，本輪請改用其他具體感官或動作描寫，暫時避開上述詞彙。`)
   }
-  if (Array.isArray(structuralFlags) && structuralFlags.length > 0) {
-    if (structuralFlags.includes('tidy_ending')) {
+  if (Array.isArray(activeStructFlags) && activeStructFlags.length > 0) {
+    if (activeStructFlags.includes('tidy_ending')) {
       hints.push('【敘事結構提醒】最近多輪均以「心理頓悟／說教總結」收尾；本輪結尾請嘗試直接停在具體動作、環境小質感或對話上，不強行總結。')
     }
-    if (structuralFlags.includes('flat_pacing')) {
+    if (activeStructFlags.includes('flat_pacing')) {
       hints.push('【節奏變化提醒】最近多輪段長與句長偏均勻，請依場景張力錯落安排長短句與段落呼吸。')
     }
-    if (structuralFlags.includes('telegraph_short_paras')) {
+    if (activeStructFlags.includes('telegraph_short_paras')) {
       hints.push('【段落呼吸提醒】近期出現過多「一句一段」碎句電報體，請適度合併連貫動作與場景描寫成自然段落。')
     }
-    if (structuralFlags.includes('telling_heavy')) {
+    if (activeStructFlags.includes('telling_heavy')) {
       hints.push('【感官具象提醒】最近多輪情緒偏向直接心理說明，請多用具體觸覺、溫度、聲音或空間動作來代替抽象心理詞。')
     }
-    if (structuralFlags.includes('dialogue_sandwich')) {
+    if (activeStructFlags.includes('dialogue_sandwich')) {
       hints.push('【對話自然度提醒】近期出現多段「『台詞』＋插入動作＋『台詞』」三明治格式或「語氣很平，手卻…」反差模板；對話請直接自然接話，不需每句都配微動作。')
     }
-    if (structuralFlags.includes('verb_triple_parallel')) {
+    if (activeStructFlags.includes('verb_triple_parallel')) {
       hints.push('【句型去公式提醒】減少「動詞A，動詞B，動詞C」三連排比與對仗格言短句，改用更自然口語的節奏表達。')
     }
-    if (structuralFlags.includes('embodied_overload')) {
+    if (activeStructFlags.includes('embodied_overload')) {
       hints.push('【破除生理套路（StoryScope）】不必每場情緒波動都靠心跳漏拍、冷汗、喉結滾動或氣味來「表演」，偶爾直接寫「她怕了」「他很不爽」或用單一乾脆動作更像真人小說。')
     }
-    if (structuralFlags.includes('cohesion_chain')) {
+    if (activeStructFlags.includes('cohesion_chain')) {
       hints.push('【分鏡呼吸提醒】最近段落幾乎每段開頭都在平滑承接（「於是／然而／他…」「這時…」），請適度直接硬切進下一畫面或由對白破題。')
     }
-    if (structuralFlags.includes('iso_rhythm')) {
+    if (activeStructFlags.includes('iso_rhythm')) {
       hints.push('【句拍變化提醒】避免連續兩三句採用一模一樣的字數與逗號切分結構，混用一口氣長句與乾脆短句。')
     }
-    if (structuralFlags.includes('chronicle_montage')) {
+    if (activeStructFlags.includes('chronicle_montage')) {
       hints.push('【避免史官流水帳快進】勿連續用短段上帝視角跳躍時間堆疊結果（如頻繁以「自那以後」「後來…整整數月」「轉眼過去」帶過大片經過）；需要過場時請只選一處具體小場景寫實，其餘一筆帶過並保留敘事質感。')
     }
   }
@@ -1575,7 +1628,15 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
     hints.push('【知而不言邊界】心裡知道的設定 ≠ 嘴上要解釋的話。熟人或同陣營角色對話時，禁止在台詞裡複誦彼此早已知情的公開履歷、歷史沿革或世界觀百科，只說當下互動所需的口語。')
   }
   let curVsBlock = verbalizedSampling
-    ? buildVerbalizedSamplingBlock({ recurringKeys, structuralFlags, cooldownWords, openingMonotony })
+    ? buildVerbalizedSamplingBlock({
+        recurringKeys: activeRecurringKeys,
+        structuralFlags: activeStructFlags,
+        cooldownWords,
+        openingMonotony,
+        endingMonotony,
+        escalatedHabits,
+        vsMirrorNotes,
+      })
     : ''
   let curCard = String(styleCardText || '').trim()
   let curAnchors = Array.isArray(sampleAnchors) ? sampleAnchors.map((x) => String(x || '').trim()).filter(Boolean) : []
@@ -1584,70 +1645,95 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
   const budget = (Number.isFinite(maxTotalChars) && maxTotalChars > 0) ? Math.floor(maxTotalChars) : 0
 
   if (!curVsBlock && !curHints.length && !curCard && !curAnchors.length && !curVoice) {
-    return { text: '', chars: 0, budget, truncated: false, droppedParts: [], verbalizedSamplingInjected: false }
+    return {
+      text: '',
+      chars: 0,
+      budget,
+      truncated: false,
+      droppedParts: [],
+      verbalizedSamplingInjected: false,
+      stablePrefixChars: 0,
+      dynamicDeltaChars: 0,
+    }
   }
 
-  const compose = () => {
-    const out = []
-    if (curVsBlock) {
-      out.push(curVsBlock)
-    }
+  const buildLayers = () => {
+    const stableParts = []
     if (curCard) {
-      out.push(`【正面文風參考（Style Card）】\n${curCard}`)
+      stableParts.push(`【正面文風參考（Style Card）】\n${curCard}`)
     }
+    if (curVoice) {
+      stableParts.push(curVoice)
+    }
+    const adaptiveParts = []
     if (curAnchors.length) {
-      out.push(
+      adaptiveParts.push(
         `【寫作範例輪轉（只學句法與對話接話節奏，嚴禁照抄原文、嚴禁引入範例裡的人名地名或劇情）】\n`
         + curAnchors.map((a, idx) => `（範例 ${idx + 1}）${a}`).join('\n')
       )
     }
-    if (curVoice) {
-      out.push(curVoice)
+    const dynamicParts = []
+    if (curVsBlock) {
+      dynamicParts.push(curVsBlock)
     }
     if (curHints.length) {
       const conflictNote = curCard ? '- ※ 優先級仲裁：若下方提醒與上方【正面文風參考（Style Card）】衝突，一律以正面文風為準。\n' : ''
-      out.push(`【敘事文體微調提醒（AutoProof）】\n${conflictNote}${curHints.map(h => `- ${h}`).join('\n')}`)
+      dynamicParts.push(`【敘事文體微調提醒（AutoProof）】\n${conflictNote}${curHints.map(h => `- ${h}`).join('\n')}`)
     }
-    return out.join('\n\n')
+    const stableText = stableParts.join('\n\n')
+    const dynamicText = dynamicParts.join('\n\n')
+    const fullText = [...stableParts, ...adaptiveParts, ...dynamicParts].join('\n\n')
+    return {
+      text: fullText,
+      stablePrefixChars: stableText.length,
+      dynamicDeltaChars: dynamicText.length,
+    }
   }
 
   const droppedParts = []
-  let text = compose()
+  let layers = buildLayers()
+  let text = layers.text
   if (budget > 0 && text.length > budget) {
     while (curAnchors.length > 0 && text.length > budget) {
       curAnchors = curAnchors.slice(0, -1)
       if (!droppedParts.includes('寫作範例')) droppedParts.push('寫作範例')
-      text = compose()
+      layers = buildLayers()
+      text = layers.text
     }
     while (curHints.length > 0 && text.length > budget) {
       curHints = curHints.slice(0, -1)
       if (!droppedParts.includes('部分習慣提醒')) droppedParts.push('部分習慣提醒')
-      text = compose()
+      layers = buildLayers()
+      text = layers.text
     }
     if (curVoice && text.length > budget) {
       const vLines = curVoice.split('\n')
       while (vLines.length > 2 && text.length > budget) {
         vLines.pop()
         curVoice = vLines.join('\n')
-        text = compose()
+        layers = buildLayers()
+        text = layers.text
       }
       if (text.length > budget) {
         curVoice = ''
-        text = compose()
+        layers = buildLayers()
+        text = layers.text
       }
       if (!droppedParts.includes('角色基因')) droppedParts.push('角色基因')
     }
     if (curVsBlock && text.length > budget) {
       curVsBlock = ''
       if (!droppedParts.includes('Verbalized Sampling')) droppedParts.push('Verbalized Sampling')
-      text = compose()
+      layers = buildLayers()
+      text = layers.text
     }
     if (curCard && text.length > budget) {
       const header = '【正面文風參考（Style Card）】\n'
       const avail = Math.max(24, budget - header.length - 1)
       curCard = curCard.slice(0, avail) + '…'
       if (!droppedParts.includes('正面文風卡')) droppedParts.push('正面文風卡')
-      text = compose()
+      layers = buildLayers()
+      text = layers.text
     }
   }
 
@@ -1658,6 +1744,8 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
     truncated: droppedParts.length > 0,
     droppedParts,
     verbalizedSamplingInjected: Boolean(curVsBlock),
+    stablePrefixChars: layers.stablePrefixChars,
+    dynamicDeltaChars: layers.dynamicDeltaChars,
   }
 }
 
@@ -1725,6 +1813,7 @@ export function apply(ctx) {
   const cardSpecCache = new Map() // gameId -> { script, limits, styleGuide }
   // 保留最近 6～10 輪的「候選類型」計數，不保存正文；用於辨識跨輪次的固定套路
   const styleHistory = new Map() // gameId -> Array<{ turn, keys }>
+  const goldenAnchorsByGame = new Map() // gameId -> Array<{ turn, scene, text, concentration }>
   const settingsByGame = new Map() // gameId -> granular settings override
   const settingsByCard = new Map() // cardKey -> granular settings override (survives new sessions / restarts)
   const hostBaselineByGame = new Map() // gameId -> host gameSettings snapshot at last plugin-panel save
@@ -1783,6 +1872,12 @@ export function apply(ctx) {
           if (map && typeof map === 'object') {
             for (const [gid, arr] of Object.entries(map)) {
               if (Array.isArray(arr) && !styleHistory.has(gid)) styleHistory.set(gid, arr)
+            }
+          }
+          const goldMap = saved.goldenAnchorsByGame
+          if (goldMap && typeof goldMap === 'object') {
+            for (const [gid, arr] of Object.entries(goldMap)) {
+              if (Array.isArray(arr) && !goldenAnchorsByGame.has(gid)) goldenAnchorsByGame.set(gid, arr)
             }
           }
           if (saved.globalSettings && typeof saved.globalSettings === 'object' && globalSettings === null) {
@@ -1856,7 +1951,11 @@ export function apply(ctx) {
     for (const [gid, snap] of hostBaselineByGame.entries()) {
       if (snap && typeof snap === 'object') perHostBase[gid] = snap
     }
-    return {
+    const perGolden = {}
+    for (const [gid, arr] of goldenAnchorsByGame.entries()) {
+      if (Array.isArray(arr) && arr.length) perGolden[gid] = arr
+    }
+    const payload = {
       styleHistory: out,
       globalSettings,
       globalHostBaseline,
@@ -1864,6 +1963,10 @@ export function apply(ctx) {
       hostBaselineByGame: perHostBase,
       settingsByCard: perCard,
     }
+    if (Object.keys(perGolden).length > 0) {
+      payload.goldenAnchorsByGame = perGolden
+    }
+    return payload
   }
 
   async function getStorageStatus() {
@@ -1907,6 +2010,12 @@ export function apply(ctx) {
         hostBaselineByGame.clear()
         for (const [gid, snap] of Object.entries(pruned.data.hostBaselineByGame || {})) {
           if (snap && typeof snap === 'object') hostBaselineByGame.set(gid, snap)
+        }
+      }
+      if (rawPayload.goldenAnchorsByGame) {
+        goldenAnchorsByGame.clear()
+        for (const [gid, arr] of Object.entries(pruned.data.goldenAnchorsByGame || {})) {
+          if (Array.isArray(arr) && arr.length) goldenAnchorsByGame.set(gid, arr)
         }
       }
       await ctx.tavern.savePluginData({ data: pruned.data })
@@ -2040,6 +2149,11 @@ export function apply(ctx) {
       structuralFlags: [...new Set(extra.structuralFlags || [])],
       behavior: extra.behavior || null,
       sceneKind: extra.sceneKind || '',
+      stylo: extra.stylo || null,
+      concentration: Number.isFinite(extra.concentration) ? Number(extra.concentration) : null,
+      burstPhrases: Array.isArray(extra.burstPhrases) ? extra.burstPhrases : [],
+      mirrorSnippets: extra.mirrorSnippets && typeof extra.mirrorSnippets === 'object' ? extra.mirrorSnippets : {},
+      injectedHabits: Array.isArray(extra.injectedHabits) ? [...new Set(extra.injectedHabits)] : [],
     }
     const existing = history.findIndex(x => x.turn === turn)
     if (existing >= 0) history[existing] = entry
@@ -2071,11 +2185,13 @@ export function apply(ctx) {
       const sliceHist = (key === 'ledger_metaphor') ? history.slice(-4) : history
       return sliceHist.filter(x => (x.keys || []).includes(key)).length >= need
     })
-    const cooldownWords = computeDecayedCooldown(history, { decay: 0.72, excludeTerms, limit: 5 })
+    const skeletonCooldown = computeDecayedCooldown(history, { decay: 0.72, excludeTerms, limit: 5 })
+    const burstCooldown = computeCrossTurnBurstCooldown(history, { excludeTerms, minTurns: 3, limit: 3 })
+    const cooldownWords = [...new Set([...skeletonCooldown, ...burstCooldown])].slice(0, 6)
     const motifCooldown = computeMotifCooldown(history)
     const structuralRecurring = pickRecurringStructuralFlags(history)
 
-    return { recurringKeys, cooldownWords, motifCooldown, structuralRecurring }
+    return { recurringKeys, cooldownWords, burstCooldown, motifCooldown, structuralRecurring }
   }
 
   function pickRecurringStructuralFlags(history = []) {
@@ -2157,7 +2273,7 @@ export function apply(ctx) {
     }))
   }
 
-  // 第一層（生成前）：若跨輪次出現重複敘事模板、高頻動作冷卻或結構性偏斜，注入極簡習慣提醒；並支援正面文風、知而不言與 Verbalized Sampling
+  // 第一層（生成前）：多輪文風恆溫器（EWMA 漂移向量、原句自照鏡閉環、黃金段落自舉、反漂移範例與動態導航層）
   if (typeof ctx.tavern.turnSection === 'function') {
     track(ctx.tavern.turnSection({
       name: 'autoproof-habit-guard',
@@ -2169,12 +2285,22 @@ export function apply(ctx) {
           const history = styleHistory.get(gameId) || []
 
           const styleCardText = cfg.styleCardEnabled !== false ? String(cfg.styleCardText || '').trim() : ''
-          const anchorsPool = cfg.sampleAnchorsEnabled !== false ? String(cfg.sampleAnchorsText || '').trim() : ''
+          const driftRes = cfg.modelFamilyAdapt !== 'off'
+            ? computeStyleDriftVector(history, { styleCardText })
+            : { active: false, source: 'none', ewma: null, baseline: null, drifts: [], hints: [], isGreen: true, summary: '' }
+          const efficacy = evaluateInterventionEfficacy(history)
+
+          const userAnchorsPool = cfg.sampleAnchorsEnabled !== false ? String(cfg.sampleAnchorsText || '').trim() : ''
+          const selfGoldenArr = (cfg.sampleAnchorsEnabled !== false && !userAnchorsPool && gameId)
+            ? (goldenAnchorsByGame.get(gameId) || [])
+            : []
+          const anchorsPool = userAnchorsPool || selfGoldenArr.map((g) => g.text).filter(Boolean).join('\n---\n')
+          const anchorSource = userAnchorsPool ? 'user' : (selfGoldenArr.length ? 'self_golden' : 'none')
           const rotOffset = history.length ? Number(history[history.length - 1]?.turn || history.length) : 0
           const lastSceneKind = history.length ? String(history[history.length - 1]?.sceneKind || '') : ''
           const rotated = anchorsPool
-            ? rotateSampleAnchors(anchorsPool, { offset: rotOffset, limit: 2, sceneHint: lastSceneKind })
-            : { selected: [], total: 0, matchedScene: '', matchedCount: 0 }
+            ? rotateSampleAnchors(anchorsPool, { offset: rotOffset, limit: 2, sceneHint: lastSceneKind, driftVector: driftRes })
+            : { selected: [], total: 0, matchedScene: '', matchedCount: 0, driftAligned: false, driftAlignedReason: '' }
           const voiceProfiles = parseCharacterVoices(cfg.characterVoices || '')
           const lastTurn = history.length ? Number(history[history.length - 1]?.turn) : 0
           const lastTurnText = (gameId && Number.isInteger(lastTurn) && lastTurn > 0)
@@ -2187,13 +2313,16 @@ export function apply(ctx) {
           const recentInfoDump = history.slice(-2).some(h => (h.structuralFlags || []).includes('info_dump_dialogue'))
           const utteranceGateActive = ugMode === 'always' || (ugMode === 'adaptive' && recentInfoDump)
 
-          if (history.length < 2 && !utteranceGateActive && !styleCardText && !rotated.selected.length && !voiceBlock && !verbalizedSampling) {
+          if (history.length < 2 && !utteranceGateActive && !styleCardText && !rotated.selected.length && !voiceBlock && !verbalizedSampling && !driftRes.hints.length) {
             if (gameId) {
               lastGenHooks.set(gameId, {
                 styleCardApplied: false,
                 styleCardChars: 0,
                 sampleAnchorsUsed: 0,
                 sampleAnchorsTotal: rotated.total,
+                anchorSource: 'none',
+                driftAligned: false,
+                driftAlignedReason: '',
                 voiceProfilesCount: 0,
                 verbalizedSampling: false,
                 verbalizedSamplingInjected: false,
@@ -2203,8 +2332,14 @@ export function apply(ctx) {
                 turnSectionBudget: 2200,
                 turnSectionTruncated: false,
                 turnSectionDropped: [],
+                stablePrefixChars: 0,
+                dynamicDeltaChars: 0,
                 cooldownWords: [],
+                burstCooldown: [],
                 structuralFlags: [],
+                injectedHabits: [],
+                driftRes,
+                efficacy,
               })
             }
             return ''
@@ -2222,10 +2357,15 @@ export function apply(ctx) {
             : []
 
           let cooldownWords = []
+          let burstCooldown = []
           if (cfg.cooldownPool === 'inject' && history.length >= 2) {
             const cardSpecHook = await getCardSpec(gameId).catch(() => null)
             const excludeHook = collectExcludedCooldownTerms(cfg, cardSpecHook)
-            cooldownWords = computeDecayedCooldown(history, { decay: 0.72, excludeTerms: excludeHook, limit: 5 })
+            const skelCd = computeDecayedCooldown(history, { decay: 0.72, excludeTerms: excludeHook, limit: 5 })
+            burstCooldown = history.length >= 3
+              ? computeCrossTurnBurstCooldown(history, { excludeTerms: excludeHook, minTurns: 3, limit: 3 })
+              : []
+            cooldownWords = [...new Set([...skelCd, ...burstCooldown])].slice(0, 6)
           }
           const motifCooldown = (cfg.cooldownPool !== 'off' && history.length >= 1)
             ? computeMotifCooldown(history)
@@ -2238,7 +2378,7 @@ export function apply(ctx) {
 
           const behaviorAdapt = cfg.modelFamilyAdapt !== 'off'
             ? deriveBehavioralAdaptation(history)
-            : { active: false, dashLimit: 2.0, hints: [], openingMonotony: '', summary: '' }
+            : { active: false, dashLimit: 2.0, hints: [], openingMonotony: '', endingMonotony: '', summary: '' }
 
           const builtMeta = buildTurnConstraintHintWithMeta(recurring, cfg.mode || 'standard', {
             cooldownWords,
@@ -2251,8 +2391,23 @@ export function apply(ctx) {
             voiceBlock,
             verbalizedSampling,
             openingMonotony: behaviorAdapt.openingMonotony || '',
+            endingMonotony: behaviorAdapt.endingMonotony || '',
+            driftHints: driftRes.hints,
+            mirrorHints: efficacy.mirrorHints,
+            escalatedHabits: efficacy.escalatedHabits,
+            vsMirrorNotes: efficacy.vsMirrorNotes,
+            resolvedHabits: efficacy.resolvedHabits,
             behaviorHints: behaviorAdapt.hints,
           })
+
+          const resolvedSet = new Set(efficacy.resolvedHabits || [])
+          const injectedHabits = [...new Set([
+            ...recurring,
+            ...structuralFlags,
+            ...(behaviorAdapt.openingMonotony ? ['opening_monotony'] : []),
+            ...(behaviorAdapt.endingMonotony ? ['ending_monotony'] : []),
+          ])].filter((h) => !resolvedSet.has(h))
+
           if (gameId) {
             lastGenHooks.set(gameId, {
               styleCardApplied: Boolean(styleCardText),
@@ -2261,6 +2416,9 @@ export function apply(ctx) {
               sampleAnchorsTotal: rotated.total,
               sampleAnchorsScene: rotated.matchedScene || '',
               sampleAnchorsSceneMatched: rotated.matchedCount || 0,
+              anchorSource,
+              driftAligned: Boolean(rotated.driftAligned),
+              driftAlignedReason: rotated.driftAlignedReason || '',
               voiceProfilesCount: voiceProfiles.length,
               verbalizedSampling,
               verbalizedSamplingInjected: Boolean(builtMeta.verbalizedSamplingInjected),
@@ -2272,9 +2430,15 @@ export function apply(ctx) {
               turnSectionBudget: builtMeta.budget,
               turnSectionTruncated: builtMeta.truncated,
               turnSectionDropped: builtMeta.droppedParts,
+              stablePrefixChars: builtMeta.stablePrefixChars || 0,
+              dynamicDeltaChars: builtMeta.dynamicDeltaChars || 0,
               cooldownWords,
+              burstCooldown,
               motifCooldown,
               structuralFlags,
+              injectedHabits,
+              driftRes,
+              efficacy,
             })
           }
           return builtMeta.text
@@ -2515,13 +2679,19 @@ export function apply(ctx) {
         })
 
         const turnBehavior = analyzeTurnBehavioralMetrics(visible, rhythmAudit, metrics)
+        const turnStylometry = extractTurnStylometry(visible)
+        const burstPhrases = (cfg.cooldownPool && cfg.cooldownPool !== 'off')
+          ? extractTurnBurstPhrases(scanVisible, { excludeTerms: excludedCooldownTerms })
+          : []
         const turnSceneKind = classifyAnchorScene(visible)
         const combinedStructFlags = [...(narrativeFp.flags || [])]
         if (infoDumpAudit.count > 0) combinedStructFlags.push('info_dump_dialogue')
         if (rhythmAudit.oneSentenceParas?.triggered && !styleDnaOverrides.exemptTelegraph) {
           combinedStructFlags.push('telegraph_short_paras')
         }
-        const openingMonotonyNow = deriveBehavioralAdaptation([...historyBeforeTurn.slice(-2), { behavior: turnBehavior }]).openingMonotony
+        const adaptNow = deriveBehavioralAdaptation([...historyBeforeTurn.slice(-2), { behavior: turnBehavior }])
+        const openingMonotonyNow = adaptNow.openingMonotony
+        const endingMonotonyNow = adaptNow.endingMonotony
         if (openingMonotonyNow) {
           combinedStructFlags.push('opening_monotony')
           violations.push({
@@ -2529,6 +2699,29 @@ export function apply(ctx) {
             label: `連續 3 輪相同開場（${openingMonotonyNow === 'weather_time' ? '景物時間起手' : '人物微動作起手'}）`,
           })
         }
+        if (endingMonotonyNow) {
+          combinedStructFlags.push('ending_monotony')
+          const endLabels = {
+            ellipsis_hang: '省略號懸停',
+            rhetorical_question: '反問句',
+            dialogue_hook: '對白鉤子',
+            tidy_summary: '心理總結',
+          }
+          violations.push({
+            key: 'ending_monotony',
+            label: `連續 3 輪相同收尾（${endLabels[endingMonotonyNow] || endingMonotonyNow}）`,
+          })
+        }
+
+        const mirrorSnippets = extractHabitMirrorSnippets(scanVisible, {
+          structuralFlags: combinedStructFlags,
+          keys: rawStyleKeys,
+        })
+        const lastHook = lastGenHooks.get(gameId) || null
+        const driftBeforeTurn = cfg.modelFamilyAdapt !== 'off'
+          ? computeStyleDriftVector(historyBeforeTurn, { styleCardText: extraStyleCard })
+          : { active: false, source: 'none', ewma: null, baseline: null, drifts: [], hints: [], isGreen: true, summary: '' }
+        const efficacyBeforeTurn = evaluateInterventionEfficacy(historyBeforeTurn)
 
         const historyRes = trackStyleHistory(gameId, turn, rawStyleKeys, windowSize, {
           microActions: microActionData.counts,
@@ -2538,11 +2731,22 @@ export function apply(ctx) {
           behavior: turnBehavior,
           sceneKind: turnSceneKind,
           excludeTerms: excludedCooldownTerms,
+          stylo: turnStylometry,
+          concentration: concentration.score,
+          burstPhrases,
+          mirrorSnippets,
+          injectedHabits: lastHook?.injectedHabits || [],
         })
         const recurringStyleKeys = historyRes.recurringKeys
         const cooldownWords = cfg.cooldownPool !== 'off' ? historyRes.cooldownWords : []
+        const burstCooldown = cfg.cooldownPool !== 'off' ? (historyRes.burstCooldown || []) : []
         const motifCooldown = cfg.cooldownPool !== 'off' ? historyRes.motifCooldown : []
         const structuralRecurring = cfg.narrativeSteering !== 'off' ? historyRes.structuralRecurring : []
+        const historyAfterTurn = styleHistory.get(gameId) || []
+        const driftAfterTurn = cfg.modelFamilyAdapt !== 'off'
+          ? computeStyleDriftVector(historyAfterTurn, { styleCardText: extraStyleCard })
+          : driftBeforeTurn
+        const efficacyAfterTurn = evaluateInterventionEfficacy(historyAfterTurn)
 
         const protectMode = cfg.protectDialogue === false
           ? 'off'
@@ -2565,9 +2769,8 @@ export function apply(ctx) {
 
         const anchorsRawText = cfg.sampleAnchorsEnabled !== false ? String(cfg.sampleAnchorsText || '').trim() : ''
         const anchorsMeta = anchorsRawText
-          ? rotateSampleAnchors(anchorsRawText, { offset: turn, limit: 2, sceneHint: turnSceneKind })
-          : { selected: [], total: 0, matchedScene: '', matchedCount: 0 }
-        const lastHook = lastGenHooks.get(gameId) || null
+          ? rotateSampleAnchors(anchorsRawText, { offset: turn, limit: 2, sceneHint: turnSceneKind, driftVector: driftAfterTurn })
+          : { selected: [], total: 0, matchedScene: '', matchedCount: 0, driftAligned: false, driftAlignedReason: '' }
         let scriptViolation = null
         const report = {
           pluginVersion: PLUGIN_VERSION,
@@ -2586,6 +2789,7 @@ export function apply(ctx) {
             lexicon: lexiconAudit,
             rhythm: rhythmAudit,
             cooldownWords,
+            burstCooldown,
             motifCooldown,
             structuralRecurring,
             infoDump: infoDumpAudit,
@@ -2599,14 +2803,20 @@ export function apply(ctx) {
             turnSectionBudget: lastHook?.turnSectionBudget || 2200,
             turnSectionTruncated: Boolean(lastHook?.turnSectionTruncated),
             turnSectionDropped: lastHook?.turnSectionDropped || [],
+            stablePrefixChars: lastHook?.stablePrefixChars || 0,
+            dynamicDeltaChars: lastHook?.dynamicDeltaChars || 0,
             styleDnaOverrideActive: styleDnaOverrides.active,
             styleDnaOverrideNotes: styleDnaOverrides.notes || [],
             turnSceneKind,
             sampleAnchorsEnabled: cfg.sampleAnchorsEnabled !== false,
-            sampleAnchorsTotal: anchorsMeta.total,
+            sampleAnchorsTotal: anchorsMeta.total || lastHook?.sampleAnchorsTotal || 0,
             sampleAnchorsGenUsed: lastHook?.sampleAnchorsUsed || 0,
             sampleAnchorsScene: lastHook?.sampleAnchorsScene || '',
             sampleAnchorsSceneMatched: lastHook?.sampleAnchorsSceneMatched || 0,
+            anchorSource: lastHook?.anchorSource || (anchorsRawText ? 'user' : 'none'),
+            driftAligned: Boolean(lastHook?.driftAligned),
+            driftAlignedReason: lastHook?.driftAlignedReason || '',
+            goldenAnchorsCount: (goldenAnchorsByGame.get(gameId) || []).length,
             voiceProfileCount: voiceProfiles.length,
             voiceGenUsed: lastHook?.voiceProfilesCount || 0,
             voiceTabooHits: voiceAudit.tabooHits,
@@ -2624,6 +2834,16 @@ export function apply(ctx) {
             behaviorAdaptSummary: behaviorAdapt.summary,
             openingKind: turnBehavior.openingKind,
             openingMonotony: openingMonotonyNow,
+            endingKind: turnBehavior.endingKind,
+            endingMonotony: endingMonotonyNow,
+            driftActive: Boolean(driftAfterTurn.active),
+            driftSource: driftAfterTurn.source || 'none',
+            driftIsGreen: Boolean(driftAfterTurn.isGreen),
+            driftSummary: driftAfterTurn.summary || '',
+            driftCount: (driftAfterTurn.drifts || []).length,
+            resolvedHabits: efficacyAfterTurn.resolvedHabits || [],
+            escalatedHabits: efficacyAfterTurn.escalatedHabits || [],
+            burstCooldown,
             metaLeakGuardMode: metaGuardMode,
             metaLeakRemovedCount,
             metaLeakDetectedCount,
@@ -2709,6 +2929,7 @@ export function apply(ctx) {
             styleCardUsed: false,
             contrastiveExemplarsUsed: false,
             skipReason: '',
+            cleanStreakBypassed: false,
             batchMode: cfg.tier2BatchMode || 'batch',
             batchCalls: 0,
             fallbackSingles: 0,
@@ -2841,6 +3062,28 @@ export function apply(ctx) {
             }
           }
 
+          // 多輪潔淨連勝省流閘門：近幾輪 EWMA 穩定在綠區 ＋ 無 P0 病灶 ＋ 低濃度時免送 Tier 2
+          const anyP0InNumbered = numbered.some((s) => (s.findings || []).some((k) => P0_PRIORITY_KEYS.has(k)))
+          const totalLocatedSpans = numbered.reduce((sum, s) => sum + (Array.isArray(s._locatedSpans) ? s._locatedSpans.length : 0), 0)
+          const cleanBypass = (!force && tier2On && numbered.length > 0)
+            ? shouldBypassTier2ByCleanStreak({
+                history: historyBeforeTurn,
+                driftRes: driftBeforeTurn,
+                concentration: concentration.score,
+                hasP0: anyP0InNumbered,
+                locatedSpanCount: totalLocatedSpans,
+                scriptViolation: Boolean(scriptViolation),
+                mode,
+                force,
+              })
+            : { bypass: false, reason: '' }
+          if (cleanBypass.bypass) {
+            report.tier2.cleanStreakBypassed = true
+            report.tier2.skippedLowSignal += numbered.length
+            numbered.length = 0
+            report.tier2.skipReason = 'clean-streak-bypass'
+          }
+
           report.tier2.segments = numbered.length
           report.tier2.targetedSpans = numbered.reduce(
             (sum, s) => sum + (Array.isArray(s._locatedSpans) ? s._locatedSpans.length : 0),
@@ -2848,7 +3091,7 @@ export function apply(ctx) {
           )
           report.tier2.nsfwAttempted = numbered.filter(s => s._isNsfw).length
           report.targetSegments = numbered.length
-          if (numbered.length === 0) {
+          if (numbered.length === 0 && !report.tier2.cleanStreakBypassed) {
             report.tier2.skipReason = !tier2On
               ? 'local-only'
               : (report.tier2.skippedLowSignal > 0 ? 'low-signal-filtered' : 'all-filtered')
@@ -3691,6 +3934,28 @@ export function apply(ctx) {
           : null
         if (snapshot) setBoundedMap(snapshots, lockKey, snapshot, MAX_SNAPSHOT_CACHE)
 
+        // P1 黃金段落自舉：僅在未退回原文、無 P0 重病灶、低 AI 味且少於兩段需修時採收 1 段作自學範本
+        if (!revertedTurns.has(lockKey) && turn >= 1 && report.tier2.ran === false) {
+          const finalVisible = splitSegments(writtenText).filter(s => s.type === 'text').map(s => s.content).join('')
+          const hasP0Any = rawStyleKeys.some((k) => P0_PRIORITY_KEYS.has(k))
+          const harvested = harvestGoldenAnchor(finalVisible, {
+            concentration: concentration.score,
+            targetSegments: report.targetSegments,
+            hasP0: hasP0Any,
+            reverted: false,
+            turn,
+          })
+          if (harvested) {
+            const list = goldenAnchorsByGame.get(gameId) || []
+            const filtered = list.filter((g) => g.turn !== turn)
+            filtered.push(harvested)
+            while (filtered.length > 4) filtered.shift()
+            goldenAnchorsByGame.set(gameId, filtered)
+            report.features.goldenAnchorsCount = filtered.length
+            persistStyleHistory({ activeGameId: gameId })
+          }
+        }
+
         report.diffs = diffs
         report.hasSnapshot = hasSnapshot
         report.reverted = false
@@ -3747,11 +4012,15 @@ export function apply(ctx) {
           routeFallbacks: report.tier2.routeFallbacks || 0,
           guardRejected: report.tier2.guardRejected || 0,
           skipReason: report.tier2.skipReason || '',
+          cleanStreakBypassed: Boolean(report.tier2.cleanStreakBypassed),
           styleCardChars: extraStyleCard.length,
           styleCardGenUsed: Boolean(lastHook?.styleCardApplied),
           styleCardTier2Used: Boolean(report.tier2.styleCardUsed),
-          sampleAnchorsTotal: anchorsMeta.total,
+          sampleAnchorsTotal: report.features.sampleAnchorsTotal || 0,
           sampleAnchorsGenUsed: lastHook?.sampleAnchorsUsed || 0,
+          anchorSource: report.features.anchorSource || 'none',
+          driftAligned: Boolean(report.features.driftAligned),
+          goldenAnchorsCount: report.features.goldenAnchorsCount || 0,
           voiceProfiles: voiceProfiles.length,
           voiceTabooHits: voiceAudit.tabooHits.length,
           whitelistRules: whitelistRules.length,
@@ -3764,7 +4033,16 @@ export function apply(ctx) {
           truncatedEnding: Boolean(wholeMetaCheck.truncatedEnding),
           openingKind: turnBehavior.openingKind,
           openingMonotony: openingMonotonyNow,
+          endingKind: turnBehavior.endingKind,
+          endingMonotony: endingMonotonyNow,
           behaviorAdaptActive: behaviorAdapt.active,
+          driftActive: Boolean(report.features.driftActive),
+          driftSource: report.features.driftSource || 'none',
+          driftIsGreen: Boolean(report.features.driftIsGreen),
+          driftSummary: report.features.driftSummary || '',
+          resolvedHabits: report.features.resolvedHabits || [],
+          escalatedHabits: report.features.escalatedHabits || [],
+          burstCooldown: report.features.burstCooldown || [],
           batchMode: report.tier2.batchMode,
           batchCalls: report.tier2.batchCalls || 0,
           fallbackSingles: report.tier2.fallbackSingles || 0,
@@ -3783,6 +4061,8 @@ export function apply(ctx) {
           turnSectionBudget: report.features?.turnSectionBudget || 2200,
           turnSectionTruncated: Boolean(report.features?.turnSectionTruncated),
           turnSectionDropped: report.features?.turnSectionDropped || [],
+          stablePrefixChars: report.features?.stablePrefixChars || 0,
+          dynamicDeltaChars: report.features?.dynamicDeltaChars || 0,
           cooldownWords: report.localAudit?.cooldownWords || [],
           structuralRecurring: report.localAudit?.structuralRecurring || [],
           applied: report.tier2.applied || 0,
@@ -3893,6 +4173,7 @@ export function apply(ctx) {
       }
       const loaded = await ensureStyleHistoryLoaded()
       styleHistory.delete(gameId)
+      goldenAnchorsByGame.delete(gameId)
       settingsByGame.delete(gameId)
       hostBaselineByGame.delete(gameId)
       if (loaded) await persistStyleHistory()
@@ -4527,6 +4808,7 @@ export const __test = Object.freeze({
   computeDecayedCooldown,
   stripNonNarrativeBlocks,
   classifyTurnOpening,
+  classifyTurnEnding,
   analyzeTurnBehavioralMetrics,
   deriveBehavioralAdaptation,
   scanAndCleanMetaLeakage,
@@ -4546,4 +4828,13 @@ export const __test = Object.freeze({
   formatBytes,
   utf8ByteLength,
   prunePluginDataToBudget,
+  parseStyleCardTargets,
+  extractTurnStylometry,
+  computeStyleDriftVector,
+  extractTurnBurstPhrases,
+  computeCrossTurnBurstCooldown,
+  extractHabitMirrorSnippets,
+  evaluateInterventionEfficacy,
+  harvestGoldenAnchor,
+  shouldBypassTier2ByCleanStreak,
 })

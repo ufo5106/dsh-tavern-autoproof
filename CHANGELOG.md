@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.46.0
+
+### Major Feature：多輪文風恆溫器引擎（EWMA 漂移向量、原句自照鏡閉環、黃金段落自舉與潔淨連勝省流）
+- **P0｜0-Token 多輪文風漂移與結構閉環 (`lib/multi-turn-thermostat.mjs` / `lib/local-rules.mjs` / `index.mjs`)**：
+  - **EWMA 目標基準漂移向量 (`parseStyleCardTargets` / `extractTurnStylometry` / `computeStyleDriftVector`)**：每輪純本地萃取短句佔比、平均段長、對白行佔比、句長標準差、破折號與省略號密度，以 EWMA ($\alpha = 0.45$) 對齊「正面文風卡量化基準」或自動建立的「會話早期潔淨原點」；未漂移時零干擾，持續偏離時只輸出最多 2 條具具體數值差值的【文風回正】指令。
+  - **原句自照鏡與介入有效度閉環 (`extractHabitMirrorSnippets` / `evaluateInterventionEfficacy`)**：追蹤上輪注入提醒後的真實改善狀態——已收斂的習慣立即撤除提醒（降低提示詞疲勞並節省 Token）；連 2 輪提醒仍復發的頑固套路則附上上輪真實寫出的短切片（≤24 字），直接升級寫入動態 Verbalized Sampling 強制取樣槽位。
+  - **結尾單調追蹤 (`classifyTurnEnding` / `endingMonotony`) 與跨輪動態 N-gram 爆發冷卻 (`extractTurnBurstPhrases` / `computeCrossTurnBurstCooldown`)**：與 `openingKind` 對稱監控連 3 輪相同結尾型態（省略號懸停、反問句、對白鉤子、心理總結），並自動捕捉連續 3 輪以上重複出現的自創高頻短語送入冷卻名單（同樣豁免角色卡／世界書專名）。
+- **P1｜正向範例智慧選段與黃金段落自舉 (`lib/local-rules.mjs` / `lib/multi-turn-thermostat.mjs` / `index.mjs`)**：
+  - **反漂移寫作範例挑選 (`rotateSampleAnchors` 升級)**：當 EWMA 偵測對白比例下滑或句長拉長時，優先從範例庫挑選對白密度最高或短句最俐落的片段進行正向拉回。
+  - **黃金段落自舉庫 (`harvestGoldenAnchor` / `goldenAnchorsByGame`)**：未上傳範文的原創卡在出現極乾淨且無 P0 病灶的回合時，本地自動採收 1 段自然段落（每卡最多保留 4 段，並納入 `prunePluginDataToBudget` 優先淘汰佇列），在後續回合自動作為正向錨點輪轉。
+- **P2｜多輪潔淨連勝省流 ＋ 穩態／動態雙層佈局 (`shouldBypassTier2ByCleanStreak` / `buildTurnConstraintHintWithMeta`)**：
+  - **多輪潔淨連勝免審 (`clean-streak-bypass`)**：當近幾輪 EWMA 維持於綠區、無 P0 重病灶且本輪 AI 濃度與精準命中都在低門檻以下時，自動略過線上 Tier 2 改寫（手動「重新校對」不略過），節省 100% 校對模型 Token。
+  - **穩態前綴 → 自適應範例 → 動態導航層拆層**：`turnSection` 改採穩定層（Style Card＋角色基因）前置、動態層（Verbalized Sampling＋當輪差值糾偏）後置佈局，並在 `proof.log` 與報告面板（`client.js`）完整呈現 `stablePrefixChars`、`dynamicDeltaChars`、恆溫器狀態與省流指標。
+
 ## 1.45.1
 
 ### Fix & Feature：Verbalized Sampling 置頂硬格式取樣強化、開場分類思考標籤過濾修復與 `turnSection` 注入遙測補全

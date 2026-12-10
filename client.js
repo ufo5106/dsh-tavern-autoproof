@@ -2202,10 +2202,13 @@ window.__ModuleLoader__.load({
 
       if (f) {
         if ((f.turnSectionChars || 0) > 0) {
+          const layerTxt = (f.stablePrefixChars || f.dynamicDeltaChars)
+            ? `（穩態 ${f.stablePrefixChars || 0} ＋ 動態 ${f.dynamicDeltaChars || 0}）`
+            : ''
           rows.push(
             item(
               '生成前注入字數（turnSection）',
-              `本輪實注 ${f.turnSectionChars} 字（上限 ${f.turnSectionBudget || 2200} 字）${f.turnSectionTruncated ? ` · 已依優先序精簡：${(f.turnSectionDropped || []).join('、')}` : ''}`,
+              `本輪實注 ${f.turnSectionChars} 字${layerTxt}（上限 ${f.turnSectionBudget || 2200} 字）${f.turnSectionTruncated ? ` · 已依優先序精簡：${(f.turnSectionDropped || []).join('、')}` : ''}`,
               f.turnSectionTruncated ? 'var(--ap-warn)' : 'var(--ap-good)'
             )
           )
@@ -2233,19 +2236,22 @@ window.__ModuleLoader__.load({
         }
         rows.push(item('正面文風錨點（Style Card）', styleVal, styleColor))
 
-        // 1b. 寫作範例確定性輪轉（含場景感知對齊）
+        // 1b. 寫作範例確定性輪轉（含場景感知、反漂移與黃金段落自舉）
         let anchorVal = '未啟用'
         let anchorColor = 'var(--ap-muted)'
         const sceneLabels = { dialogue: '對白交鋒', action: '動作緊張', tension: '心理張力', daily: '日常過場' }
         if (f.sampleAnchorsEnabled) {
-          if ((f.sampleAnchorsTotal || 0) > 0) {
+          if ((f.sampleAnchorsTotal || 0) > 0 || (f.goldenAnchorsCount || 0) > 0) {
+            const srcLabel = f.anchorSource === 'self_golden' ? '黃金段落自舉' : '範例庫'
+            const totalCnt = f.sampleAnchorsTotal || f.goldenAnchorsCount || 0
             const sceneNote = f.sampleAnchorsScene
               ? ` · 場景對齊「${sceneLabels[f.sampleAnchorsScene] || f.sampleAnchorsScene}」`
               : ''
-            anchorVal = `已收錄 ${f.sampleAnchorsTotal} 段 · ${f.sampleAnchorsGenUsed > 0 ? `生成前輪轉注入 ${f.sampleAnchorsGenUsed} 段` : '下輪／重Roll起輪轉注入'}${sceneNote}`
+            const driftNote = f.driftAligned ? ' · 反漂移選段' : ''
+            anchorVal = `${srcLabel}收錄 ${totalCnt} 段 · ${f.sampleAnchorsGenUsed > 0 ? `生成前輪轉注入 ${f.sampleAnchorsGenUsed} 段` : '下輪／重Roll起輪轉注入'}${sceneNote}${driftNote}`
             anchorColor = f.sampleAnchorsGenUsed > 0 ? 'var(--ap-good)' : 'var(--ap-warn)'
           } else {
-            anchorVal = '尚未設定（同人／小說卡上傳範文會自動挑段，原創卡可留白）'
+            anchorVal = '尚未設定（可上傳範文，或潔淨回合將自動採收黃金段落）'
           }
         }
         rows.push(item('寫作範例輪轉', anchorVal, anchorColor))
@@ -2286,7 +2292,7 @@ window.__ModuleLoader__.load({
         let vsColor = 'var(--ap-muted)'
         if (f.verbalizedSampling) {
           if (f.verbalizedSamplingGenInjected) {
-            vsVal = '已開啟（本輪生成前已置頂注入 2 行強制取樣任務）'
+            vsVal = '已開啟（本輪生成前已於動態導航層注入 2 行強制取樣任務）'
             vsColor = 'var(--ap-good)'
           } else if (f.turnSectionTruncated && (f.turnSectionDropped || []).includes('Verbalized Sampling')) {
             vsVal = '已開啟（本輪因字數預算上限遭裁減）'
@@ -2352,12 +2358,33 @@ window.__ModuleLoader__.load({
         if (recurStruct) nsParts.push(`跨輪提醒中：${recurStruct}`)
         rows.push(item('敘事結構指紋（StoryScope）', nsParts.join(' · '), recurStruct ? 'var(--ap-warn)' : undefined))
 
-        if (f.openingKind) {
+        if (f.openingKind || f.endingKind) {
           const openMap = { dialogue: '對白破題', weather_time: '景物／時間起手', character_micro: '人物微動作起手', action: '動作切入', other: '一般敘事' }
+          const endMap = { dialogue_hook: '對白鉤子', ellipsis_hang: '省略號懸停', rhetorical_question: '反問句', tidy_summary: '心理總結', sensory_action: '具體動作／感官' }
           const openTxt = f.openingMonotony
             ? `${openMap[f.openingKind] || f.openingKind} · ⚠️ 連 3 輪相同開場`
-            : (openMap[f.openingKind] || f.openingKind)
-          rows.push(item('本輪開場類型', openTxt, f.openingMonotony ? 'var(--ap-warn)' : undefined))
+            : (openMap[f.openingKind] || f.openingKind || '—')
+          const endTxt = f.endingKind
+            ? (f.endingMonotony ? `${endMap[f.endingKind] || f.endingKind} · ⚠️ 連 3 輪相同收尾` : (endMap[f.endingKind] || f.endingKind))
+            : ''
+          rows.push(item(
+            '本輪開場／結尾類型',
+            endTxt ? `開場：${openTxt} ｜ 收尾：${endTxt}` : openTxt,
+            (f.openingMonotony || f.endingMonotony) ? 'var(--ap-warn)' : undefined
+          ))
+        }
+
+        if (f.driftActive || (f.resolvedHabits || []).length > 0 || (f.escalatedHabits || []).length > 0 || (f.burstCooldown || []).length > 0) {
+          const srcTxt = f.driftSource === 'style_card' ? '對齊文風卡' : (f.driftSource === 'session_anchor' ? '對齊會話原點' : '多輪追蹤中')
+          const parts = [f.driftActive ? `${srcTxt}：${f.driftSummary || '綠區穩定'}` : '多輪樣本累積中']
+          if ((f.resolvedHabits || []).length > 0) parts.push(`已收斂撤除 ${f.resolvedHabits.length} 項`)
+          if ((f.escalatedHabits || []).length > 0) parts.push(`升級進 VS ${f.escalatedHabits.length} 項`)
+          if ((f.burstCooldown || []).length > 0) parts.push(`跨輪爆發冷卻：${f.burstCooldown.join('、')}`)
+          rows.push(item(
+            '多輪文風恆溫器（EWMA）',
+            parts.join(' · '),
+            (f.driftIsGreen === false || (f.escalatedHabits || []).length > 0) ? 'var(--ap-warn)' : 'var(--ap-good)'
+          ))
         }
 
         // 6. 碎句／稀釋／語病補充掃描
@@ -2552,6 +2579,7 @@ window.__ModuleLoader__.load({
           'too-short': '未觸發（本輪正文過短，不送交改寫）',
           'local-only': '純本地模式（僅執行本地確定性微修）',
           'low-signal-filtered': `略過 ${report.tier2?.skippedLowSignal || 0} 段低訊號段（無確診病灶，節省 100% Tier 2 Token）`,
+          'clean-streak-bypass': `多輪潔淨連勝免審（EWMA 綠區，節省 100% Tier 2 Token）`,
           'all-filtered': '全部命中段均受對話保護或留守本地，未送線上模型',
         }
         rows.push(item('第二層局部校對狀態', skipMap[report.tier2?.skipReason] || '本輪未啟動 Tier 2'))
@@ -2581,7 +2609,8 @@ window.__ModuleLoader__.load({
           : `第 ${turn} 輪校對完成 · ${report.writeOk ? '已寫回正文' : '保留原文'}`
         const pills = []
         if ((report.tier2?.batchCalls || 0) > 0) pills.push(`${report.tier2.batchCalls} 批合併`)
-        if ((report.tier2?.skippedLowSignal || 0) > 0) pills.push(`略過空轉 ${report.tier2.skippedLowSignal} 段`)
+        if (report.tier2?.cleanStreakBypassed) pills.push('連勝免審省流')
+        else if ((report.tier2?.skippedLowSignal || 0) > 0) pills.push(`略過空轉 ${report.tier2.skippedLowSignal} 段`)
         if ((report.nsfwBypassedCount || 0) > 0) pills.push(`NSFW留本地 ${report.nsfwBypassedCount}段`)
         if ((report.tier2?.nsfwIsolated || 0) > 0) pills.push(`NSFW隔離單送 ${report.tier2.nsfwIsolated}段`)
         if ((f?.metaLeakRemovedCount || 0) > 0) pills.push(`清理殘留 ${f.metaLeakRemovedCount}`)
