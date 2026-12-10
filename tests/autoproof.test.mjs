@@ -72,7 +72,7 @@ test('detectCardScript 與 readCardStyleSpec：自動偵測卡字形與讀取【
     character_book: {
       entries: [
         {
-          comment: '【文風基準】魔道祖師',
+          comment: '【文風基準】古風武俠範本',
           enabled: true,
           content: '```json\n{"dashLimit": 0.5, "maxSegments": 5}\n```\n對白簡練，少用破折號。',
         },
@@ -187,7 +187,7 @@ test('v1.30 新增規則：光桿頂真、碎步動作鏈、程度副詞密度�
   assert.equal(semanticHits(pronounSafe, [], { mode: 'conservative' }).some(h => h.key === 'action_inflation'), false)
 
   // 2. 碎步動作鏈（把…托起來→滑下去→舉起來）應命中 action_chain
-  const chainSample = '魏無羨把那截布托起來，石子從四角滑下去，他把抹額舉起來又站住。'
+  const chainSample = '阿衡把那截布托起來，石子從四角滑下去，他把布條舉起來又站住。'
   assert.equal(semanticHits(chainSample, [], { mode: 'standard' }).some(h => h.key === 'action_chain'), true)
 
   // 3. 程度副詞密度「得極／得很／極X」同段出現 2 次以上應命中 degree_cluster
@@ -200,7 +200,7 @@ test('v1.30 新增規則：光桿頂真、碎步動作鏈、程度副詞密度�
   assert.equal(semanticHits(prepSample, [], { mode: 'aggressive' }).some(h => h.key === 'prep_echo'), true)
 
   // 5. 中文敘事英文殘留應命中 stray_english
-  assert.equal(semanticHits('口開到岐山Unmounted的殿前。', [], { mode: 'conservative' }).some(h => h.key === 'stray_english'), true)
+  assert.equal(semanticHits('口開到山門Unmounted的殿前。', [], { mode: 'conservative' }).some(h => h.key === 'stray_english'), true)
 
   // 6. Tier 1 錯字修正：的的水 / 射日之徵
   const fixed = applyCharFixes('他擰袖口的的水，談起射日之徵。', { toScript: 'trad' })
@@ -331,14 +331,13 @@ test('v1.33 品質強化：精準定位、動態對照範例、Best-of-N 評分�
   const phraseOut = applyCharFixes('她嘴里含着水，耳朵里塞著耳機，杯里是溫水，隊里抓成一团，一分鍾後在通道里低頭,便笑了。', { enablePhrases: true, toScript: 'trad' })
   assert.equal(phraseOut.text, '她嘴裡含著水，耳朵裡塞著耳機，杯裡是溫水，隊裡抓成一團，一分鐘後在通道裡低頭，便笑了。')
   const sysPrompt = buildRewriteSystem('trad', '', 'deep')
-  assert.equal(sysPrompt.includes('藍曦臣'), false)
-  assert.equal(sysPrompt.includes('景儀'), false)
+  assert.equal(/[\u4e00-\u9fff]{2,3}道[：:]/.test(sysPrompt), false)
 
   // 8. 三明治對話模板與動詞三連排比偵測＋提醒
   const swText = [
-    '「你砍袁柏清那兩步，砍許斌的背，砍王不留行出來救人的那一下。」',
+    '「你砍甲隊員那兩步，砍乙隊員的背，砍隊長出來救人的那一下。」',
     '「他收手那件事我哥也幹過。」她說話很平，手卻把帽衫抓成一團，「我哥那兩場我都在場邊。」',
-    '「我在樓下翻了半小時舊檔案。」她把照片一張張攤開，「這上面是方士謙。」',
+    '「我在樓下翻了半小時舊檔案。」她把照片一張張攤開，「這上面是前任隊長。」',
   ].join('\n')
   const swFp = analyzeTurnNarrativeFingerprint(swText)
   assert.ok(swFp.dialogueSandwichCount >= 2)
@@ -994,7 +993,7 @@ test('v1.37 深化借鑑：同構句拍、翻譯腔與廢話無損預清理、AI
   assert.ok(rpt137.tier2.dedupReverted >= 1)
 })
 
-test('冷卻池專名防誤抓：角色卡／世界書與遊戲帳號／戰隊名（微草／木恩／獨活）絕不進冷卻名單', async () => {
+test('冷卻池專名防誤抓：角色卡／世界書與遊戲帳號／戰隊名（戰隊名／帳號卡名）絕不進冷卻名單', async () => {
   const {
     extractCardProperNouns,
     detectLikelyProperNouns,
@@ -1002,39 +1001,39 @@ test('冷卻池專名防誤抓：角色卡／世界書與遊戲帳號／戰隊�
   } = __test
 
   const card = {
-    name: '微草戰隊訓練室',
-    description: '隊長王傑希帶領高英傑（帳號卡：木恩）與許斌（帳號卡：獨活）練習。',
+    name: '蒼穹戰隊訓練室',
+    description: '隊長甲帶領隊員乙（帳號卡：青霜）與隊員丙（帳號卡：玄盾）練習。',
     character_book: {
       entries: [
-        { keys: ['微草', '木恩', '獨活'], content: '微草戰隊旗下帳號包括王不留行、木恩與獨活。' },
+        { keys: ['蒼穹', '青霜', '玄盾'], content: '蒼穹戰隊旗下帳號包括星塵、青霜與玄盾。' },
       ],
     },
   }
   const cardNouns = extractCardProperNouns(card)
-  assert.ok(cardNouns.includes('微草'))
-  assert.ok(cardNouns.includes('木恩'))
-  assert.ok(cardNouns.includes('獨活'))
+  assert.ok(cardNouns.includes('蒼穹'))
+  assert.ok(cardNouns.includes('青霜'))
+  assert.ok(cardNouns.includes('玄盾'))
 
   const combatText = [
-    '訓練賽開場後，「木恩」拎著掃把搶先升空，「獨活」舉盾護住微草側翼。',
-    '木恩甩出一記熔岩燒瓶，琥珀燈光在訓練室牆面晃動，獨活順勢卡住通道。',
-    '微草隊員配合極緊，木恩繞後壓制，獨活正面頂盾，琥珀燈光映得鍵盤泛黃。',
-    '微草替補席全神貫注看著木恩走位，木恩再度拉開角度，獨活回防極快，頭頂那盞琥珀燈光依舊刺眼。',
+    '訓練賽開場後，「青霜」拎著掃把搶先升空，「玄盾」舉盾護住蒼穹側翼。',
+    '青霜甩出一記熔岩燒瓶，琥珀燈光在訓練室牆面晃動，玄盾順勢卡住通道。',
+    '蒼穹隊員配合極緊，青霜繞後壓制，玄盾正面頂盾，琥珀燈光映得鍵盤泛黃。',
+    '蒼穹替補席全神貫注看著青霜走位，青霜再度拉開角度，玄盾回防極快，頭頂那盞琥珀燈光依舊刺眼。',
   ].join('\n')
 
   const autoNouns = detectLikelyProperNouns(combatText)
-  assert.ok(autoNouns.includes('木恩'))
-  assert.ok(autoNouns.includes('獨活'))
-  assert.ok(autoNouns.includes('微草'))
+  assert.ok(autoNouns.includes('青霜'))
+  assert.ok(autoNouns.includes('玄盾'))
+  assert.ok(autoNouns.includes('蒼穹'))
 
-  // 不傳卡面名詞時，僅靠文內自動識別亦不應誤抓木恩／獨活／微草，同時仍可抓到重複意象「琥珀燈光」
+  // 不傳卡面名詞時，僅靠文內自動識別亦不應誤抓青霜／玄盾／蒼穹，同時仍可抓到重複意象「琥珀燈光」
   const imgAuto = extractDynamicImagery(combatText, { minCount: 3 })
-  assert.equal(imgAuto['木恩'], undefined)
-  assert.equal(imgAuto['微草'], undefined)
-  assert.equal(imgAuto['獨活'], undefined)
+  assert.equal(imgAuto['青霜'], undefined)
+  assert.equal(imgAuto['蒼穹'], undefined)
+  assert.equal(imgAuto['玄盾'], undefined)
   assert.ok(Object.keys(imgAuto).some((k) => k.includes('琥珀')))
 
-  // 端到端驗證 proofTurn + 舊歷史清理（就算舊歷史曾緩存過「木恩」「微草」，也會被自動踢出）
+  // 端到端驗證 proofTurn + 舊歷史清理（就算舊歷史曾緩存過「青霜」「蒼穹」，也會被自動踢出）
   const handlers = new Map()
   let turnSecSpec = null
   const mockCtxGame = {
@@ -1050,9 +1049,9 @@ test('冷卻池專名防誤抓：角色卡／世界書與遊戲帳號／戰隊�
       async readPluginData() {
         return {
           styleHistory: {
-            'g-weicao': [
-              { turn: 1, keys: [], microActions: {}, dynamicImages: { 木恩: 5, 微草: 4, 琥珀燈光: 3 }, structuralFlags: [] },
-              { turn: 2, keys: [], microActions: {}, dynamicImages: { 木恩: 6, 微草: 5, 琥珀燈光: 4 }, structuralFlags: [] },
+            'g-team-demo': [
+              { turn: 1, keys: [], microActions: {}, dynamicImages: { 青霜: 5, 蒼穹: 4, 琥珀燈光: 3 }, structuralFlags: [] },
+              { turn: 2, keys: [], microActions: {}, dynamicImages: { 青霜: 6, 蒼穹: 5, 琥珀燈光: 4 }, structuralFlags: [] },
             ],
           },
         }
@@ -1067,16 +1066,16 @@ test('冷卻池專名防誤抓：角色卡／世界書與遊戲帳號／戰隊�
   }
   apply(mockCtxGame)
 
-  const rpt = await handlers.get('dsh-tavern-autoproof/proof')({ gameId: 'g-weicao', turn: 3 })
-  assert.ok(!rpt.features.cooldownInjected.includes('木恩'))
-  assert.ok(!rpt.features.cooldownInjected.includes('微草'))
-  assert.ok(!rpt.features.cooldownInjected.includes('獨活'))
-  assert.ok(!rpt.features.turnMicroActions.some((x) => /^(?:木恩|微草|獨活)/.test(x.word)))
+  const rpt = await handlers.get('dsh-tavern-autoproof/proof')({ gameId: 'g-team-demo', turn: 3 })
+  assert.ok(!rpt.features.cooldownInjected.includes('青霜'))
+  assert.ok(!rpt.features.cooldownInjected.includes('蒼穹'))
+  assert.ok(!rpt.features.cooldownInjected.includes('玄盾'))
+  assert.ok(!rpt.features.turnMicroActions.some((x) => /^(?:青霜|蒼穹|玄盾)/.test(x.word)))
 
-  const sec = await turnSecSpec.text({ gameId: 'g-weicao', turn: 4 })
-  assert.ok(!sec.includes('木恩'))
-  assert.ok(!sec.includes('微草'))
-  assert.ok(!sec.includes('獨活'))
+  const sec = await turnSecSpec.text({ gameId: 'g-team-demo', turn: 4 })
+  assert.ok(!sec.includes('青霜'))
+  assert.ok(!sec.includes('蒼穹'))
+  assert.ok(!sec.includes('玄盾'))
 })
 
 test('v1.38 核心升級：修辭骨架冷卻衰減、純文字行為自適應、元資料防護、Tier 2 批次＋單段兜底＋空轉過濾與一鍵還原', async () => {
@@ -1873,7 +1872,7 @@ test('v1.40.2 插件設定與萃取文風跨重啟、併發啟動及新會話同
       tier2Route: 'tool_then_text',
       styleCardText: '【量化節奏基準】短句佔比55%。簡潔克制。',
       sampleAnchorsText: '[日常過場] 茶杯落在桌上，只響了一聲。',
-      characterVoices: '韓立 | 語氣=沉穩少言 | 口頭禪=且慢',
+      characterVoices: '周硯 | 語氣=沉穩少言 | 口頭禪=且慢',
     },
   })
   assert.equal(failSaveRes.ok, false)
@@ -1889,7 +1888,7 @@ test('v1.40.2 插件設定與萃取文風跨重啟、併發啟動及新會話同
       tier2Route: 'tool_then_text',
       styleCardText: '【量化節奏基準】短句佔比55%。簡潔克制。',
       sampleAnchorsText: '[日常過場] 茶杯落在桌上，只響了一聲。',
-      characterVoices: '韓立 | 語氣=沉穩少言 | 口頭禪=且慢',
+      characterVoices: '周硯 | 語氣=沉穩少言 | 口頭禪=且慢',
     },
   })
   assert.equal(okSaveRes.ok, true)
@@ -1903,7 +1902,7 @@ test('v1.40.2 插件設定與萃取文風跨重啟、併發啟動及新會話同
   assert.equal(sameSessionRes.hasGameOverride, true)
   assert.equal(sameSessionRes.settings.styleCardText, '【量化節奏基準】短句佔比55%。簡潔克制。')
   assert.equal(sameSessionRes.settings.sampleAnchorsText, '[日常過場] 茶杯落在桌上，只響了一聲。')
-  assert.equal(sameSessionRes.settings.characterVoices, '韓立 | 語氣=沉穩少言 | 口頭禪=且慢')
+  assert.equal(sameSessionRes.settings.characterVoices, '周硯 | 語氣=沉穩少言 | 口頭禪=且慢')
   assert.equal(sameSessionRes.settings.nsfwRouting, 'send_all')
 
   const newSessionSameCardRes = await bootAfterRestart.handlers.get('dsh-tavern-autoproof/get-settings')({ gameId: 'session-card-new-999' })
@@ -1930,7 +1929,7 @@ test('v1.40.3 深度體檢修復：同構/列表/詞庫/語病打通、設定基
   const semIso = semanticHits(isoPara, [], { mode: 'standard' })
   assert.ok(semIso.some(x => x.key === 'isomorphic_rhythm'))
 
-  const listPara = '藍忘機看了看桌上茶杯。藍忘機轉身走向窗邊。藍忘機伸手推開木窗。'
+  const listPara = '沈硯看了看桌上茶杯。沈硯轉身走向窗邊。沈硯伸手推開木窗。'
   const semList = semanticHits(listPara, [], { mode: 'standard' })
   assert.ok(semList.some(x => x.key === 'list_prefix_run'))
 
@@ -2639,7 +2638,7 @@ test('v1.43.1 英文專名保護與 englishPolicy 策略（防止 Harlequin/Pier
   // 孤立小寫英文詞與無空白詞綴洩漏詞仍應命中 stray_english
   assert.equal(scanStrayEnglish('有一股極細的pull拉著她。', { englishPolicy: 'preserve_proper' }).count, 1)
   assert.equal(scanStrayEnglish('他輕輕 nod 了一下。', { englishPolicy: 'preserve_proper' }).count, 1)
-  assert.equal(scanStrayEnglish('口開到岐山Unmounted的殿前。', { englishPolicy: 'preserve_proper' }).count, 1)
+  assert.equal(scanStrayEnglish('口開到山門Unmounted的殿前。', { englishPolicy: 'preserve_proper' }).count, 1)
 
   // keep_all：全面放行並停用 Tier 1 英文詞替換，但仍修正繁簡/錯字
   assert.equal(scanStrayEnglish('有一股極細的pull拉動她。', { englishPolicy: 'keep_all' }).count, 0)
@@ -2676,7 +2675,7 @@ test('v1.43.1 英文專名保護與 englishPolicy 策略（防止 Harlequin/Pier
   assert.equal(validateTier2Rewrite(origWithTell, goodRewrite, 'strict', { englishPolicy: 'preserve_proper', protectedEnglish: ['Harlequin', 'Pierrot'] }).ok, true)
 
   // 允許修復意外夾連的漏翻詞（如 Unmounted）不誤殺
-  assert.equal(validateTier2Rewrite('口開到岐山Unmounted的殿前。', '口開到岐山荒廢的殿前。', 'strict', { englishPolicy: 'preserve_proper', protectedEnglish: ['Harlequin', 'Pierrot'] }).ok, true)
+  assert.equal(validateTier2Rewrite('口開到山門Unmounted的殿前。', '口開到山門荒廢的殿前。', 'strict', { englishPolicy: 'preserve_proper', protectedEnglish: ['Harlequin', 'Pierrot'] }).ok, true)
 
   // 5. 端到端 proofTurn：純英文名段落不送 Tier 2；帶其他 AI 腔且模型偷翻英文名時被守門攔截保留原文
   {

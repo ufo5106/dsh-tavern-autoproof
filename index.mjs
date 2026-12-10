@@ -210,7 +210,7 @@ export function isProtectedLine(line) {
     return true
   }
 
-  // 2. 純對話短句（例如：「幾丈。」「都別下去。」藍忘機道。；若含 AI 翻譯腔／對舉則不跳過）
+  // 2. 純對話短句（例如：「幾丈。」「都別下去。」他道。；若含 AI 翻譯腔／對舉則不跳過）
   if (/^[「『“][^」』”]{1,28}[」』”"](?:[\u4e00-\u9fff]{1,6}道[。！]?)?$/.test(trimmed) && !analyzeDialogueAiFlavor(trimmed).hasAiFlavor) {
     return true
   }

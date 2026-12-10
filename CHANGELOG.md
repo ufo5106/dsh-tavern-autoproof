@@ -219,7 +219,7 @@
 ### 原有功能修復與核心改進
 
 - **冷卻池專名防誤抓修復 (`extractCardProperNouns` / `detectLikelyProperNouns` / `isCooldownExcludedTerm`)**：
-  - 修復動態意象抽取將角色卡、世界書（`character_book` keys／設定名詞）及正文內的遊戲角色、戰隊、帳號卡名稱（如 `微草`、`木恩`、`獨活`）誤收進冷卻池的問題；採「按標點分段切詞 ＋ 卡面／世界書／白名單／名詞鎖／基因卡自動排除 ＋ 正文語境動態識別 ＋ 舊歷史緩存自動清洗」四層防護，且預設意象門檻調高為 `>= 3` 次。
+  - 修復動態意象抽取將角色卡、世界書（`character_book` keys／設定名詞）及正文內的遊戲角色、戰隊、帳號卡名稱（如戰隊名、帳號卡名）誤收進冷卻池的問題；採「按標點分段切詞 ＋ 卡面／世界書／白名單／名詞鎖／基因卡自動排除 ＋ 正文語境動態識別 ＋ 舊歷史緩存自動清洗」四層防護，且預設意象門檻調高為 `>= 3` 次。
 - **防幻覺、承諾強度保真與整輪防退化護欄 (`validateTier2Rewrite` / `scoreRewriteCandidate` / `index.mjs`)**：
   - `extractNormalizedNumbers` 豁免 `1900–2100` 年份與「一九九九」類讀法，避免年份格式轉換被誤攔；`scoreRewriteCandidate` 納入 **節奏方差改善比** 與 **雙字以上實詞重疊率**。
   - 新增 **承諾強度保真 (`commitment-drift`)**：原文帶 `可能／也許／似乎` 且無強肯定詞時，拒收改寫成 `必然／絕對／肯定會`；保護 `hasGenuineImperfection` 真人口語猶豫與自我修正段落不被磨平。
