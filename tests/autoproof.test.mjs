@@ -3841,3 +3841,134 @@ test('v1.47.0 瀏覽器端零依賴 EPUB 解析：OPF 閱讀順序、注音與�
   await assert.rejects(() => testApi.decodeEpubBuffer(invalidBuf), /EPUB|ZIP/)
   assert.match(source, /accept:\s*['"][^'"]*\.epub[^'"]*application\/epub\+zip[^'"]*['"]/)
 })
+
+test('v1.47.1 日輕跨行角色排行修復 ＋ 四場景平衡範例萃取 ＋ extract-style 端到端整合', async () => {
+  const { rankFrequentDialogueCharacters, extractStyleAnchorsFromText } = __test
+  const { testApi } = loadClientModuleForTest()
+
+  // 1. 日輕空行分隔對白歸屬（哲也/晴雪/七瀨真奈美/一宮將司）＋ 過濾 回答/不用/搭話/哲也也 誤抓陷阱
+  const jpLnBlocks = []
+  for (let ch = 1; ch <= 8; ch++) {
+    jpLnBlocks.push(
+      `第${ch}章 模擬戰前夜`,
+      '',
+      '「這樣真的沒問題嗎？」',
+      '',
+      '晴雪微微蹙起眉頭，視線落在終端螢幕上。',
+      '',
+      '「嗯，啟動式已經重構完成了。」',
+      '',
+      '哲也語氣平靜地檢查最後一行術式序列。',
+      '',
+      '哲也也點了點頭，將左手從終端上移開。',
+      '',
+      '「等等，那個設定根本作弊吧！」',
+      '',
+      '「這只是單純的演算順序最佳化。」',
+      '',
+      '回答道：「沒關係。」',
+      '',
+      '不用說：「我也清楚。」',
+      '',
+      '搭話道：「別大意了。」',
+      '',
+      '七瀨真奈美說道：「那我們就拭目以待囉，青木君。」',
+      '',
+      '一宮將司冷笑道：「這次不會再讓你輕鬆過關了。」'
+    )
+  }
+  const jpNovel = jpLnBlocks.join('\n')
+  const ranked = rankFrequentDialogueCharacters(jpNovel, { maxCharacters: 16 })
+  const rankedNames = ranked.map((r) => r.name)
+  for (const hero of ['哲也', '晴雪', '七瀨真奈美', '一宮將司']) {
+    assert.ok(rankedNames.includes(hero), `日輕高頻角色 ${hero} 應進入排行，實際為：${rankedNames.join(', ')}`)
+  }
+  for (const trap of ['回答', '不用', '搭話', '哲也也']) {
+    assert.ok(!rankedNames.includes(trap), `非人名／尾字殘留「${trap}」不應入榜`)
+  }
+
+  // 2. 四場景平衡寫作範例萃取（含連貫短對白合併、動作緊張、心理張力、日常過場）
+  const multiSceneText = [
+    '午後的微風穿過社辦百葉窗，他在資料夾裡仔細翻出一疊泛黃的舊紀錄，指尖沿著紙緣輕輕撫過，順手把桌角那個溫熱的茶杯往旁邊推開了幾公分。',
+    '',
+    '「你昨晚也在那條走廊？」',
+    '',
+    '「只是路過。」',
+    '',
+    '「少敷衍我。」',
+    '',
+    '「不信的話，你可以自己調監視器紀錄看個明白。」',
+    '',
+    '對方立刻踹開鐵椅閃避這記橫掃，隨即啟動術式抽出長刀強行反擊，身形加速逼近半步，將迎面撲來的殘餘衝擊波全數斬碎彈開至走廊對側的牆面上。',
+    '',
+    '他冷笑著沒有再多答腔，只是盯著眼前沉默對峙的兩人，心頭湧上的不安與戒備在燈影下逐漸擴散，讓狹小房間的空氣沉重得幾乎令人屏息窒息。',
+  ].join('\n')
+  const anchors = extractStyleAnchorsFromText(multiSceneText, { maxAnchors: 6, tagScene: true })
+  assert.ok(anchors.some((a) => a.startsWith('[對白交鋒]')), '應抽出 [對白交鋒]')
+  assert.ok(anchors.some((a) => a.startsWith('[動作緊張]')), '應抽出 [動作緊張]')
+  assert.ok(anchors.some((a) => a.startsWith('[心理張力]')), '應抽出 [心理張力]')
+  assert.ok(anchors.some((a) => a.startsWith('[日常過場]')), '應抽出 [日常過場]')
+  const dialAnchor = anchors.find((a) => a.startsWith('[對白交鋒]'))
+  assert.ok(dialAnchor.includes('「你昨晚也在那條走廊？」') && dialAnchor.includes('「只是路過。」'), '應合併連貫日輕短對白行')
+
+  // 3. client sampleNovelInBrowser 回傳 preExtractedAnchors 且後端 extract-style(anchorMode='raw') 接收清洗後輸出
+  const sampled = testApi.sampleNovelInBrowser(multiSceneText, { skipCharacterRanking: false })
+  assert.ok(Array.isArray(sampled.preExtractedAnchors) && sampled.preExtractedAnchors.length >= 4)
+
+  const handlers = new Map()
+  const dispose = apply({
+    _disableLog: true,
+    llm: {
+      async prepareCall() {
+        return {
+          config: {},
+          async *stream() {
+            yield {
+              type: 'text-delta',
+              text: [
+                '===STYLE_CARD===',
+                '【量化節奏基準】短句(<=15字)佔比45%，段均1.5句，破折號1.2/千字。節奏俐落。',
+                '===CHARACTER_VOICES===',
+                '哲也 | 語氣=冷靜簡短 | 口頭禪=……這樣啊',
+                '晴雪 | 語氣=溫柔恭敬 | 口頭禪=前輩',
+              ].join('\n'),
+            }
+          },
+        }
+      },
+    },
+    tavern: {
+      apiVersion: 11,
+      gameSettings() {},
+      turnSection() {},
+      onTurnSettled() {},
+      onTimelineChanged() {},
+      onGameRemoved() {},
+      handle(name, fn) { handlers.set(name, fn) },
+      async backgroundModel() { return { provider: 'mock', model: 'glm-5.3-flash' } },
+      async getGameSettings() { return { enabled: true, script: 'trad' } },
+      async getCard() { return { name: '日輕測試卡', description: '繁體日輕測試。' } },
+      async getTurnState() { return { turn: 1 } },
+      async getTurn() { return { turn: 1, textVersion: 'v1', rawText: '' } },
+      async readTurnData() { return null },
+      async saveTurnData() {},
+    },
+  })
+
+  const extRes = await handlers.get('dsh-tavern-autoproof/extract-style')({
+    gameId: 'g-v1471-anchors',
+    sampleText: sampled.previewText,
+    bookStatsSummary: sampled.statsSummary,
+    characterCandidates: sampled.characterCandidates,
+    preExtractedAnchors: sampled.preExtractedAnchors,
+    extractAnchors: true,
+    anchorMode: 'raw',
+    extractVoices: true,
+  })
+  assert.equal(extRes.ok, true)
+  assert.ok(extRes.anchorsText.includes('[對白交鋒]'))
+  assert.ok(extRes.anchorsText.includes('[動作緊張]'))
+  assert.ok(extRes.anchorsText.includes('[心理張力]'))
+  assert.ok(extRes.anchorsText.includes('[日常過場]'))
+  dispose()
+})

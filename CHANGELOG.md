@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.47.1
+
+### Fix：日輕跨行角色高頻排行修復 ＋ 全書四場景平衡寫作範例萃取
+- **多角色高頻排行支援日輕跨行歸屬與數字姓氏 (`lib/local-rules.mjs` / `client.js`)**：
+  - 新增 `crossPostRe` 與 `crossPreRe`（相容空行 `\n+` 分隔），精準識別日式輕小說獨立對白行前後段落的說話者（例如「`「……」\n\n晴雪點頭微笑。`」）。
+  - 自 `VOICE_CJK_PARTICLE_RE` 移除 `也`／`將`，避免誤殺「哲也」「將司」等常見人名；將 `VOICE_CJK_LEADING_STOP_RE` 的數字封殺收斂為量詞專屬 `VOICE_NUM_MEASURE_RE`，保留「一宮」「四方」「七瀨」「九條」等數字姓氏同時繼續阻擋「一個人／兩聲」。
+  - 放寬人名漢字長度至 2–5 字、擴充非人名過濾庫（`回答`、`不用`、`搭話` 等）並加入尾字助詞殘留歸併（如 `哲也也` → `哲也`）。
+- **四場景平衡寫作範例萃取與全書採樣 (`lib/local-rules.mjs` / `client.js` / `index.mjs`)**：
+  - 擴充 `SCENE_ACTION_RE`（魔法／現代戰鬥動詞）與 `SCENE_TENSION_RE`（分析／壓抑心理詞彙），`classifyAnchorScene()` 改以不重複命中詞數判定動作與心理張力，並避免專名書名號 `『』` 干擾對話比例判斷。
+  - `extractStyleAnchorsFromText()` 與瀏覽器端 `extractStyleAnchorsInBrowser()` 支援長篇全書 24 窗口採樣、自動將 2–5 行短對白合併為引號配平的連貫 `[對白交鋒]` 示範段，並依 `[對白交鋒]`、`[動作緊張]`、`[心理張力]`、`[日常過場]` 四大場景配額輪轉取樣（瀏覽器端同步透過 `preExtractedAnchors` 傳遞後端清洗統一繁簡與引號）。
+
 ## 1.47.0
 
 ### Feature：正面文風萃取支援零依賴 `.epub` 電子書上傳與章節正文解析

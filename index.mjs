@@ -4501,6 +4501,7 @@ export function apply(ctx) {
     bookStatsSummary = '',
     fileName = '',
     characterCandidates = '',
+    preExtractedAnchors = [],
     extractAnchors = true,
     anchorMode = 'raw',
     extractVoices = true,
@@ -4650,7 +4651,25 @@ export function apply(ctx) {
           anchorsList = parseAnonymizedStyleAnchors(fixedAnchorRaw, { maxAnchors: 4, tagScene: true })
         }
       } else if (resolvedAnchorMode === 'raw') {
-        anchorsList = extractStyleAnchorsFromText(raw, { maxAnchors: 6, tagScene: true })
+        const quoteStyle = toScript === 'simp' ? 'simp_curly' : 'trad_corner'
+        const rawAnchorsInput = Array.isArray(preExtractedAnchors) && preExtractedAnchors.length > 0
+          ? preExtractedAnchors
+            .map((item) => {
+              let clean = applyCharFixes(String(item || ''), { enablePhrases: true, toScript }).text
+              clean = normalizeQuotes(clean, quoteStyle).text.trim()
+              if (clean.replace(/\s+/g, '').length < 25) return ''
+              if (!/^\[(?:對白交鋒|对白交锋|動作緊張|动作紧张|心理張力|心理张力|日常過場|日常过场)\]/.test(clean)) {
+                const scene = classifyAnchorScene(clean)
+                clean = `[${SCENE_TAG_MAP[scene] || '日常過場'}] ${clean}`
+              }
+              return clean
+            })
+            .filter(Boolean)
+          : extractStyleAnchorsFromText(raw, { maxAnchors: 6, tagScene: true }).map((item) => {
+            const fixed = applyCharFixes(String(item || ''), { enablePhrases: true, toScript }).text
+            return normalizeQuotes(fixed, quoteStyle).text.trim()
+          })
+        anchorsList = [...new Set(rawAnchorsInput)].slice(0, 6)
       }
       const anchorsText = anchorsList.join('\n---\n')
 

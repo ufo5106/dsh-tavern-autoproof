@@ -1,4 +1,4 @@
-// dsh-tavern-autoproof v1.47.0 瀏覽器側模組（澄文 · AutoProof：支援 .epub 電子書零依賴解析 + 原創卡純文風與脫敏範例萃取 + 全書高頻角色排行 + 英文專名保護 + Tier 2 加速排程 + 高定 UI）
+// dsh-tavern-autoproof v1.47.1 瀏覽器側模組（澄文 · AutoProof：支援 .epub 電子書零依賴解析 + 日輕跨行高頻角色排行 + 四場景平衡範例萃取 + 英文專名保護 + Tier 2 加速排程 + 高定 UI）
 window.__ModuleLoader__.load({
   id: 'dsh-tavern-autoproof',
   factory: (require) => {
@@ -850,34 +850,43 @@ window.__ModuleLoader__.load({
     function rankFrequentCharactersInBrowser(src) {
       if (!src) return { block: '', count: 0 }
       const NON_NAMES = new Set([
-        '眾人', '众人', '大家', '旁人', '來人', '来人', '對方', '对方', '兩人', '两人', '二人', '三人', '幾人', '几人',
-        '聲音', '声音', '語氣', '语气', '神色', '表情', '眼神', '目光', '心裡', '心里', '心中',
-        '忽然', '突然', '連忙', '连忙', '趕緊', '赶紧', '急忙', '不禁', '頓時', '顿时', '片刻',
-        '此時', '此时', '這時', '这时', '那時', '那时', '隨即', '随即', '接著', '接着', '然後', '然后', '於是', '于是',
+        '眾人', '众人', '大家', '旁人', '來人', '来人', '對方', '对方', '兩人', '两人', '二人', '三人', '四人', '五人', '幾人', '几人', '數人', '数人',
+        '聲音', '声音', '語氣', '语气', '神色', '表情', '眼神', '目光', '心裡', '心里', '心中', '心頭', '心头', '內心', '内心',
+        '忽然', '突然', '連忙', '连忙', '趕緊', '赶紧', '急忙', '不禁', '頓時', '顿时', '片刻', '隨即', '随即', '接著', '接着', '然後', '然后', '於是', '于是',
+        '此時', '此时', '這時', '这时', '那時', '那时', '當時', '当时', '現在', '现在', '剛才', '刚才', '剛剛', '刚刚',
         '不過', '不过', '然而', '可是', '但是', '雖然', '虽然', '如果', '畢竟', '毕竟', '其實', '其实', '原來', '原来',
-        '果然', '顯然', '显然', '終於', '终于', '剛剛', '刚刚', '已經', '已经', '甚至', '幾乎', '几乎', '大概', '也許', '也许', '或許', '或许',
+        '果然', '顯然', '显然', '終於', '终于', '已經', '已经', '甚至', '幾乎', '几乎', '大概', '也許', '也许', '或許', '或许', '可能', '應該', '应该', '必須', '必须',
+        '回答', '回應', '回应', '解釋', '解释', '補充', '补充', '確認', '确认', '說明', '说明', '報告', '报告', '提醒', '警告', '勸說', '劝说', '安慰', '搭話', '搭话', '答話', '答话',
+        '因為', '因爲', '因为', '所以', '雖然', '虽然', '但是', '於是', '于是',
+        '不用', '不必', '不要', '不能', '不會', '不会', '不敢', '不想', '不是', '並非', '并非', '沒有', '没有', '無法', '无法', '不知', '不解', '當然', '当然', '的確', '的确', '確實', '確實',
+        '總之', '总之', '反正', '實際', '实际', '完全', '根本', '簡直', '简直', '結果', '结果', '最後', '最后', '時間', '时间', '問題', '问题', '事情', '情況', '情况', '世界', '地方',
+        '學校', '学校', '學院', '学院', '魔法', '術式', '术式', '系統', '系统',
         '話音', '话音', '說罷', '说罢', '說完', '说完', '聽罷', '听罢', '聽完', '听完', '聞言', '闻言', '見狀', '见状',
-        '抬頭', '抬头', '低頭', '低头', '轉頭', '转头', '回頭', '回头', '點頭', '点头', '搖頭', '摇头', '皺眉', '皱眉', '挑眉',
-        '冷笑', '微笑', '輕笑', '轻笑', '苦笑', '大笑', '一笑', '嘆氣', '叹气', '開口', '开口',
+        '抬頭', '抬头', '低頭', '低头', '轉頭', '转头', '回頭', '回头', '轉身', '转身', '起身', '點頭', '点头', '搖頭', '摇头', '皺眉', '皱眉', '挑眉',
+        '冷笑', '微笑', '輕笑', '轻笑', '苦笑', '大笑', '一笑', '乾笑', '干笑', '嘆氣', '叹气', '嘆息', '叹息', '開口', '开口',
         '低聲', '低声', '輕聲', '轻声', '沉聲', '沉声', '大聲', '大声', '小聲', '小声',
         '淡淡', '冷冷', '緩緩', '缓缓', '慢慢', '輕輕', '轻轻', '微微', '靜靜', '静静', '默默', '暗暗',
-        '一個', '一个', '兩個', '两个', '幾個', '几个', '一些', '一點', '一点', '一聲', '一声', '一句', '一旁', '一邊', '一边',
-        '身後', '身后', '身旁', '眼前', '面前', '耳邊', '耳边', '口中', '嘴裡', '嘴里', '手中', '手裡', '手里',
+        '一個', '一个', '兩個', '两个', '幾個', '几个', '一些', '一點', '一点', '一聲', '一声', '一句', '一旁', '一邊', '一边', '一起', '一下', '一次', '一時', '一时',
+        '身後', '身后', '身旁', '身邊', '身边', '眼前', '面前', '耳邊', '耳边', '口中', '嘴裡', '嘴里', '手中', '手裡', '手里',
         '心道', '暗道', '自語', '自语', '低語', '低语', '喃喃',
-        '少年', '少女', '男子', '女子', '男人', '女人', '老人', '老者', '青年', '中年',
+        '少年', '少女', '男子', '女子', '男人', '女人', '老人', '老者', '青年', '中年', '女孩', '男孩', '女生', '男生', '孩子', '小孩', '女性', '男性', '人物', '人類', '人类',
+        '哥哥', '姐姐', '姊姊', '弟弟', '妹妹', '兄長', '兄长', '父親', '父亲', '母親', '母亲', '爸爸', '媽媽', '妈妈', '爺爺', '爷爷', '奶奶', '叔父', '伯父', '姑母', '阿姨',
         '黑衣', '白衣', '青衣', '紅衣', '红衣', '侍女', '丫鬟', '小廝', '小厮', '夥計', '伙计', '掌櫃', '掌柜',
-        '路人', '弟子', '護衛', '护卫', '侍衛', '侍卫', '士兵', '管家', '僕人', '仆人',
-        '長老', '长老', '宗主', '家主', '門主', '门主', '師父', '师父', '師尊', '师尊', '老師', '老师', '同學', '同学',
-        '隊長', '队长', '教練', '教练', '記者', '记者', '解說', '解说', '主持人',
+        '路人', '弟子', '護衛', '护卫', '侍衛', '侍卫', '士兵', '管家', '僕人', '仆人', '學生', '学生', '前輩', '前辈', '學長', '学长', '學姊', '学姐', '學妹', '学妹', '學弟', '学弟',
+        '長老', '长老', '宗主', '家主', '門主', '门主', '當家', '当家', '師父', '师父', '師尊', '师尊', '老師', '老师', '同學', '同学', '教授', '博士', '醫師', '医生',
+        '會長', '会长', '副會', '委員', '委员', '部長', '部长', '隊長', '队长', '教練', '教练', '記者', '记者', '解說', '解说', '主持人', '少佐', '中佐', '大佐', '將軍', '将军', '司令', '警官',
+        '敵人', '敌人', '對手', '对手', '同伴', '夥伴', '伙伴', '朋友', '將來', '将来', '將近', '将近', '將要', '将要',
+        '自己', '本身', '彼此', '互相', '雙方', '双方', '他們', '他们', '她們', '她们', '我們', '我们', '你們', '你们',
       ])
       const EN_STOP = new Set([
         'THE', 'AND', 'FOR', 'WITH', 'FROM', 'THAT', 'THIS', 'YOU', 'YOUR', 'NOT', 'ARE', 'WAS', 'WERE',
         'WILL', 'MUST', 'NEVER', 'ALWAYS', 'ONLY', 'WHEN', 'WHERE', 'WHAT', 'WHO', 'HOW', 'WHY',
         'NOTE', 'RULE', 'SYSTEM', 'USER', 'PROMPT', 'HTML', 'CSS', 'JSON', 'XML', 'AI', 'LLM', 'NPC',
       ])
-      const PARTICLE_RE = /[我你他她它咱誰谁這这那每各某什怎哪的了著着過过是在和與与及或把被讓让給给對对於于其所以但而卻却只便就才又也還还很太最更都已將将沒没]/
-      const LEAD_RE = /^[一二三四五六七八九十百千萬兩半每各幾多最更太很卻又也還再忽突趕急微輕淡緩慢靜默暗說問笑喊叫罵嘆看盯望聽]/
-      const TRAIL_RE = /[說说道問问笑喊叫罵骂嘆叹看盯望聽听走跑站坐躺起落推拉伸抬低轉转回點点搖摇皺皱咬抿哼咳喘哭怒驚惊愣怔頓顿停忙急輕轻冷淡慢緩缓靜静默暗連连趕赶忽突]$/
+      const PARTICLE_RE = /[我你他她它咱誰谁這这那每各某什怎哪的了著着過过是在和與与及或把被讓让給给對对於于其所以但而卻却只便就才又還还很太最更都已沒没]/
+      const NUM_MEASURE_RE = /^[一二三四五六七八九十百千萬兩半][個个位名種种次聲声句步番些點点下邊边旁時时分秒年月日歲岁天百千萬万億亿同起直定般切]/
+      const LEAD_RE = /^[兩两半每各幾几多最更太很卻却又也還还再忽突趕赶急微輕轻淡緩缓慢靜静默暗說说問问笑喊叫罵骂嘆叹看盯望聽听雖虽因爲為]/
+      const TRAIL_RE = /[說说道問问笑喊叫罵骂嘆叹看盯望聽听話话走跑站坐躺起落推拉伸抬低轉转回點点搖摇皺皱咬抿哼咳喘哭怒驚惊愣怔頓顿停忙急輕轻冷淡慢緩缓靜静默暗連连趕赶忽突]$/
       const isValid = (raw) => {
         const w = String(raw || '').trim()
         if (!w || w.length < 2) return ''
@@ -885,8 +894,8 @@ window.__ModuleLoader__.load({
           if (!/^[A-Z][a-zA-Z'-]{1,18}$/.test(w)) return ''
           return EN_STOP.has(w.toUpperCase()) ? '' : w
         }
-        if (!/^[\u4e00-\u9fff]{2,4}$/.test(w)) return ''
-        if (NON_NAMES.has(w) || PARTICLE_RE.test(w) || LEAD_RE.test(w) || TRAIL_RE.test(w)) return ''
+        if (!/^[\u4e00-\u9fff]{2,5}$/.test(w)) return ''
+        if (NON_NAMES.has(w) || PARTICLE_RE.test(w) || NUM_MEASURE_RE.test(w) || LEAD_RE.test(w) || TRAIL_RE.test(w)) return ''
         return w
       }
       const chunks = []
@@ -914,12 +923,16 @@ window.__ModuleLoader__.load({
           chunks.push({ segIdx: Math.min(11, Math.floor((i / 24) * 12)), text: src.slice(start, start + 18000) })
         }
       }
-      const VERBS = '冷笑道|微笑道|輕笑道|轻笑道|苦笑道|大笑道|笑道|低聲道|低声道|輕聲道|轻声道|沉聲道|沉声道|淡淡道|嘆道|叹道|問道|问道|說道|说道|喊道|哼道|應道|应道|回道|開口道|开口道|冷冷道|慢悠悠道|急道|怒道|叫道|罵道|骂道|嚷道|嘟囔道|咕噥道|咕哝道|反問道|反问道|追問道|追问道|插嘴道|接話道|接话道|點頭道|点头道|搖頭道|摇头道|皺眉道|皱眉道|挑眉道|嘆氣道|叹气道|開口說|开口说|低聲說|低声说|輕聲說|轻声说|笑著說|笑着说|冷冷說|冷冷说|淡淡說|淡淡说|忙說|忙说|急說|急说|說|说|道|問|问|答|回|喊|嚷|叫|罵|骂|喝|嘆|叹|哼|笑|嘟囔|咕噥|咕哝|反問|反问|追問|追问|插嘴|接話|接话|低聲|低声|輕聲|轻声|沉聲|沉声|開口|开口|提醒|打斷|打断|補了一句|补了一句|接了一句|回了一句'
-      const PVERBS = '冷笑|微笑|輕笑|轻笑|苦笑|笑|低聲|低声|輕聲|轻声|沉聲|沉声|淡淡|冷冷|說|说|道|問|问|答|回|喊|嘆|叹|哼|開口|开口'
-      const NAME_PAT = '([A-Z][a-zA-Z\'-]{1,18}|[\\u4e00-\\u9fff]{2,4}?)'
+      const VERBS = '冷笑道|微笑道|輕笑道|轻笑道|苦笑道|大笑道|笑道|低聲道|低声道|輕聲道|轻声道|沉聲道|沉声道|淡淡道|嘆道|叹道|問道|问道|說道|说道|喊道|哼道|應道|应道|回道|開口道|开口道|冷冷道|慢悠悠道|急道|怒道|叫道|罵道|骂道|嚷道|嘟囔道|咕噥道|咕哝道|反問道|反问道|追問道|追问道|插嘴道|接話道|接话道|點頭道|点头道|搖頭道|摇头道|皺眉道|皱眉道|挑眉道|嘆氣道|叹气道|開口說|开口说|低聲說|低声说|輕聲說|轻声说|笑著說|笑着说|冷冷說|冷冷说|淡淡說|淡淡说|忙說|忙说|急說|急说|說|说|道|問|问|答|回|喊|嚷|叫|罵|骂|喝|嘆|叹|哼|笑|嘟囔|咕噥|咕哝|反問|反问|追問|追问|插嘴|接話|接话|低聲|低声|輕聲|轻声|沉聲|沉声|開口|开口|提醒|打斷|打断|補了一句|补了一句|接了一句|回了一句|回答|回應|回应|解釋|解释|補充|补充'
+      const PVERBS = '冷笑|微笑|輕笑|轻笑|苦笑|笑|低聲|低声|輕聲|轻声|沉聲|沉声|淡淡|冷冷|說|说|道|問|问|答|回|喊|嘆|叹|哼|開口|开口|回答|回應|回应|解釋|解释|補充|补充'
+      const NAME_PAT = '([A-Z][a-zA-Z\'-]{1,18}|[\\u4e00-\\u9fff]{2,5}?)'
       const preRe = new RegExp(`(?:^|[\\n。！？!?…；;：:，,「」『』“”"\\s])${NAME_PAT}(?:${VERBS})[：:，,]?\\s*([「『“"][^」』”"\\n]{2,140}[」』”"])`, 'g')
       const postRe = new RegExp(`([「『“"][^」』”"\\n]{2,140}[」』”"])[ \\t]*${NAME_PAT}(?:${PVERBS})`, 'g')
       const colRe = new RegExp(`(?:^|\\n)\\s*${NAME_PAT}\\s*[：:]\\s*([「『“"][^」』”"\\n]{2,140}[」』”"])`, 'g')
+      const crossNamePat = '([A-Z][a-zA-Z\'-]{1,18}|[\\u4e00-\\u9fff]{2,3})'
+      const crossCues = '的|也|則|则|卻|却|並|并|立刻|馬上|立即|連忙|连忙|微微|輕輕|轻轻|慢慢|冷冷|淡淡|笑著|笑着|苦笑|點頭|点头|搖頭|摇头|看著|看着|望著|望着|盯著|盯着|轉頭|转头|回頭|回头|低聲|低声|輕聲|轻声|開口|开口|回答|回應|回应|解釋|解释|補充|补充|反問|反问|追問|追问|說|说|問|问|道|笑|嘆|叹|哼|喊|叫|露|皺|皱|抿|對|对|向|朝|把|將|将|聽|听|聞|闻'
+      const crossPostRe = new RegExp(`([「『“"][^」』”"\\n]{2,140}[」』”"])\\n+[ \\t]*${crossNamePat}(?:${crossCues})(?![^\\n]*[「“"])`, 'g')
+      const crossPreRe = new RegExp(`(?:^|\\n)[ \\t]*${crossNamePat}(?:${crossCues})[^。！？「“"\\n]{0,28}[。：:，,]?\\n+[ \\t]*([「『“"][^」』”"\\n]{2,140}[」』”"])`, 'g')
       const stats = new Map()
       const hit = (rawName, quote, segIdx) => {
         const name = isValid(rawName)
@@ -942,8 +955,21 @@ window.__ModuleLoader__.load({
         while ((m = postRe.exec(ch.text)) !== null) hit(m[2], m[1], ch.segIdx)
         colRe.lastIndex = 0
         while ((m = colRe.exec(ch.text)) !== null) hit(m[1], m[2], ch.segIdx)
+        crossPostRe.lastIndex = 0
+        while ((m = crossPostRe.exec(ch.text)) !== null) hit(m[2], m[1], ch.segIdx)
+        crossPreRe.lastIndex = 0
+        while ((m = crossPreRe.exec(ch.text)) !== null) hit(m[1], m[2], ch.segIdx)
       }
-      const cjkLong = Array.from(stats.values()).filter((e) => /^[\u4e00-\u9fff]{3,4}$/.test(e.name)).sort((a, b) => b.name.length - a.name.length || b.dialogueCount - a.dialogueCount)
+      for (const [nm, ent] of Array.from(stats.entries())) {
+        if (!/^[\u4e00-\u9fff]{3,5}$/.test(nm) || !/[也則则卻却]$/.test(nm)) continue
+        const base = stats.get(nm.slice(0, -1))
+        if (!base) continue
+        base.dialogueCount += ent.dialogueCount
+        for (const s of ent.segs) base.segs.add(s)
+        for (const smp of ent.samples) if (base.samples.length < 2 && !base.samples.includes(smp)) base.samples.push(smp)
+        stats.delete(nm)
+      }
+      const cjkLong = Array.from(stats.values()).filter((e) => /^[\u4e00-\u9fff]{3,5}$/.test(e.name)).sort((a, b) => b.name.length - a.name.length || b.dialogueCount - a.dialogueCount)
       const cjkShort = Array.from(stats.values()).filter((e) => /^[\u4e00-\u9fff]{2}$/.test(e.name))
       for (const sh of cjkShort) {
         const parent = cjkLong.find((lg) => lg.name.includes(sh.name) && lg.dialogueCount >= Math.max(2, sh.dialogueCount * 0.25))
@@ -987,6 +1013,110 @@ window.__ModuleLoader__.load({
         len += line.length + 1
       }
       return { block: lines.length > 1 ? lines.join('\n') : '', count: top.length }
+    }
+
+    function extractStyleAnchorsInBrowser(rawText, maxAnchors = 6) {
+      const src = String(rawText || '').replace(/\r\n?/g, '\n').trim()
+      if (!src) return []
+      const limit = Math.max(1, Math.min(8, Number(maxAnchors) || 6))
+      const SCENE_TAG = { dialogue: '對白交鋒', action: '動作緊張', tension: '心理張力', daily: '日常過場' }
+      const ACT_RE = /撲|扑|踹|撞|閃避|闪避|揮|挥|砸|扣住|抽出|衝|冲|抓起|逼近|翻身|甩開|甩开|刺|劈|截住|壓制|压制|掀翻|搶先|抢先|升空|發動|发动|啟動|启动|釋放|释放|展開|展开|射出|斬|斩|擊|击|擋|挡|格擋|格挡|防禦|防御|反擊|反击|突進|突进|加速|急停|躍起|跃起|翻滾|翻滚|爆裂|轟|轰|震盪|震荡|凍結|冻结|燃燒|燃烧|分解|瞄準|瞄准|扣下|扳機|扳机|拔出|疾馳|疾驰|飛射|飞射|衝擊|冲击|彈開|弹开|劈開|劈开|擊碎|击碎|逼退|切斷|切断|襲來|袭来/g
+      const TEN_RE = /冷笑|沉默|對峙|对峙|心頭|心头|不安|壓抑|压抑|暗處|暗处|陰影|阴影|僵住|試探|试探|威脅|威胁|警覺|警觉|凝重|遲疑|迟疑|寒意|屏息|盯著|盯着|思緒|思绪|合理化|動搖|动摇|戒備|戒备|警戒|殺意|杀意|敵意|敌意|緊張|紧张|焦躁|緊繃|紧绷|心悸|窒息|僵硬|凝視|凝视|審視|审视|猜忌|懷疑|怀疑|疑慮|疑虑|隱瞞|隐瞒|破綻|破绽|危機|危机|陷阱|算計|算计|陰謀|阴谋|暗流|沉重|寂靜|寂静|心跳|眉頭緊鎖|眉头紧锁/g
+      const CHAP_RE = /^(?:第[一二三四五六七八九十百千萬\d]+[章回節卷部集篇]|Chapter\s+\d+|序章|楔子|尾聲|後記|番外|===|簡介|角色介紹)[^\n]{0,40}$/i
+      const isDial = (l) => /^[「『“"‘']/.test(l) || /[」』”"]\s*$/.test(l)
+      const classify = (txt) => {
+        const lines = txt.split('\n').map((l) => l.trim()).filter(Boolean)
+        const dialLines = lines.filter(isDial).length
+        const spokenSegments = (txt.match(/[「“"][^」”"\n]{5,}[」”"]|^[『][^』\n]{5,}[』]/gm) || []).length
+        const hanzi = (txt.match(/[\u4e00-\u9fff]/g) || []).length
+        if ((lines.length && (dialLines / lines.length) >= 0.45) || (spokenSegments >= 2 && hanzi <= 260)) return 'dialogue'
+        if (new Set(txt.match(ACT_RE) || []).size >= 2) return 'action'
+        if (new Set(txt.match(TEN_RE) || []).size >= 2) return 'tension'
+        return 'daily'
+      }
+      const isBal = (t) => (t.match(/「/g) || []).length === (t.match(/」/g) || []).length
+        && (t.match(/『/g) || []).length === (t.match(/』/g) || []).length
+        && (t.match(/“/g) || []).length === (t.match(/”/g) || []).length
+      const chunks = []
+      if (src.length > 120000) {
+        for (let i = 0; i < 24; i++) {
+          let start = Math.max(0, Math.min(src.length - 18000, Math.floor(src.length * (0.02 + (0.96 / 23) * i))))
+          const nl = src.indexOf('\n', start)
+          if (nl >= 0 && nl - start < 400) start = nl + 1
+          chunks.push({ segIdx: i, text: src.slice(start, start + 18000) })
+        }
+      } else {
+        chunks.push({ segIdx: 0, text: src })
+      }
+      const collect = (minLen, maxLen) => {
+        const out = []
+        for (const ch of chunks) {
+          const paras = ch.text
+            .split(/\n+/)
+            .map((p) => p.trim())
+            .filter((p) => p && !CHAP_RE.test(p) && !/(?:求月票|求推薦|加更|作者的話)/.test(p) && !/^(?:【客觀語言指紋|---\s*採樣片段|===|角色介紹|簡介)/.test(p))
+          for (const p of paras) {
+            const len = p.replace(/\s+/g, '').length
+            if (len < minLen || len > maxLen || /^[^「『“"]*[」』”"]/.test(p)) continue
+            const scene = classify(p)
+            const q = (p.match(/[「“"][^」”"\n]{5,}[」”"]/g) || []).length
+            const strength = scene === 'action' ? new Set(p.match(ACT_RE) || []).size : (scene === 'tension' ? new Set(p.match(TEN_RE) || []).size : (scene === 'dialogue' ? q : 0))
+            out.push({ scene, segIdx: ch.segIdx, text: p, score: strength * 30 - Math.abs(len - 135) })
+          }
+          for (let i = 0; i < paras.length; i++) {
+            const first = paras[i]
+            if (!/^[「『“"]/.test(first)) continue
+            const buf = [first]
+            let len = first.replace(/\s+/g, '').length
+            let dCount = 1
+            let j = i + 1
+            while (j < paras.length && buf.length < 5 && len < 220) {
+              const nxt = paras[j]
+              const nLen = nxt.replace(/\s+/g, '').length
+              if (len + nLen > 240) break
+              const isD = isDial(nxt)
+              if (!isD && nLen > 75) break
+              buf.push(nxt)
+              len += nLen
+              if (isD) dCount += 1
+              j += 1
+              if (dCount >= 2 && len >= 85 && len <= 220 && isD && /[」』”"]$/.test(nxt)) break
+            }
+            if (dCount >= 2 && len >= Math.max(45, minLen) && len <= 240 && /[」』”"。！？…]$/.test(buf[buf.length - 1])) {
+              const joined = buf.join('\n')
+              if (isBal(joined)) out.push({ scene: 'dialogue', segIdx: ch.segIdx, text: joined, score: 90 + dCount * 25 - Math.abs(len - 140) })
+            }
+          }
+        }
+        return out
+      }
+      let cands = collect(55, 260)
+      if (cands.length < 2) cands = collect(35, 280)
+      if (!cands.length) return []
+      const buckets = { dialogue: [], action: [], tension: [], daily: [] }
+      for (const c of cands) (buckets[c.scene] || buckets.daily).push(c)
+      for (const k of Object.keys(buckets)) buckets[k].sort((a, b) => b.score - a.score)
+      const picked = []
+      const seen = new Set()
+      const usedSegs = new Set()
+      for (const targetScene of ['dialogue', 'action', 'tension', 'daily', 'dialogue', 'tension', 'action', 'daily']) {
+        if (picked.length >= limit) break
+        const pool = buckets[targetScene] || []
+        const chosen = pool.find((x) => !seen.has(x.text) && !usedSegs.has(x.segIdx)) || pool.find((x) => !seen.has(x.text))
+        if (!chosen) continue
+        seen.add(chosen.text)
+        usedSegs.add(chosen.segIdx)
+        picked.push(chosen)
+      }
+      if (picked.length < limit) {
+        for (const item of cands.slice().sort((a, b) => b.score - a.score)) {
+          if (picked.length >= limit) break
+          if (seen.has(item.text)) continue
+          seen.add(item.text)
+          picked.push(item)
+        }
+      }
+      return picked.map((x) => `[${SCENE_TAG[x.scene] || '日常過場'}] ${x.text}`)
     }
 
     function sampleNovelInBrowser(rawText, options = {}) {
@@ -1036,6 +1166,7 @@ window.__ModuleLoader__.load({
       const statsSummary = `【客觀語言指紋（${wanLabel}）】對話行佔比 ${dialogueRatio}%｜平均句長 ${avgSentLen} 字｜短句(<=15字) ${shortSentRatio}%｜長句(>=50字) ${longSentRatio}%｜段均 ${avgParaSents} 句(${avgParaLen}字)｜破折號 ${dashPer1k}/千字｜省略號 ${ellipsisPer1k}/千字｜括號 ${parensPer1k}/千字`
 
       const charRank = options?.skipCharacterRanking ? { block: '', count: 0 } : rankFrequentCharactersInBrowser(src)
+      const preExtractedAnchors = options?.skipRawAnchors ? [] : extractStyleAnchorsInBrowser(src, 6)
       if (src.length <= 5400) {
         return {
           totalChars,
@@ -1043,6 +1174,7 @@ window.__ModuleLoader__.load({
           previewText: `${statsSummary}\n\n${src}`,
           characterCandidates: charRank.block,
           topCharacterCount: charRank.count,
+          preExtractedAnchors,
         }
       }
       const sliceCount = 6
@@ -1080,6 +1212,7 @@ window.__ModuleLoader__.load({
         previewText,
         characterCandidates: charRank.block,
         topCharacterCount: charRank.count,
+        preExtractedAnchors,
       }
     }
 
@@ -1171,12 +1304,19 @@ window.__ModuleLoader__.load({
               charCands = rankFrequentCharactersInBrowser(uploadedRawRef.current).block
             }
           }
+          let preExtractedAnchors = []
+          if (prefs.extractAnchors && prefs.anchorMode === 'raw') {
+            preExtractedAnchors = Array.isArray(meta.preExtractedAnchors) && meta.preExtractedAnchors.length
+              ? meta.preExtractedAnchors
+              : (uploadedRawRef.current ? extractStyleAnchorsInBrowser(uploadedRawRef.current, 6) : [])
+          }
           const res = await ui.callHost('dsh-tavern-autoproof/extract-style', {
             gameId: gameId || '',
             sampleText: target,
             bookStatsSummary: meta.statsSummary || '',
             fileName: meta.fileName || '',
             characterCandidates: charCands,
+            preExtractedAnchors,
             extractAnchors: prefs.extractAnchors,
             anchorMode: prefs.anchorMode,
             extractVoices: prefs.extractVoices,
@@ -1256,6 +1396,7 @@ window.__ModuleLoader__.load({
             fileName: file.name,
             statsSummary: sampled.statsSummary,
             characterCandidates: sampled.characterCandidates || '',
+            preExtractedAnchors: sampled.preExtractedAnchors || [],
             preMsg: `已讀取《${file.name}》完成${modeLabel}，正在調用後台模型萃取…`,
           })
         } catch (err) {
@@ -1407,7 +1548,7 @@ window.__ModuleLoader__.load({
         try {
           const payload = {
             format: 'dsh-tavern-autoproof-settings',
-            version: pluginVersion || '1.47.0',
+            version: pluginVersion || '1.47.1',
             exportedAt: new Date().toISOString(),
             settings: draft,
           }
