@@ -1,4 +1,4 @@
-// dsh-tavern-autoproof v1.45.0 瀏覽器側模組（澄文 · AutoProof：原創卡純文風＋脫敏範例萃取 + 全書高頻角色排行 + 英文專名保護 + Tier 2 加速排程 + 高定 UI）
+// dsh-tavern-autoproof v1.47.0 瀏覽器側模組（澄文 · AutoProof：支援 .epub 電子書零依賴解析 + 原創卡純文風與脫敏範例萃取 + 全書高頻角色排行 + 英文專名保護 + Tier 2 加速排程 + 高定 UI）
 window.__ModuleLoader__.load({
   id: 'dsh-tavern-autoproof',
   factory: (require) => {
@@ -365,6 +365,488 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function parseZipEntries(buf) {
+      const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf)
+      if (bytes.length < 22) {
+        throw new Error('無效的 EPUB／ZIP 檔案結構（檔案過小）')
+      }
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+      const minEocd = Math.max(0, bytes.length - 65557)
+      let eocdPos = -1
+      let fallbackEocd = -1
+      for (let pos = bytes.length - 22; pos >= minEocd; pos--) {
+        if (view.getUint32(pos, true) !== 0x06054b50) continue
+        const commentLen = view.getUint16(pos + 20, true)
+        if (pos + 22 + commentLen === bytes.length) {
+          eocdPos = pos
+          break
+        }
+        if (fallbackEocd < 0 && pos + 22 + commentLen <= bytes.length) {
+          fallbackEocd = pos
+        }
+      }
+      if (eocdPos < 0) eocdPos = fallbackEocd
+      if (eocdPos < 0) {
+        throw new Error('無效的 EPUB／ZIP 檔案結構（找不到目錄結尾）')
+      }
+
+      let entryCount = view.getUint16(eocdPos + 10, true)
+      let cdSize = view.getUint32(eocdPos + 12, true)
+      let cdOffset = view.getUint32(eocdPos + 16, true)
+
+      if (entryCount === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+        const locPos = eocdPos - 20
+        if (locPos >= 0 && view.getUint32(locPos, true) === 0x07064b50) {
+          const z64Offset = Number(view.getBigUint64(locPos + 8, true))
+          if (z64Offset >= 0 && z64Offset + 56 <= bytes.length && view.getUint32(z64Offset, true) === 0x06064b50) {
+            entryCount = Number(view.getBigUint64(z64Offset + 32, true))
+            cdSize = Number(view.getBigUint64(z64Offset + 40, true))
+            cdOffset = Number(view.getBigUint64(z64Offset + 48, true))
+          }
+        }
+      }
+
+      if (cdOffset < 0 || cdOffset >= bytes.length) {
+        throw new Error('無效的 EPUB／ZIP 目錄位移')
+      }
+
+      const entries = []
+      const byPath = new Map()
+      const byLowerPath = new Map()
+      let ptr = cdOffset
+      const cdLimit = Math.min(bytes.length, cdOffset + cdSize)
+
+      for (let i = 0; i < entryCount && ptr + 46 <= cdLimit; i++) {
+        if (view.getUint32(ptr, true) !== 0x02014b50) break
+        const flags = view.getUint16(ptr + 8, true)
+        const method = view.getUint16(ptr + 10, true)
+        let compSize = view.getUint32(ptr + 20, true)
+        let uncompSize = view.getUint32(ptr + 24, true)
+        const nameLen = view.getUint16(ptr + 28, true)
+        const extraLen = view.getUint16(ptr + 30, true)
+        const commentLen = view.getUint16(ptr + 32, true)
+        let localHeaderOffset = view.getUint32(ptr + 42, true)
+
+        const nameStart = ptr + 46
+        const extraStart = nameStart + nameLen
+        const nextPtr = extraStart + extraLen + commentLen
+        if (nextPtr > bytes.length) break
+
+        if (uncompSize === 0xffffffff || compSize === 0xffffffff || localHeaderOffset === 0xffffffff) {
+          let ex = extraStart
+          const exEnd = extraStart + extraLen
+          while (ex + 4 <= exEnd) {
+            const headerId = view.getUint16(ex, true)
+            const dataSize = view.getUint16(ex + 2, true)
+            if (headerId === 0x0001) {
+              let fPos = ex + 4
+              const fEnd = Math.min(exEnd, fPos + dataSize)
+              if (uncompSize === 0xffffffff && fPos + 8 <= fEnd) {
+                uncompSize = Number(view.getBigUint64(fPos, true))
+                fPos += 8
+              }
+              if (compSize === 0xffffffff && fPos + 8 <= fEnd) {
+                compSize = Number(view.getBigUint64(fPos, true))
+                fPos += 8
+              }
+              if (localHeaderOffset === 0xffffffff && fPos + 8 <= fEnd) {
+                localHeaderOffset = Number(view.getBigUint64(fPos, true))
+              }
+              break
+            }
+            ex += 4 + dataSize
+          }
+        }
+
+        const nameBytes = bytes.subarray(nameStart, nameStart + nameLen)
+        let rawName = ''
+        if ((flags & 0x0800) !== 0) {
+          rawName = new TextDecoder('utf-8').decode(nameBytes)
+        } else {
+          try {
+            rawName = new TextDecoder('utf-8', { fatal: true }).decode(nameBytes)
+          } catch {
+            rawName = decodeNovelBuffer(nameBytes)
+          }
+        }
+        const normName = rawName.replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '')
+        if (normName && !normName.endsWith('/')) {
+          const entry = { name: normName, method, compSize, uncompSize, localHeaderOffset }
+          entries.push(entry)
+          byPath.set(normName, entry)
+          byLowerPath.set(normName.toLowerCase(), entry)
+        }
+        ptr = nextPtr
+      }
+
+      if (!entries.length) {
+        throw new Error('EPUB／ZIP 檔案中找不到任何項目')
+      }
+      return { bytes, view, entries, byPath, byLowerPath }
+    }
+
+    async function inflateRawBytes(compressed) {
+      if (typeof DecompressionStream !== 'function') {
+        throw new Error('當前環境不支援內建解壓（DecompressionStream），請升級瀏覽器或先轉存為 .txt')
+      }
+      const ds = new DecompressionStream('deflate-raw')
+      const reader = ds.readable.getReader()
+      const writer = ds.writable.getWriter()
+
+      const readPromise = (async () => {
+        const chunks = []
+        let total = 0
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          if (value && value.byteLength) {
+            chunks.push(value)
+            total += value.byteLength
+          }
+        }
+        const out = new Uint8Array(total)
+        let offset = 0
+        for (const chunk of chunks) {
+          out.set(chunk, offset)
+          offset += chunk.byteLength
+        }
+        return out
+      })()
+
+      const payload = compressed.byteOffset === 0 && compressed.byteLength === compressed.buffer.byteLength
+        ? compressed
+        : compressed.slice()
+      try {
+        await writer.write(payload)
+        await writer.close()
+      } catch (err) {
+        readPromise.catch(() => {})
+        throw err
+      }
+      return readPromise
+    }
+
+    async function readZipEntryBytes(bytes, view, entry) {
+      const lh = entry.localHeaderOffset
+      if (lh < 0 || lh + 30 > bytes.length || view.getUint32(lh, true) !== 0x04034b50) {
+        throw new Error(`EPUB 項目標頭損毀：${entry.name}`)
+      }
+      const lfNameLen = view.getUint16(lh + 26, true)
+      const lfExtraLen = view.getUint16(lh + 28, true)
+      const dataStart = lh + 30 + lfNameLen + lfExtraLen
+      const dataEnd = dataStart + entry.compSize
+      if (dataStart < 0 || dataEnd > bytes.length) {
+        throw new Error(`EPUB 項目資料範圍無效：${entry.name}`)
+      }
+      const slice = bytes.subarray(dataStart, dataEnd)
+      if (entry.method === 0) return slice
+      if (entry.method === 8) return inflateRawBytes(slice)
+      throw new Error(`不支援的 ZIP 壓縮方式 (method ${entry.method})`)
+    }
+
+    function resolveZipRelativePath(baseDir, href) {
+      const cleanHref = String(href || '').split('#')[0].split('?')[0].trim()
+      if (!cleanHref) return ''
+      let decodedHref = cleanHref
+      try {
+        decodedHref = decodeURIComponent(cleanHref)
+      } catch {
+        // 保留原路徑以避免無效百分比編碼拋錯
+      }
+      const joined = decodedHref.startsWith('/')
+        ? decodedHref.slice(1)
+        : (baseDir ? `${baseDir}/${decodedHref}` : decodedHref)
+      const parts = joined.replace(/\\/g, '/').split('/')
+      const out = []
+      for (const seg of parts) {
+        if (!seg || seg === '.') continue
+        if (seg === '..') {
+          if (out.length) out.pop()
+        } else {
+          out.push(seg)
+        }
+      }
+      return out.join('/')
+    }
+
+    function parseXmlAttrs(tagStr) {
+      const attrs = Object.create(null)
+      const re = /([a-zA-Z0-9:_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
+      let m
+      while ((m = re.exec(tagStr)) !== null) {
+        attrs[m[1].toLowerCase()] = m[2] !== undefined ? m[2] : (m[3] || '')
+      }
+      return attrs
+    }
+
+    function decodeHtmlEntities(str) {
+      const NAMED = {
+        nbsp: ' ',
+        ensp: ' ',
+        emsp: '\u3000',
+        amp: '&',
+        lt: '<',
+        gt: '>',
+        quot: '"',
+        apos: "'",
+        mdash: '—',
+        ndash: '–',
+        hellip: '…',
+        ldquo: '“',
+        rdquo: '”',
+        lsquo: '‘',
+        rsquo: '’',
+      }
+      return String(str || '').replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g, (full, ent) => {
+        if (ent.startsWith('#x') || ent.startsWith('#X')) {
+          const cp = parseInt(ent.slice(2), 16)
+          return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full
+        }
+        if (ent.startsWith('#')) {
+          const cp = parseInt(ent.slice(1), 10)
+          return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full
+        }
+        const key = ent.toLowerCase()
+        return Object.prototype.hasOwnProperty.call(NAMED, key) ? NAMED[key] : full
+      })
+    }
+
+    function collapseInlineWhitespace(str) {
+      let s = String(str || '')
+      let prev
+      do {
+        prev = s
+        s = s.replace(/([\u3000-\u9fff\uf900-\ufaff\uff00-\uffef])[\r\n\t ]+([\u3000-\u9fff\uf900-\ufaff\uff00-\uffef])/g, '$1$2')
+      } while (s !== prev)
+      return s.replace(/[\r\n\t]+/g, ' ')
+    }
+
+    function htmlToNovelText(html) {
+      const raw = String(html || '')
+      if (!raw.trim()) return ''
+      let combined = ''
+      if (typeof DOMParser === 'function') {
+        const doc = new DOMParser().parseFromString(raw, 'text/html')
+        const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'SVG', 'MATH', 'TEMPLATE', 'HEAD', 'RT', 'RP'])
+        const BLOCK_TAGS = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'BLOCKQUOTE', 'SECTION', 'ARTICLE', 'TR', 'DT', 'DD', 'HR', 'PRE'])
+        const parts = []
+        const walk = (node) => {
+          if (!node) return
+          if (node.nodeType === 3) {
+            parts.push(collapseInlineWhitespace(node.nodeValue || ''))
+            return
+          }
+          if (node.nodeType !== 1) return
+          const tag = String(node.tagName || '').toUpperCase()
+          if (SKIP_TAGS.has(tag)) return
+          if (tag === 'BR') {
+            parts.push('\n')
+            return
+          }
+          const isBlock = BLOCK_TAGS.has(tag)
+          if (isBlock) parts.push('\n')
+          const children = node.childNodes || []
+          for (let i = 0; i < children.length; i++) walk(children[i])
+          if (isBlock) parts.push('\n')
+        }
+        walk(doc.body || doc.documentElement)
+        combined = parts.join('')
+      } else {
+        let s = raw
+          .replace(/<!--[\s\S]*?-->/g, '')
+          .replace(/<(head|script|style|noscript|svg|math|template|rt|rp)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+        s = collapseInlineWhitespace(s)
+          .replace(/<br\s*\/?>/gi, '\n')
+          .replace(/<\/?(?:p|div|h[1-6]|li|blockquote|section|article|tr|dt|dd|hr|pre)\b[^>]*>/gi, '\n')
+          .replace(/<[^>]+>/g, '')
+        combined = decodeHtmlEntities(s)
+      }
+      return combined
+        .split('\n')
+        .map((line) => line.replace(/^[\s\u3000\u00a0]+|[\s\u3000\u00a0]+$/g, ''))
+        .filter(Boolean)
+        .join('\n')
+    }
+
+    async function decodeEpubBuffer(buf) {
+      const { bytes, view, entries, byPath, byLowerPath } = parseZipEntries(buf)
+      const findEntry = (p) => {
+        const norm = String(p || '').replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '')
+        return byPath.get(norm) || byLowerPath.get(norm.toLowerCase()) || null
+      }
+
+      const drmEncryptedPaths = new Set()
+      const encEntry = findEntry('META-INF/encryption.xml')
+      if (encEntry) {
+        try {
+          const encBytes = await readZipEntryBytes(bytes, view, encEntry)
+          const encXml = decodeNovelBuffer(encBytes)
+          const blockRe = /<([a-zA-Z0-9_-]+:)?EncryptedData\b[\s\S]*?<\/\1EncryptedData>/gi
+          let bm
+          while ((bm = blockRe.exec(encXml)) !== null) {
+            const block = bm[0]
+            const algMatch = block.match(/EncryptionMethod\b[^>]*\bAlgorithm\s*=\s*(?:"([^"]*)"|'([^']*)')/i)
+            const alg = String(algMatch?.[1] ?? algMatch?.[2] ?? '').trim()
+            if (alg === 'http://www.idpf.org/2008/embedding' || alg === 'http://ns.adobe.com/pdf/enc#RC') {
+              continue
+            }
+            const uriMatch = block.match(/CipherReference\b[^>]*\bURI\s*=\s*(?:"([^"]*)"|'([^']*)')/i)
+            const uri = String(uriMatch?.[1] ?? uriMatch?.[2] ?? '').trim()
+            if (uri) {
+              drmEncryptedPaths.add(resolveZipRelativePath('', uri).toLowerCase())
+            }
+          }
+        } catch {
+          // 忽略損毀的非標準 encryption.xml
+        }
+      }
+
+      let opfEntry = null
+      const containerEntry = findEntry('META-INF/container.xml')
+      if (containerEntry) {
+        try {
+          const cBytes = await readZipEntryBytes(bytes, view, containerEntry)
+          const cXml = decodeNovelBuffer(cBytes)
+          const rfRe = /<rootfile\b([^>]*)\/?>/gi
+          let rm
+          while ((rm = rfRe.exec(cXml)) !== null) {
+            const attrs = parseXmlAttrs(rm[1] || '')
+            if (attrs['full-path']) {
+              opfEntry = findEntry(attrs['full-path'])
+              if (opfEntry) break
+            }
+          }
+        } catch {
+          // fallback 至掃描 .opf
+        }
+      }
+      if (!opfEntry) {
+        opfEntry = entries.find((en) => /\.opf$/i.test(en.name) && !en.name.startsWith('__MACOSX/')) || null
+      }
+
+      let title = ''
+      let chapters = []
+      if (opfEntry) {
+        try {
+          const opfBytes = await readZipEntryBytes(bytes, view, opfEntry)
+          const opfXml = decodeNovelBuffer(opfBytes)
+          const opfSlash = opfEntry.name.lastIndexOf('/')
+          const opfDir = opfSlash >= 0 ? opfEntry.name.slice(0, opfSlash) : ''
+
+          const titleMatch = opfXml.match(/<(?:[a-zA-Z0-9_-]+:)?title\b[^>]*>([\s\S]*?)<\/(?:[a-zA-Z0-9_-]+:)?title>/i)
+          if (titleMatch) {
+            title = decodeHtmlEntities(titleMatch[1].replace(/<[^>]+>/g, '')).trim()
+          }
+
+          const manifestById = new Map()
+          const itemRe = /<item\b([^>]*)\/?>/gi
+          let im
+          while ((im = itemRe.exec(opfXml)) !== null) {
+            const attrs = parseXmlAttrs(im[1] || '')
+            if (attrs.id && attrs.href) {
+              manifestById.set(attrs.id, {
+                href: attrs.href,
+                mediaType: String(attrs['media-type'] || '').toLowerCase(),
+                properties: String(attrs.properties || '').toLowerCase(),
+              })
+            }
+          }
+
+          const allSpineRefs = []
+          const refRe = /<itemref\b([^>]*)\/?>/gi
+          let srm
+          while ((srm = refRe.exec(opfXml)) !== null) {
+            const attrs = parseXmlAttrs(srm[1] || '')
+            if (attrs.idref) {
+              allSpineRefs.push({
+                idref: attrs.idref,
+                linear: String(attrs.linear || 'yes').toLowerCase(),
+              })
+            }
+          }
+
+          const primaryRefs = allSpineRefs.some((r) => r.linear !== 'no')
+            ? allSpineRefs.filter((r) => r.linear !== 'no')
+            : allSpineRefs
+
+          const resolved = []
+          const seenPaths = new Set()
+          const BOILERPLATE_IDS = new Set(['cover', 'toc', 'nav', 'titlepage', 'copyright', 'colophon'])
+          for (const ref of primaryRefs) {
+            const item = manifestById.get(ref.idref)
+            if (!item) continue
+            const targetPath = resolveZipRelativePath(opfDir, item.href)
+            if (!targetPath || /\.(?:ncx|opf)$/i.test(targetPath)) continue
+            const isHtml = item.mediaType.includes('html') || item.mediaType.includes('xhtml') || /\.(?:xhtml|html|htm)$/i.test(targetPath)
+            if (!isHtml) continue
+            const entry = findEntry(targetPath)
+            if (!entry || seenPaths.has(entry.name)) continue
+            seenPaths.add(entry.name)
+            const props = item.properties.split(/\s+/).filter(Boolean)
+            const isNav = props.includes('nav')
+            const isBoilerplate = BOILERPLATE_IDS.has(ref.idref.toLowerCase())
+            resolved.push({ entry, skipCandidate: isNav || isBoilerplate })
+          }
+          const nonSkip = resolved.filter((r) => !r.skipCandidate)
+          chapters = (nonSkip.length ? nonSkip : resolved).map((r) => r.entry)
+        } catch {
+          chapters = []
+        }
+      }
+
+      if (!chapters.length) {
+        chapters = entries
+          .filter((en) => /\.(?:xhtml|html|htm)$/i.test(en.name) && !/^__MACOSX\//i.test(en.name) && !/^META-INF\//i.test(en.name))
+          .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+      }
+
+      if (!chapters.length) {
+        throw new Error('EPUB 檔案中找不到可讀取的章節文本')
+      }
+
+      let drmMatchedCount = 0
+      const readableChapters = chapters.filter((ch) => {
+        if (drmEncryptedPaths.has(ch.name.toLowerCase())) {
+          drmMatchedCount += 1
+          return false
+        }
+        return true
+      })
+      if (drmMatchedCount > 0 && readableChapters.length === 0) {
+        throw new Error('此 EPUB 檔案受 DRM 加密保護，無法直接讀取正文（請使用無 DRM 版本或先轉存為 .txt）')
+      }
+
+      const MAX_HTML_BYTES = 40 * 1024 * 1024
+      const MAX_TEXT_CHARS = 15_000_000
+      let totalHtmlBytes = 0
+      let totalTextChars = 0
+      const textChunks = []
+      let extractedChapters = 0
+
+      for (const ch of readableChapters) {
+        if (totalHtmlBytes >= MAX_HTML_BYTES || totalTextChars >= MAX_TEXT_CHARS) break
+        try {
+          const rawBytes = await readZipEntryBytes(bytes, view, ch)
+          totalHtmlBytes += rawBytes.byteLength
+          const html = decodeNovelBuffer(rawBytes)
+          const txt = htmlToNovelText(html)
+          if (txt) {
+            textChunks.push(txt)
+            totalTextChars += txt.length
+            extractedChapters += 1
+          }
+        } catch {
+          // 單一非關鍵章節解壓異常時跳過，避免整本書中斷
+        }
+      }
+
+      const text = textChunks.join('\n\n')
+      if (!text.trim() && drmEncryptedPaths.size > 0) {
+        throw new Error('此 EPUB 檔案受 DRM 加密保護，無法直接讀取正文（請使用無 DRM 版本或先轉存為 .txt）')
+      }
+      return { text, title, chapterCount: extractedChapters || readableChapters.length }
+    }
+
     function rankFrequentCharactersInBrowser(src) {
       if (!src) return { block: '', count: 0 }
       const NON_NAMES = new Set([
@@ -675,7 +1157,7 @@ window.__ModuleLoader__.load({
       const runExtractStyle = async (textOverride, meta = {}) => {
         const target = String(textOverride ?? sampleText ?? '').trim()
         if (!target) {
-          setStatusMsg('請先上傳小說／參考文本檔案（.txt / .md），或直接貼上一段範文')
+          setStatusMsg('請先上傳小說／參考文本檔案（.txt / .md / .epub），或直接貼上一段範文')
           return
         }
         const prefs = meta.prefsOverride || extractPrefs
@@ -734,25 +1216,39 @@ window.__ModuleLoader__.load({
         if (e.target) e.target.value = ''
         if (!file) return
         const lowerName = (file.name || '').toLowerCase()
-        if (!/\.(txt|md|markdown)$/i.test(lowerName) && file.type && !file.type.startsWith('text/')) {
-          setStatusMsg('僅支援純文字小說檔（.txt / .md）；若為 .epub 或 .pdf 請先轉存為 .txt 再上傳')
+        const isEpub = /\.epub$/i.test(lowerName) || file.type === 'application/epub+zip'
+        const isPlain = /\.(txt|md|markdown)$/i.test(lowerName) || (file.type && file.type.startsWith('text/'))
+        if (!isEpub && !isPlain) {
+          setStatusMsg('僅支援小說／文本檔（.txt / .md / .epub）；若為 .pdf 請先轉存為 .txt 或 .epub 再上傳')
           return
         }
         try {
           setExtracting(true)
-          setStatusMsg(`正在讀取《${file.name}》並進行全書統計與均勻採樣…`)
+          setStatusMsg(
+            isEpub
+              ? `正在解析電子書《${file.name}》章節並進行全書統計與均勻採樣…`
+              : `正在讀取《${file.name}》並進行全書統計與均勻採樣…`
+          )
           const buf = await file.arrayBuffer()
-          const decoded = decodeNovelBuffer(buf)
+          let decoded = ''
+          let epubMeta = ''
+          if (isEpub) {
+            const epub = await decodeEpubBuffer(buf)
+            decoded = epub.text
+            epubMeta = epub.chapterCount ? `｜EPUB ${epub.chapterCount} 章` : ''
+          } else {
+            decoded = decodeNovelBuffer(buf)
+          }
           uploadedRawRef.current = decoded
           const skipVoices = !extractPrefs.extractVoices
           const sampled = sampleNovelInBrowser(decoded, { skipCharacterRanking: skipVoices })
           if (sampled.totalChars < 60) {
             setExtracting(false)
-            setStatusMsg('檔案內容過短或無法解碼（請確認為有效 .txt / .md 純文字檔）')
+            setStatusMsg('檔案內容過短或無法解碼（請確認為有效 .txt / .md / .epub 檔，且非掃描圖檔或 DRM 加密書）')
             return
           }
           setSampleText(sampled.previewText)
-          setUploadedBookMeta(`${file.name}｜${sampled.statsSummary.replace(/^【客觀語言指紋（|）】/g, (m) => (m === '）】' ? '：' : ''))}${sampled.topCharacterCount ? `｜偵測高頻角色 ${sampled.topCharacterCount} 位` : ''}`)
+          setUploadedBookMeta(`${file.name}${epubMeta}｜${sampled.statsSummary.replace(/^【客觀語言指紋（|）】/g, (m) => (m === '）】' ? '：' : ''))}${sampled.topCharacterCount ? `｜偵測高頻角色 ${sampled.topCharacterCount} 位` : ''}`)
           const modeLabel = extractPrefs.extractVoices
             ? '全書統計與高頻角色排行'
             : (extractPrefs.extractAnchors && extractPrefs.anchorMode === 'anonymized' ? '純文風與脫敏範例採樣' : '純文風節奏採樣')
@@ -911,7 +1407,7 @@ window.__ModuleLoader__.load({
         try {
           const payload = {
             format: 'dsh-tavern-autoproof-settings',
-            version: pluginVersion || '1.45.0',
+            version: pluginVersion || '1.47.0',
             exportedAt: new Date().toISOString(),
             settings: draft,
           }
@@ -1233,7 +1729,7 @@ window.__ModuleLoader__.load({
                           h('input', {
                             ref: fileInputRef,
                             type: 'file',
-                            accept: '.txt,.md,text/plain,text/markdown',
+                            accept: '.txt,.md,.epub,text/plain,text/markdown,application/epub+zip',
                             onChange: handleNovelFileChange,
                             style: { display: 'none' },
                           }),
@@ -1250,7 +1746,7 @@ window.__ModuleLoader__.load({
                                 color: 'var(--ap-good)',
                               },
                             },
-                            '上傳文本 (.txt/.md)'
+                            '上傳文本 (.txt/.md/.epub)'
                           ),
                           h(
                             'button',
@@ -1418,7 +1914,7 @@ window.__ModuleLoader__.load({
                         className: 'ap-textarea',
                         value: sampleText,
                         rows: 4,
-                        placeholder: '可點「上傳文本 (.txt/.md)」自動統計節奏並採樣（支援 UTF-8／GBK／Big5），或直接貼上一段範文後按上方萃取按鈕…',
+                        placeholder: '可點「上傳文本 (.txt/.md/.epub)」自動統計節奏並採樣（支援 UTF-8／GBK／Big5 與無 DRM 電子書），或直接貼上一段範文後按上方萃取按鈕…',
                         onChange: (e) => setSampleText(e.target.value),
                         style: {
                           width: '100%',
@@ -3058,6 +3554,13 @@ window.__ModuleLoader__.load({
         } catch {
           // 瀏覽器側拋錯會拖垮整個頁面，吞掉並放棄功能
         }
+      },
+      __test: {
+        decodeNovelBuffer,
+        parseZipEntries,
+        htmlToNovelText,
+        decodeEpubBuffer,
+        sampleNovelInBrowser,
       },
     }
   },

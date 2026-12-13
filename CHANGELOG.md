@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.47.0
+
+### Feature：正面文風萃取支援零依賴 `.epub` 電子書上傳與章節正文解析
+- **瀏覽器端零依賴 EPUB／ZIP 解析 (`client.js`)**：
+  - 新增 `parseZipEntries`、`inflateRawBytes`（採用內建 `DecompressionStream('deflate-raw')`）、`htmlToNovelText` 與 `decodeEpubBuffer`，支援直接在「校對設定 → 正面文風 ✨」上傳 `.epub` 電子書檔（`accept` 與副檔名／MIME 檢查同步放行 `.epub` 與 `application/epub+zip`）。
+  - 依 `META-INF/container.xml` 與 `.opf` 的 `<manifest>`／`<spine>` 按正確閱讀順序只解壓章節 HTML/XHTML，完全跳過封面與內頁插圖；缺省 OPF 時自動 fallback 按自然數字序掃描 `.xhtml`/`.html`。
+  - 正文抽取自動略過 `<script>`／`<style>`／`<rt>`／`<rp>` 注音標籤並合併Pretty-Print 折行、解碼常見 HTML 實體，再無縫接回 `sampleNovelInBrowser()` 與全書角色排行流程。
+  - 解析 `META-INF/encryption.xml`：豁免合法的字體混淆演算法（IDPF / Adobe），精準攔截受 DRM 加密保護的章節並給予明確提示。
+
 ## 1.46.1
 
 ### Fix：攔截 Tier 2 思考／校對說明洩漏、清理破損工具／規劃 XML 與收緊 VS 提示

@@ -1,5 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import vm from 'node:vm'
+import { fileURLToPath } from 'node:url'
+import { deflateRawSync } from 'node:zlib'
 import { __test, apply, inject } from '../index.mjs'
 
 const {
@@ -3593,4 +3598,246 @@ test('v1.46.1 防思考／校對說明洩漏、破損工具／規劃標籤清理
   const vsText = buildVerbalizedSamplingBlock({ structuralFlags: ['dialogue_sandwich'] })
   assert.ok(vsText.includes('【動筆前強制步驟｜Verbalized Sampling'))
   assert.ok(vsText.includes('嚴禁輸出至正文或自創 XML 標籤'))
+})
+
+function buildTestZip(files) {
+  const localChunks = []
+  const centralChunks = []
+  let offset = 0
+
+  for (const file of files) {
+    const nameBuf = Buffer.from(file.name, 'utf8')
+    const rawBuf = Buffer.isBuffer(file.data) ? file.data : Buffer.from(String(file.data || ''), 'utf8')
+    const method = file.method === 8 ? 8 : 0
+    const compBuf = method === 8 ? deflateRawSync(rawBuf) : rawBuf
+
+    const lf = Buffer.alloc(30 + nameBuf.length)
+    lf.writeUInt32LE(0x04034b50, 0)
+    lf.writeUInt16LE(20, 4)
+    lf.writeUInt16LE(0x0800, 6)
+    lf.writeUInt16LE(method, 8)
+    lf.writeUInt16LE(0, 10)
+    lf.writeUInt16LE(0, 12)
+    lf.writeUInt32LE(0, 14)
+    lf.writeUInt32LE(compBuf.length, 18)
+    lf.writeUInt32LE(rawBuf.length, 22)
+    lf.writeUInt16LE(nameBuf.length, 26)
+    lf.writeUInt16LE(0, 28)
+    nameBuf.copy(lf, 30)
+    localChunks.push(lf, compBuf)
+
+    const cd = Buffer.alloc(46 + nameBuf.length)
+    cd.writeUInt32LE(0x02014b50, 0)
+    cd.writeUInt16LE(20, 4)
+    cd.writeUInt16LE(20, 6)
+    cd.writeUInt16LE(0x0800, 8)
+    cd.writeUInt16LE(method, 10)
+    cd.writeUInt16LE(0, 12)
+    cd.writeUInt16LE(0, 14)
+    cd.writeUInt32LE(0, 16)
+    cd.writeUInt32LE(compBuf.length, 20)
+    cd.writeUInt32LE(rawBuf.length, 24)
+    cd.writeUInt16LE(nameBuf.length, 28)
+    cd.writeUInt16LE(0, 30)
+    cd.writeUInt16LE(0, 32)
+    cd.writeUInt16LE(0, 34)
+    cd.writeUInt16LE(0, 36)
+    cd.writeUInt32LE(0, 38)
+    cd.writeUInt32LE(offset, 42)
+    nameBuf.copy(cd, 46)
+    centralChunks.push(cd)
+
+    offset += lf.length + compBuf.length
+  }
+
+  const centralBuf = Buffer.concat(centralChunks)
+  const eocd = Buffer.alloc(22)
+  eocd.writeUInt32LE(0x06054b50, 0)
+  eocd.writeUInt16LE(0, 4)
+  eocd.writeUInt16LE(0, 6)
+  eocd.writeUInt16LE(files.length, 8)
+  eocd.writeUInt16LE(files.length, 10)
+  eocd.writeUInt32LE(centralBuf.length, 12)
+  eocd.writeUInt32LE(offset, 16)
+  eocd.writeUInt16LE(0, 20)
+
+  const full = Buffer.concat([...localChunks, centralBuf, eocd])
+  return full.buffer.slice(full.byteOffset, full.byteOffset + full.byteLength)
+}
+
+function loadClientModuleForTest() {
+  const clientPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js')
+  const source = fs.readFileSync(clientPath, 'utf8')
+  let loaded = null
+  const mockReact = {
+    createElement: () => null,
+    Fragment: 'Fragment',
+    useState: (v) => [v, () => {}],
+    useEffect: () => {},
+    useRef: (v) => ({ current: v }),
+  }
+  const sandbox = {
+    window: {
+      __ModuleLoader__: {
+        load(spec) {
+          loaded = spec
+        },
+      },
+    },
+    DecompressionStream: globalThis.DecompressionStream,
+    TextDecoder: globalThis.TextDecoder,
+    TextEncoder: globalThis.TextEncoder,
+    URL: globalThis.URL,
+    Blob: globalThis.Blob,
+    Map,
+    Set,
+    Uint8Array,
+    DataView,
+    ArrayBuffer,
+    Error,
+    Promise,
+    console,
+    setTimeout,
+    clearTimeout,
+  }
+  vm.runInNewContext(source, sandbox, { filename: 'client.js' })
+  assert.ok(loaded && typeof loaded.factory === 'function', 'client.js 應註冊 __ModuleLoader__ factory')
+  const plugin = loaded.factory((id) => (id === 'react' ? mockReact : null))
+  return { source, plugin, testApi: plugin.__test }
+}
+
+test('v1.47.0 瀏覽器端零依賴 EPUB 解析：OPF 閱讀順序、注音與標籤清理、字體混淆豁免、DRM 攔截與 Fallback 排序', async () => {
+  const { source, testApi } = loadClientModuleForTest()
+  assert.ok(testApi && typeof testApi.decodeEpubBuffer === 'function')
+
+  // 1. 標準 EPUB 2/3（驗證 spine 順序 ch02 -> ch01、跳過 nav/cover/插圖、清理 rt/rp/script/style、合併折行、解碼實體並接回採樣）
+  const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`
+
+  const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>夜行劍客錄</dc:title>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="cover" href="text/cover.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch1" href="text/ch01.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="text/ch02.xhtml" media-type="application/xhtml+xml"/>
+    <item id="img1" href="images/cover.jpg" media-type="image/jpeg"/>
+  </manifest>
+  <spine>
+    <itemref idref="cover"/>
+    <itemref idref="nav"/>
+    <itemref idref="ch2"/>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`
+
+  const ch2Xhtml = `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head><title>卷首</title><style>.hide{display:none}</style><script>console.log("should skip")</script></head>
+<body>
+  <p>\u3000\u3000那名<ruby>劍客<rp>(</rp><rt>けんかく</rt><rp>)</rp></ruby>推開木門，
+  看見燈火在風裡搖晃&mdash;&mdash;夜色正濃&hellip;</p>
+  <p>&#x300C;你終於來了。&#x300D;</p>
+</body>
+</html>`
+
+  const ch1Xhtml = `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<body>
+  <p>林夜把長刀按在桌邊，抬眼掃過對面。</p>
+  <p>「風聲不對。」林夜說，「這條街今晚沒有巡夜人。」</p>
+  <p>「那正好省事。」沈青把茶盞往旁一撥，「走吧，趁霧還沒散。」</p>
+  <p>「你確定他會在橋頭等我們？」林夜問。</p>
+  <p>「他從不爽約。」沈青起身推窗。</p>
+</body>
+</html>`
+
+  const standardEpub = buildTestZip([
+    { name: 'mimetype', method: 0, data: 'application/epub+zip' },
+    { name: 'META-INF/container.xml', method: 8, data: containerXml },
+    { name: 'OEBPS/content.opf', method: 8, data: contentOpf },
+    { name: 'OEBPS/nav.xhtml', method: 8, data: '<html><body><nav><p>目錄導覽</p></nav></body></html>' },
+    { name: 'OEBPS/text/cover.xhtml', method: 8, data: '<html><body><p>封面頁</p></body></html>' },
+    { name: 'OEBPS/text/ch02.xhtml', method: 8, data: ch2Xhtml },
+    { name: 'OEBPS/text/ch01.xhtml', method: 0, data: ch1Xhtml },
+    { name: 'OEBPS/images/cover.jpg', method: 0, data: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]) },
+  ])
+
+  const parsed = await testApi.decodeEpubBuffer(standardEpub)
+  assert.equal(parsed.title, '夜行劍客錄')
+  assert.equal(parsed.chapterCount, 2)
+  assert.ok(!parsed.text.includes('目錄導覽'), '應跳過 EPUB 3 nav 文件')
+  assert.ok(!parsed.text.includes('封面頁'), '應跳過 boilerplate cover 頁')
+  assert.ok(!parsed.text.includes('けんかく'), '應過濾 <rt> 注音')
+  assert.ok(!parsed.text.includes('should skip'), '應過濾 <script>')
+  assert.ok(!parsed.text.includes('display:none'), '應過濾 <style>')
+  assert.ok(parsed.text.includes('那名劍客推開木門，看見燈火在風裡搖晃——夜色正濃…'), 'Pretty-print 折行與實體應正確還原為單行')
+  assert.ok(parsed.text.includes('「你終於來了。」'))
+  assert.ok(parsed.text.indexOf('那名劍客') < parsed.text.indexOf('林夜把長刀'), '應依 OPF spine 順序而非檔名字母順序')
+
+  const sampled = testApi.sampleNovelInBrowser(parsed.text, { skipCharacterRanking: false })
+  assert.ok(sampled.totalChars >= 60)
+  assert.ok(sampled.statsSummary.includes('【客觀語言指紋'))
+  assert.ok(sampled.characterCandidates.includes('林夜'))
+
+  // 2. 合法字體混淆（IDPF / Adobe font obfuscation）不應誤判為 DRM 加密
+  const fontEncXml = `<?xml version="1.0" encoding="UTF-8"?>
+<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#">
+    <EncryptionMethod Algorithm="http://www.idpf.org/2008/embedding"/>
+    <CipherData><CipherReference URI="OEBPS/fonts/custom.ttf"/></CipherData>
+  </EncryptedData>
+</encryption>`
+  const fontObfEpub = buildTestZip([
+    { name: 'META-INF/container.xml', method: 8, data: containerXml },
+    { name: 'META-INF/encryption.xml', method: 8, data: fontEncXml },
+    { name: 'OEBPS/content.opf', method: 8, data: contentOpf },
+    { name: 'OEBPS/text/ch02.xhtml', method: 8, data: ch2Xhtml },
+    { name: 'OEBPS/text/ch01.xhtml', method: 8, data: ch1Xhtml },
+  ])
+  const fontParsed = await testApi.decodeEpubBuffer(fontObfEpub)
+  assert.equal(fontParsed.chapterCount, 2)
+
+  // 3. 真 DRM 加密章節應明確拒絕並提示
+  const drmEncXml = `<?xml version="1.0" encoding="UTF-8"?>
+<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <enc:EncryptedData xmlns:enc="http://www.w3.org/2001/04/xmlenc#">
+    <enc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/>
+    <enc:CipherData><enc:CipherReference URI="OEBPS/text/ch01.xhtml"/></enc:CipherData>
+  </enc:EncryptedData>
+  <enc:EncryptedData xmlns:enc="http://www.w3.org/2001/04/xmlenc#">
+    <enc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/>
+    <enc:CipherData><enc:CipherReference URI="OEBPS/text/ch02.xhtml"/></enc:CipherData>
+  </enc:EncryptedData>
+</encryption>`
+  const drmEpub = buildTestZip([
+    { name: 'META-INF/container.xml', method: 8, data: containerXml },
+    { name: 'META-INF/encryption.xml', method: 8, data: drmEncXml },
+    { name: 'OEBPS/content.opf', method: 8, data: contentOpf },
+    { name: 'OEBPS/text/ch02.xhtml', method: 8, data: 'encrypted-garbage' },
+    { name: 'OEBPS/text/ch01.xhtml', method: 8, data: 'encrypted-garbage' },
+  ])
+  await assert.rejects(() => testApi.decodeEpubBuffer(drmEpub), /DRM/)
+
+  // 4. 無 container.xml / OPF 時 fallback 按自然數字序掃描 HTML 並忽略 __MACOSX
+  const fallbackZip = buildTestZip([
+    { name: '__MACOSX/._chapter2.html', method: 0, data: '<html><body><p>垃圾系統檔</p></body></html>' },
+    { name: 'chapter10.html', method: 8, data: '<html><body><p>第十章末尾。</p></body></html>' },
+    { name: 'chapter2.html', method: 8, data: '<html><body><p>第二章開頭。</p></body></html>' },
+  ])
+  const fbParsed = await testApi.decodeEpubBuffer(fallbackZip)
+  assert.ok(!fbParsed.text.includes('垃圾系統檔'))
+  assert.ok(fbParsed.text.indexOf('第二章開頭') < fbParsed.text.indexOf('第十章末尾'))
+
+  // 5. 無效非 ZIP 位元組拋錯 + client.js 上傳控件 accept 含 .epub 與 application/epub+zip
+  const invalidBuf = new TextEncoder().encode('這只是普通的純文字內容，不是電子書壓縮包。').buffer
+  await assert.rejects(() => testApi.decodeEpubBuffer(invalidBuf), /EPUB|ZIP/)
+  assert.match(source, /accept:\s*['"][^'"]*\.epub[^'"]*application\/epub\+zip[^'"]*['"]/)
 })

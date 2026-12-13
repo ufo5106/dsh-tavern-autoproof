@@ -1,8 +1,8 @@
 # 澄文-AutoProof-自适应叙事精修与去AI味引擎
 
-> **LucidProse · AutoProof (`v1.46.1`)** —— 专为 [DSH Tavern](https://github.com/flizzywine/dsh-tavern) 打造的中文互动小说／长篇角色扮演 **生成前多轮文风恒温器、纯本地 0-Token 净化、自适应并行精编与可回溯校审引擎**。
+> **LucidProse · AutoProof (`v1.47.0`)** —— 专为 [DSH Tavern](https://github.com/flizzywine/dsh-tavern) 打造的中文互动小说／长篇角色扮演 **生成前多轮文风恒温器、纯本地 0-Token 净化、自适应并行精编与可回溯校审引擎**。
 
-[![Version](https://img.shields.io/badge/version-v1.46.1-10b981)](#v1430-%E6%A0%B8%E5%BF%83%E6%9E%B6%E6%9E%84%E4%B8%8E%E8%83%BD%E5%8A%9B%E7%9F%A9%E9%98%B5)
+[![Version](https://img.shields.io/badge/version-v1.47.0-10b981)](#v1430-%E6%A0%B8%E5%BF%83%E6%9E%B6%E6%9E%84%E4%B8%8E%E8%83%BD%E5%8A%9B%E7%9F%A9%E9%98%B5)
 [![Platform](https://img.shields.io/badge/host-DSH%20Tavern-38bdf8)](#%E5%AE%89%E8%A3%85%E4%B8%8E%E5%B9%B3%E6%BB%91%E5%8D%87%E7%BA%A7)
 [![Dependency](https://img.shields.io/badge/dependencies-zero%20(Node%20ESM)-6ee7b7)](#%E6%B5%8B%E8%AF%95%E4%B8%8E%E8%AF%8A%E6%96%AD)
 
@@ -16,7 +16,7 @@
 
 **澄文 · AutoProof** 秉持 **“最小干预、留住角色灵魂、纯本地优先、改后可审可退”** 四项核心原则，在不改动既有事件、因果与角色关系的前提下，通过四阶段自适应流水线把文本拉回真实、干净、有呼吸感的真人叙事。
 
-> **平滑升级保证**：为确保所有老用户零痛升级，底层插件识别 ID（`dsh-tavern-autoproof`）与事件通道维持不变；从旧版升级至 **v1.46.1** 后，既有**正面文风卡、写作范例、多角色语言基因卡、专名锁、白名单与历史校对数据**均完整继承，无需任何重新设置。
+> **平滑升级保证**：为确保所有老用户零痛升级，底层插件识别 ID（`dsh-tavern-autoproof`）与事件通道维持不变；从旧版升级至 **v1.47.0** 后，既有**正面文风卡、写作范例、多角色语言基因卡、专名锁、白名单与历史校对数据**均完整继承，无需任何重新设置。
 
 ---
 
@@ -101,7 +101,7 @@ flowchart LR
 - **多角色语言基因卡 (`characterVoices`) ＋ 称谓混用监测（✨ 原创卡／同人卡皆适用）**
   - 支持 `角色名 | 语气=... | 口头禅=... | 绝不说=...` 格式（最多支持 20 位）；生成前依“本轮登场角色优先 ＋ 全书高频常驻补齐”注入说话人语气锚点，生成后于子句边界检查是否误触人物禁忌词，并由 `checkAddressConsistency` 监测单一角色多种称谓变体混用。
 - **正面文风萃取 ＋ 脱敏／原作写作范例轮转（🎨 原创借文风 ／ 📚 同人完整萃取）**
-  - 在输入栏 **`校对设置 → 正面文风 ✨`** 上传参考 `.txt`／`.md`（自动识别 UTF-8 / UTF-16LE / UTF-16BE / GB18030 / Big5）或贴入范文，依卡片类型选择萃取模式：
+  - 在输入栏 **`校对设置 → 正面文风 ✨`** 上传参考 `.txt`／`.md`（自动识别 UTF-8 / UTF-16LE / UTF-16BE / GB18030 / Big5）或无 DRM `.epub` 电子书（零依赖浏览器端解析 ZIP／OPF 阅读顺序、跳过插图与轻小说 `<rt>`／`<rp>` 注音并检测 DRM 加密），或直接贴入范文，依卡片类型选择萃取模式：
     - **`🎨 仅借文风（原创／通用，默认）`**：仅萃取纯笔法节奏指南 (`styleCardText`) 与完全去人名／设定词的**脱敏写作范例 (`sampleAnchorsText`)**，跳过人物分析且**不覆写既有 `characterVoices`**，原创卡也能安心移植喜爱作家的文笔与呼吸感。
     - **`📚 完整萃取（同人／小说）`**：同步以全书对白频率与跨度排行锁定常驻主角群、排除客串龙套，一次抽离最多 **14～16 位**主要人物的说话特征与禁忌词，并收录原作写作范例片段。
 - **多轮文风恒温器与自我学习 (`lib/multi-turn-thermostat.mjs`)**：

@@ -166,9 +166,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 export const PLUGIN_VERSION = (() => {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'))
-    return String(pkg?.version || '1.46.1').trim()
+    return String(pkg?.version || '1.47.0').trim()
   } catch {
-    return '1.46.1'
+    return '1.47.0'
   }
 })()
 const LOG_PATH = path.join(__dirname, 'proof.log')
@@ -4506,7 +4506,7 @@ export function apply(ctx) {
     extractVoices = true,
   } = {}) => {
     const raw = String(sampleText || '').trim()
-    if (raw.length < 30) return { ok: false, error: '請貼上至少 30 字的小說或對話範文，或上傳 .txt / .md 小說檔。' }
+    if (raw.length < 30) return { ok: false, error: '請貼上至少 30 字的小說或對話範文，或上傳 .txt / .md / .epub 小說檔。' }
     const llm = ctx.llm || (typeof ctx.get === 'function' ? ctx.get('llm') : null)
     const cfg = await getEffectiveSettings(gameId)
     const bgModel = await resolveProofModel(gameId, cfg)
