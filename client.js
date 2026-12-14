@@ -1,4 +1,4 @@
-// dsh-tavern-autoproof v1.47.1 瀏覽器側模組（澄文 · AutoProof：支援 .epub 電子書零依賴解析 + 日輕跨行高頻角色排行 + 四場景平衡範例萃取 + 英文專名保護 + Tier 2 加速排程 + 高定 UI）
+// dsh-tavern-autoproof v1.47.2 瀏覽器側模組（澄文 · AutoProof：支援 .epub 電子書零依賴解析 + 日輕跨行高頻角色排行 + 四場景平衡範例萃取 + 實戰全鏈路修復 + Tier 2 加速排程 + 高定 UI）
 window.__ModuleLoader__.load({
   id: 'dsh-tavern-autoproof',
   factory: (require) => {
@@ -1548,7 +1548,7 @@ window.__ModuleLoader__.load({
         try {
           const payload = {
             format: 'dsh-tavern-autoproof-settings',
-            version: pluginVersion || '1.47.1',
+            version: pluginVersion || '1.47.2',
             exportedAt: new Date().toISOString(),
             settings: draft,
           }

@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.47.2
+
+### Fix：基於線上實戰日誌的全鏈路修復（非正文剝離、文風卡解析、冷卻精準化、對白保護與寫回重試）
+- **非正文區塊剝離與黃金段落自舉品質防呆 (`lib/local-rules.mjs` / `lib/multi-turn-thermostat.mjs` / `index.mjs`)**：
+  - `stripNonNarrativeBlocks()` 補齊 `<MemoryEdit>`／`<UpdateVariable>`／`<summary>`／`<status>`／`<choices>`／`<details>` 與 fenced code 剝離，`isNonNarrativeHeaderLine()` 同步識別條列摘要與選項行，解決 `endingKind` 恆落 `sensory_action` 導致 `endingMonotony` 失靈及誤採收劇情摘要的問題，並擴充 `classifyTurnOpening()` 常見場景／微動作／動作詞彙召回。
+  - 新增 `isValidGoldenAnchorText()` 過濾歷史誤採的條列摘要，同時打通 `harvestGoldenAnchor()` 外層閘門（`targetSegments <= 2` 亦允許自舉）。
+- **文風卡量化基準解析相容性修復 (`lib/multi-turn-thermostat.mjs`)**：
+  - `parseStyleCardTargets()` 支援 Unicode `≤`、單字 `佔`／`占`、約數前綴「`約`」及「`三成半`」等格式，修正 `shortSentRatio` 與 `avgParaLen` 無法解析導致 EWMA 恆溫器失效的缺陷。
+- **爆發短語與修辭骨架冷卻精準化 (`lib/multi-turn-thermostat.mjs` / `lib/local-rules.mjs` / `index.mjs`)**：
+  - `extractTurnBurstPhrases()` 與 `computeCrossTurnBurstCooldown()` 新增人名／職稱／組織後綴、數字量詞、跨子句虛詞與重疊滑窗去重（並同步淨化舊歷史殘留），避免再誤冷卻主角稱呼或勢力專名。
+  - `index.mjs` 將 `extractRhetoricalSkeletons()` 單輪採樣門檻改為 `minCount: 1`，使跨輪指數衰減冷卻真正生效。
+- **對白三明治精準化、角色基因前綴修復與潔淨連勝省流校準 (`lib/local-rules.mjs` / `lib/multi-turn-thermostat.mjs` / `index.mjs`)**：
+  - 新增 `findTrueDialogueSandwiches()` 豁免純說話歸因短標記（如「`林夜說`」），並將 `smart` 模式純口癖上限由 42 放寬至 60 漢字、精準統計 `dialogueReleasedCount`。
+  - `parseCharacterVoices()` 顯式處理 `語氣=` 鍵名並自動清理歷史殘留的 `語氣=語氣：` 重複前綴；同步引導 `extract-style` 在 `絕不說=` 輸出具體禁用原話，並擴充 `SAFE_FILLER_OPENERS` 無損冗言清理詞組。
+  - 區分 `HARD_P0_KEYS` 與一般節奏提醒並放寬 `standard` 模式 `cleanStreakBypass` 容忍至 `locatedSpanCount <= 2`。
+- **宿主忙碌退避重試與遙測口徑修正 (`index.mjs`)**：
+  - `editTurn` 遇宿主生成／後台處理中錯誤時自動退避重試（預設 `1.5s`／`3s`）並在重試前複核 `textVersion`；非 HTML 錯誤不再誤拼「本地校驗無差異」。
+  - 修正 `bestOfNWins` 改按批次計數（保證 `bestOfNWins <= bestOfNRuns`），精簡無意義 `fallbackSingles` 重跑，並補齊 `candidateSegments` 與 `writeState` 遙測欄位。
+
 ## 1.47.1
 
 ### Fix：日輕跨行角色高頻排行修復 ＋ 全書四場景平衡寫作範例萃取

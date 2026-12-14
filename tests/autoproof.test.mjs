@@ -3972,3 +3972,274 @@ test('v1.47.1 日輕跨行角色排行修復 ＋ 四場景平衡範例萃取 ＋
   assert.ok(extRes.anchorsText.includes('[日常過場]'))
   dispose()
 })
+
+test('v1.47.2 實戰日誌全鏈路修復：非正文剝離、文風卡解析、爆發與骨架冷卻、對白保護、基因去重與寫回重試', async () => {
+  const {
+    stripNonNarrativeBlocks,
+    classifyTurnEnding,
+    classifyTurnOpening,
+    deriveBehavioralAdaptation,
+    harvestGoldenAnchor,
+    isValidGoldenAnchorText,
+    parseStyleCardTargets,
+    extractTurnBurstPhrases,
+    computeCrossTurnBurstCooldown,
+    findTrueDialogueSandwiches,
+    analyzeDialogueAiFlavor,
+    isDialogueProtectedParagraph,
+    extractRhetoricalSkeletons,
+    computeDecayedCooldown,
+    parseCharacterVoices,
+    serializeCharacterVoices,
+    preCleanNarrativeFillers,
+  } = __test
+
+  // 1. 非正文區塊剝離 + 收尾分類 + 黃金段落過濾（含 <MemoryEdit> 條列摘要防護）
+  const memWrapped = [
+    '天色漸暗，他推門走進走廊。',
+    '「你先回去，明早再說。」',
+    '<MemoryEdit>',
+    '- 金鑾殿交鋒：甲與乙商定核倉。',
+    '- 感情線：兩人關係明朗。',
+    '</MemoryEdit>',
+    '<UpdateVariable>',
+    'status: normal',
+    '</UpdateVariable>',
+  ].join('\n')
+  const strippedMem = stripNonNarrativeBlocks(memWrapped)
+  assert.ok(!strippedMem.includes('金鑾殿交鋒'))
+  assert.ok(!strippedMem.includes('status: normal'))
+  assert.equal(classifyTurnEnding(memWrapped), 'dialogue_hook')
+  assert.equal(classifyTurnOpening(memWrapped), 'weather_time')
+
+  const endMonotonyCheck = deriveBehavioralAdaptation([
+    { behavior: { openingKind: 'weather_time', endingKind: classifyTurnEnding(memWrapped), dashPer1k: 0.4, frontLoadChars: 0, directSpeechRatio: 0.5, paragraphs: 5, embodiedHits: 0 } },
+    { behavior: { openingKind: 'action', endingKind: classifyTurnEnding('門外風聲一停，他淡淡說了一句，「明天一早動身。」\n<summary>- 本輪摘要：對峙。</summary>'), dashPer1k: 0.4, frontLoadChars: 0, directSpeechRatio: 0.5, paragraphs: 5, embodiedHits: 0 } },
+    { behavior: { openingKind: 'dialogue', endingKind: classifyTurnEnding('「那就這麼定了。」\n<MemoryEdit>- 備註：已達成協議。</MemoryEdit>'), dashPer1k: 0.4, frontLoadChars: 0, directSpeechRatio: 0.5, paragraphs: 5, embodiedHits: 0 } },
+  ])
+  assert.equal(endMonotonyCheck.endingMonotony, 'dialogue_hook')
+
+  assert.equal(
+    isValidGoldenAnchorText('[日常過場] - 金鑾殿交鋒：甲借夢兆提出開倉備旱議案。\n- 感情線：三人關係正式透明化。'),
+    false
+  )
+  const bulletOnlyText = [
+    '<MemoryEdit>',
+    '- 金鑾殿交鋒：甲借夢兆提出開倉備旱議案，雙方反覆試探直到散朝才勉強散場。',
+    '- 感情線：兩人約定情報互通，日後不再互相隱瞞，各自小心行事。',
+    '</MemoryEdit>',
+  ].join('\n')
+  assert.equal(harvestGoldenAnchor(bulletOnlyText, { concentration: 0.05, targetSegments: 0, hasP0: false, turn: 59 }), null)
+
+  // 2. parseStyleCardTargets 支援 Unicode ≤、單字 佔、約數前綴與「成半」
+  const parsedCard = parseStyleCardTargets(
+    '【量化節奏基準】短句(≤15字)佔45%｜平均句長19.3字｜段均1.5句(約32字)｜破折號1.5/千字｜省略號2.5/千字\n對話行約佔三成，接話短促。'
+  )
+  assert.equal(parsedCard.hasCardTarget, true)
+  assert.equal(parsedCard.shortSentRatio, 45)
+  assert.equal(parsedCard.avgParaLen, 32)
+  assert.equal(parsedCard.dialogueRatio, 30)
+  assert.equal(parsedCard.dashPer1k, 1.5)
+  assert.equal(parsedCard.ellipsisPer1k, 2.5)
+
+  // 3. 爆發短語冷卻過濾重疊切片、句內虛詞、數字量詞與稱呼／組織專名
+  const noiseSample = [
+    '百神同學拿著回條走向實技大樓，天哉把登記表折好放進口袋。',
+    '飛虎隊在楚王府外候命三個月，等她自己開口說明情況。',
+    '窗邊掛著銅鈴，風一吹就響，眾人神色平靜。',
+  ].join('\n')
+  const bp1 = extractTurnBurstPhrases(noiseSample, { excludeTerms: [] })
+  const bp2 = extractTurnBurstPhrases('百神同學推開楚王府大門，飛虎隊在外戒備三個月，窗邊掛著銅鈴輕晃。', { excludeTerms: [] })
+  const bp3 = extractTurnBurstPhrases('百神同學走過楚王府長廊，飛虎隊輪值三個月，窗邊掛著銅鈴再響。', { excludeTerms: [] })
+  assert.ok(!bp1.some((w) => w.includes('百神同學') || w.includes('飛虎隊') || w.includes('楚王府') || w.includes('三個月') || w.includes('等她自己')))
+  assert.ok(!bp1.some((w) => w.includes('天哉把登') || w.includes('哉把登記')))
+  // 驗證舊歷史中遺留的組織／同學詞在 computeCrossTurnBurstCooldown 也會被自動濾除
+  const legacyCleanedCd = computeCrossTurnBurstCooldown([
+    { turn: 1, burstPhrases: [...bp1, '飛虎隊', '百神同學', '三個月', '天哉把登', '哉把登記'] },
+    { turn: 2, burstPhrases: [...bp2, '飛虎隊', '百神同學', '三個月', '天哉把登', '哉把登記'] },
+    { turn: 3, burstPhrases: [...bp3, '飛虎隊', '百神同學', '三個月', '天哉把登', '哉把登記'] },
+  ], { minTurns: 3 })
+  assert.ok(!legacyCleanedCd.includes('飛虎隊'))
+  assert.ok(!legacyCleanedCd.includes('百神同學'))
+  assert.ok(!legacyCleanedCd.includes('三個月'))
+  assert.ok(legacyCleanedCd.some((w) => w.includes('銅鈴') || w.includes('窗邊')))
+
+  // 4. 對白三明治豁免純說話歸因與 smart 模式 60 字內自然對白保護
+  const bareAttribDlg = '「這茶涼了。」林夜說，「你先下去吧。」'
+  assert.equal(findTrueDialogueSandwiches(bareAttribDlg).length, 0)
+  assert.equal(analyzeDialogueAiFlavor(bareAttribDlg).hasAiFlavor, false)
+  assert.equal(isDialogueProtectedParagraph(bareAttribDlg, 'smart'), true)
+
+  const fiftyCharNaturalDlg = '「昨晚下過雨，石階現在還滑得很，待會兒你們出門走後巷的時候記得慢一點，別又像上回那樣急匆匆地踩進水坑裡。」'
+  assert.equal(isDialogueProtectedParagraph(fiftyCharNaturalDlg, 'smart'), true)
+
+  const contrastSandwich = '「你放心。」她說話很平，指尖卻攥緊了杯緣，「這件事不會漏風聲。」'
+  assert.equal(findTrueDialogueSandwiches(contrastSandwich).length, 1)
+  assert.equal(isDialogueProtectedParagraph(contrastSandwich, 'smart'), false)
+
+  // 5. 修辭骨架冷卻 minCount=1 跨輪累計衰減生效
+  const sk1 = extractRhetoricalSkeletons('他轉過身去看著走廊盡頭那扇緊閉的木門，眼底閃過一絲微不可察的猶疑，隨即又把袖口理平。', { minCount: 1 })
+  const sk2 = extractRhetoricalSkeletons('她垂下視線把桌上那張紙折好收進袖袋，眼底閃過同樣的冷意，半天沒有再開口說話。', { minCount: 1 })
+  const sk3 = extractRhetoricalSkeletons('來人並未接話，只是默默站到窗邊拉開半扇窗簾，眼底閃過幾分戒備，抬手示意眾人噤聲。', { minCount: 1 })
+  assert.ok(Object.keys(sk1).length >= 1)
+  const skCooldown = computeDecayedCooldown([
+    { turn: 1, microActions: {}, skeletons: sk1 },
+    { turn: 2, microActions: {}, skeletons: sk2 },
+    { turn: 3, microActions: {}, skeletons: sk3 },
+  ])
+  assert.ok(skCooldown.some((w) => w.includes('眼底閃過')))
+
+  // 6. parseCharacterVoices 去重 語氣=語氣：前綴並穩定冪等
+  const dupVoices = parseCharacterVoices('達也 | 語氣=語氣：冷靜克制，言簡意賅 | 口頭禪=……這樣啊 | 絕不說=真是的')
+  assert.equal(dupVoices.length, 1)
+  assert.equal(dupVoices[0].tone, '冷靜克制，言簡意賅')
+  const reSer = serializeCharacterVoices(dupVoices, 'trad')
+  assert.equal(reSer.includes('語氣=語氣：'), false)
+  assert.ok(reSer.includes('語氣=冷靜克制，言簡意賅'))
+
+  // 7. preCleanNarrativeFillers 擴充詞彙（敘事句首清理、對白內保留）
+  const pcExt = preCleanNarrativeFillers('客觀來說，這場雨下得不是時候。\n「平心而論，我不建議現在出門。」\n簡而言之，門外已經沒有退路。')
+  assert.equal(pcExt.count, 2)
+  assert.equal(pcExt.text, '這場雨下得不是時候。\n「平心而論，我不建議現在出門。」\n門外已經沒有退路。')
+
+  // 8. bestOfNWins 依批次計數（永不超過 bestOfNRuns）
+  let bonHandlers = new Map()
+  let bonEdited = ''
+  const bonDispose = apply({
+    _disableLog: true,
+    llm: {
+      async prepareCall(req) {
+        const isWarm = typeof req?.temperature === 'number' && req.temperature > 0.5
+        return {
+          config: {},
+          async *stream() {
+            yield {
+              type: 'text-delta',
+              text: isWarm
+                ? '[1]\n意外與局勢逼人，他皺起眉頭站在木門前，這筆舊帳早晚要算清。\n\n[2]\n這番試探實屬無奈。他走到桌邊拿起茶杯放回，冷意令人心悸！'
+                : '[1]\n意外與局勢逼人之下，他似乎微微有些皺起眉頭站在木門前，對於他來說這筆舊帳早晚要算清。\n\n[2]\n無奈試探之下，他微微走到桌邊拿起茶杯再放回，對於他來說令人心悸。',
+            }
+          },
+        }
+      },
+    },
+    tavern: {
+      apiVersion: 11,
+      gameSettings() {},
+      turnSection() {},
+      onTurnSettled() {},
+      onTimelineChanged() {},
+      onGameRemoved() {},
+      handle(name, fn) { bonHandlers.set(name, fn) },
+      async backgroundModel() { return { provider: 'mock', model: 'mock-fast' } },
+      async getGameSettings() {
+        return { enabled: true, tier2: true, mode: 'standard', bestOfN: 'smart_2', tier2BatchMode: 'batch', tier2Concurrency: 4, nsfwRouting: 'send_all' }
+      },
+      async getCard() { return { name: 'BestOfN測試卡', description: '繁體設定。' } },
+      async getTurnState() { return { turn: 1 } },
+      async getTurn() {
+        return {
+          turn: 1,
+          textVersion: 'v1',
+          rawText: [
+            '這不是意外，而是局勢逼人，他似乎微微有些皺起眉頭站在木門前，對於他來說這筆舊帳早晚要算清。',
+            '這並非挑釁，而是無奈試探，他走到桌邊拿起茶杯再放回，那種說不清的東西令人心悸。',
+          ].join('\n'),
+        }
+      },
+      async readTurnData() { return null },
+      async saveTurnData() {},
+      async editTurn({ text }) { bonEdited = text; return { textVersion: 'v2', text } },
+    },
+  })
+  const bonRpt = await bonHandlers.get('dsh-tavern-autoproof/proof')({ gameId: 'g-bon-cap', turn: 1 })
+  assert.equal(bonRpt.tier2.bestOfNRuns, 1)
+  assert.equal(bonRpt.tier2.bestOfNWins, 1)
+  assert.ok(bonRpt.tier2.bestOfNWins <= bonRpt.tier2.bestOfNRuns)
+  assert.ok(bonEdited.includes('這筆舊帳早晚要算清'))
+  bonDispose()
+
+  // 9. 宿主忙碌退避重試寫回 + 非 HTML 錯誤不誤拼「本地校验无差异」
+  let editAttempts = 0
+  let busyHandlers = new Map()
+  const busyDispose = apply({
+    _disableLog: true,
+    _writeRetryDelaysMs: [10, 20],
+    llm: {
+      async prepareCall() {
+        return {
+          config: {},
+          async *stream() {
+            yield { type: 'text-delta', text: '這絕非錯覺，眼下實打實的麻煩事就擺在面前，他站在木門前看著桌上的信。' }
+          },
+        }
+      },
+    },
+    tavern: {
+      apiVersion: 11,
+      gameSettings() {},
+      turnSection() {},
+      onTurnSettled() {},
+      onTimelineChanged() {},
+      onGameRemoved() {},
+      handle(name, fn) { busyHandlers.set(name, fn) },
+      async backgroundModel() { return { provider: 'mock', model: 'mock-fast' } },
+      async getGameSettings() { return { enabled: true, tier2: true, mode: 'standard', nsfwRouting: 'send_all' } },
+      async getCard() { return { name: '重試測試卡', description: '繁體設定。' } },
+      async getTurnState() { return { turn: 1 } },
+      async getTurn() { return { turn: 1, textVersion: 'v1', rawText: '這不是錯覺，而是實打實的麻煩事，他站在木門前看著桌上的信。' } },
+      async readTurnData() { return null },
+      async saveTurnData() {},
+      async editTurn({ text }) {
+        editAttempts += 1
+        if (editAttempts === 1) {
+          throw new Error('请等待当前生成或后台处理完成后再编辑')
+        }
+        return { textVersion: 'v2', text }
+      },
+    },
+  })
+  const busyRpt = await busyHandlers.get('dsh-tavern-autoproof/proof')({ gameId: 'g-busy-retry', turn: 1 })
+  assert.equal(editAttempts, 2)
+  assert.equal(busyRpt.writeOk, true)
+  assert.equal(busyRpt.writeError || '', '')
+  busyDispose()
+
+  let nonHtmlHandlers = new Map()
+  const nonHtmlDispose = apply({
+    _disableLog: true,
+    _writeRetryDelaysMs: [5],
+    llm: {
+      async prepareCall() {
+        return {
+          config: {},
+          async *stream() {
+            yield { type: 'text-delta', text: '這絕非錯覺，眼下實打實的麻煩事就擺在面前，他站在木門前看著桌上的信。' }
+          },
+        }
+      },
+    },
+    tavern: {
+      apiVersion: 11,
+      gameSettings() {},
+      turnSection() {},
+      onTurnSettled() {},
+      onTimelineChanged() {},
+      onGameRemoved() {},
+      handle(name, fn) { nonHtmlHandlers.set(name, fn) },
+      async backgroundModel() { return { provider: 'mock', model: 'mock-fast' } },
+      async getGameSettings() { return { enabled: true, tier2: true, mode: 'standard', nsfwRouting: 'send_all' } },
+      async getCard() { return { name: '診斷過濾測試卡', description: '繁體設定。' } },
+      async getTurnState() { return { turn: 1 } },
+      async getTurn() { return { turn: 1, textVersion: 'v1', rawText: '這不是錯覺，而是實打實的麻煩事，他站在木門前看著桌上的信。' } },
+      async readTurnData() { return null },
+      async saveTurnData() {},
+      async editTurn() { throw new Error('未知網路錯誤') },
+    },
+  })
+  const nonHtmlRpt = await nonHtmlHandlers.get('dsh-tavern-autoproof/proof')({ gameId: 'g-nonhtml-err', turn: 1 })
+  assert.equal(nonHtmlRpt.writeOk, false)
+  assert.equal(nonHtmlRpt.writeError, '未知網路錯誤')
+  assert.equal(nonHtmlRpt.writeError.includes('本地校验无差异'), false)
+  nonHtmlDispose()
+})

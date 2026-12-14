@@ -42,6 +42,7 @@ import {
   rankFrequentDialogueCharacters,
   formatFrequentCharactersForPrompt,
   analyzeDialogueAiFlavor,
+  findTrueDialogueSandwiches,
   CONFUSABLE_CHARS,
   calcBigramJaccard,
   WHITELIST_MASK_CHAR,
@@ -108,6 +109,7 @@ import {
   extractHabitMirrorSnippets,
   evaluateInterventionEfficacy,
   harvestGoldenAnchor,
+  isValidGoldenAnchorText,
   shouldBypassTier2ByCleanStreak,
 } from './lib/multi-turn-thermostat.mjs'
 import {
@@ -166,9 +168,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 export const PLUGIN_VERSION = (() => {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'))
-    return String(pkg?.version || '1.47.0').trim()
+    return String(pkg?.version || '1.47.2').trim()
   } catch {
-    return '1.47.0'
+    return '1.47.2'
   }
 })()
 const LOG_PATH = path.join(__dirname, 'proof.log')
@@ -689,6 +691,13 @@ const P0_PRIORITY_KEYS = new Set([
   'redundant_emotion', 'stray_english', 'dialogue_ai_tone', 'speech_obj_defect',
   'syntax_translationese', 'padding_verb_chain', 'isomorphic_rhythm',
   'vague_mystique_shell', 'detached_echo', 'character_aphorism', 'chronicle_summary',
+])
+
+const HARD_P0_KEYS = new Set([
+  'paired_reversal', 'omitted_antithesis', 'flip_inversion', 'negated_opener',
+  'ledger_metaphor', 'taxonomy_emotion', 'stray_english', 'speech_obj_defect',
+  'syntax_translationese', 'vague_mystique_shell', 'detached_echo',
+  'character_aphorism', 'chronicle_summary',
 ])
 
 const DEFAULT_MAX_SEGMENTS = Object.freeze({
@@ -1891,7 +1900,10 @@ export function apply(ctx) {
           const goldMap = saved.goldenAnchorsByGame
           if (goldMap && typeof goldMap === 'object') {
             for (const [gid, arr] of Object.entries(goldMap)) {
-              if (Array.isArray(arr) && !goldenAnchorsByGame.has(gid)) goldenAnchorsByGame.set(gid, arr)
+              if (Array.isArray(arr) && !goldenAnchorsByGame.has(gid)) {
+                const validArr = arr.filter((g) => g && isValidGoldenAnchorText(g.text))
+                if (validArr.length) goldenAnchorsByGame.set(gid, validArr)
+              }
             }
           }
           if (saved.globalSettings && typeof saved.globalSettings === 'object' && globalSettings === null) {
@@ -2306,7 +2318,7 @@ export function apply(ctx) {
 
           const userAnchorsPool = cfg.sampleAnchorsEnabled !== false ? String(cfg.sampleAnchorsText || '').trim() : ''
           const selfGoldenArr = (cfg.sampleAnchorsEnabled !== false && !userAnchorsPool && gameId)
-            ? (goldenAnchorsByGame.get(gameId) || [])
+            ? (goldenAnchorsByGame.get(gameId) || []).filter((g) => g && isValidGoldenAnchorText(g.text))
             : []
           const anchorsPool = userAnchorsPool || selfGoldenArr.map((g) => g.text).filter(Boolean).join('\n---\n')
           const anchorSource = userAnchorsPool ? 'user' : (selfGoldenArr.length ? 'self_golden' : 'none')
@@ -2628,7 +2640,7 @@ export function apply(ctx) {
           ? extractTurnMicroActions(scanVisible)
           : { counts: {}, topPhrases: [] }
         const skeletonCounts = (cfg.cooldownPool && cfg.cooldownPool !== 'off')
-          ? extractRhetoricalSkeletons(scanVisible, { minCount: 2, limit: 6, excludeTerms: excludedCooldownTerms })
+          ? extractRhetoricalSkeletons(scanVisible, { minCount: 1, limit: 8, excludeTerms: excludedCooldownTerms })
           : {}
         const narrativeFp = (cfg.narrativeSteering && cfg.narrativeSteering !== 'off')
           ? analyzeTurnNarrativeFingerprint(scanVisible)
@@ -2830,7 +2842,7 @@ export function apply(ctx) {
             anchorSource: lastHook?.anchorSource || (anchorsRawText ? 'user' : 'none'),
             driftAligned: Boolean(lastHook?.driftAligned),
             driftAlignedReason: lastHook?.driftAlignedReason || '',
-            goldenAnchorsCount: (goldenAnchorsByGame.get(gameId) || []).length,
+            goldenAnchorsCount: (goldenAnchorsByGame.get(gameId) || []).filter((g) => g && isValidGoldenAnchorText(g.text)).length,
             voiceProfileCount: voiceProfiles.length,
             voiceGenUsed: lastHook?.voiceProfilesCount || 0,
             voiceTabooHits: voiceAudit.tabooHits,
@@ -2915,6 +2927,7 @@ export function apply(ctx) {
           violations,
           limits,
           rewriteCandidates: semantic.length,
+          candidateSegments: 0,
           recurringStyleKeys,
           targetSegments: 0,
           nsfwBypassedCount: 0,
@@ -2997,6 +3010,7 @@ export function apply(ctx) {
             protectedEnglish,
           })
 
+          report.candidateSegments = allNumbered.length
           // NSFW 安全分流 + 智能對話口癖保護區過濾
           const safeNumbered = []
           const localOnlyNumbered = []
@@ -3005,7 +3019,11 @@ export function apply(ctx) {
               report.dialogueProtectedCount += 1
               continue
             }
-            if (/[「『“"][^「」『』“”"\n]{2,}[」』”"]/.test(seg.content)) {
+            const segTrim = seg.content.trim()
+            const segQuotes = (segTrim.match(/[「『“"][^「」『』“”"\n]+[」』”"]/g) || []).join('')
+            const isDialogueDominated = /^[「『“"][^「」『』“”"\n]{1,220}[」』”"]$/.test(segTrim)
+              || segQuotes.length >= segTrim.length * 0.72
+            if (isDialogueDominated || (seg.findings || []).includes('dialogue_ai_tone')) {
               report.dialogueReleasedCount += 1
               report.features.dialogueReleasedCount += 1
             }
@@ -3076,15 +3094,23 @@ export function apply(ctx) {
             }
           }
 
-          // 多輪潔淨連勝省流閘門：近幾輪 EWMA 穩定在綠區 ＋ 無 P0 病灶 ＋ 低濃度時免送 Tier 2
-          const anyP0InNumbered = numbered.some((s) => (s.findings || []).some((k) => P0_PRIORITY_KEYS.has(k)))
+          // 多輪潔淨連勝省流閘門：近幾輪 EWMA 穩定在綠區 ＋ 無硬性 P0 病灶 ＋ 低濃度時免送 Tier 2
+          const anyHardP0InNumbered = numbered.some((s) => {
+            const f = s.findings || []
+            if (f.some((k) => HARD_P0_KEYS.has(k))) return true
+            if (f.includes('dialogue_ai_tone')) {
+              const dlg = analyzeDialogueAiFlavor(s.content)
+              if (dlg.reasons.some((r) => r !== 'dialogue_sandwich')) return true
+            }
+            return false
+          })
           const totalLocatedSpans = numbered.reduce((sum, s) => sum + (Array.isArray(s._locatedSpans) ? s._locatedSpans.length : 0), 0)
           const cleanBypass = (!force && tier2On && numbered.length > 0)
             ? shouldBypassTier2ByCleanStreak({
                 history: historyBeforeTurn,
                 driftRes: driftBeforeTurn,
                 concentration: concentration.score,
-                hasP0: anyP0InNumbered,
+                hasP0: anyHardP0InNumbered,
                 locatedSpanCount: totalLocatedSpans,
                 scriptViolation: Boolean(scriptViolation),
                 mode,
@@ -3558,7 +3584,10 @@ export function apply(ctx) {
                     const untouched = targetSnippets.filter((sp) => cleaned.includes(sp))
                     const needFallback = untouched.length > 0 && (
                       cleaned === origTrim
-                      || untouched.length >= Math.max(2, Math.ceil(targetSnippets.length * 0.6))
+                      || (isKeepRaw && untouched.length > 0)
+                      || (untouched.length === targetSnippets.length && (
+                        targetSnippets.length >= 2 || calcBigramJaccard(origTrim, cleaned) >= 0.92
+                      ))
                     )
                     if (needFallback) {
                       report.tier2.fallbackSingles += 1
@@ -3629,6 +3658,7 @@ export function apply(ctx) {
                   return
                 }
 
+                let batchWon = false
                 for (const seg of batch) {
                   if (finalizedNums.has(seg.num)) continue
                   const candidates = []
@@ -3656,12 +3686,13 @@ export function apply(ctx) {
                     continue
                   }
                   candidates.sort((a, b) => b.score - a.score)
-                  if (nBatch > 1 && candidates[0].idx > 0) report.tier2.bestOfNWins += 1
+                  if (nBatch > 1 && candidates[0].idx > 0) batchWon = true
                   finalizeBatchSegment(seg, candidates[0].text, {
                     isMidStream: false,
                     isKeepRaw: candidates[0].isKeepRaw,
                   })
                 }
+                if (batchWon) report.tier2.bestOfNWins += 1
               }
 
               if (batchMode !== 'single' && numbered.length >= 2) {
@@ -3846,22 +3877,60 @@ export function apply(ctx) {
           if (state && Number.isFinite(state.turn) && state.turn !== turn) {
             report.note = `第 ${turn} 轮不是最新一轮（当前第 ${state.turn} 轮），只生成报告，未写回`
           } else if (currentVersion && typeof ctx.tavern.editTurn === 'function') {
-            try {
-              const updated = await ctx.tavern.editTurn({
-                gameId,
-                turn,
-                textVersion: currentVersion,
-                text: finalText,
-                polish: false,
-              })
-              writeOk = true
-              if (updated?.textVersion) {
-                gameEdits.set(turn, updated.textVersion)
-                report.textVersion = updated.textVersion
-              } else {
-                gameEdits.set(turn, currentVersion)
+            const HOST_BUSY_RE = /等待.*(?:生成|后台|後台|完成)|busy|processing|处理中|處理中|正在生成|锁定|鎖定|lock/i
+            const retryDelays = Array.isArray(ctx._writeRetryDelaysMs) ? ctx._writeRetryDelaysMs : [1500, 3000]
+            let writeVer = currentVersion
+            let lastWriteErr = null
+            for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+              try {
+                const updated = await ctx.tavern.editTurn({
+                  gameId,
+                  turn,
+                  textVersion: writeVer,
+                  text: finalText,
+                  polish: false,
+                })
+                writeOk = true
+                lastWriteErr = null
+                if (updated?.textVersion) {
+                  gameEdits.set(turn, updated.textVersion)
+                  report.textVersion = updated.textVersion
+                } else {
+                  gameEdits.set(turn, writeVer)
+                }
+                break
+              } catch (err) {
+                lastWriteErr = err
+                const msg = String(err?.message || err)
+                const isBusy = HOST_BUSY_RE.test(msg)
+                const latestAbort = (writeVer && typeof ctx.tavern.versionSignal === 'function')
+                  ? await ctx.tavern.versionSignal({ gameId, turn, textVersion: writeVer }).catch(() => null)
+                  : null
+                if (isBusy && !latestAbort?.aborted && attempt < retryDelays.length) {
+                  const waitMs = Math.max(5, Number(retryDelays[attempt]) || 1500)
+                  await new Promise((r) => setTimeout(r, waitMs))
+                  if (typeof ctx.tavern.getTurn === 'function') {
+                    const checkTurn = await ctx.tavern.getTurn({ gameId, turn }).catch(() => null)
+                    if (checkTurn?.textVersion && checkTurn.textVersion !== currentVersion) {
+                      if (!pendingSettled.has(lockKey) && _requeueDepth < MAX_REQUEUE_DEPTH) {
+                        pendingSettled.set(lockKey, {
+                          gameId,
+                          turn,
+                          textVersion: checkTurn.textVersion,
+                          rawText: checkTurn.rawText || checkTurn.text,
+                          force,
+                        })
+                      }
+                      break
+                    }
+                  }
+                  continue
+                }
+                break
               }
-            } catch (err) {
+            }
+            if (!writeOk && lastWriteErr) {
+              const err = lastWriteErr
               // 跨插件併發寫回造成 textVersion 過期時，抓取最新版本並排入續跑隊列
               const rawErrMsg = String(err?.message || err)
               const isVersionConflict = err?.code === 'TAVERN_VERSION_CONFLICT'
@@ -3878,15 +3947,17 @@ export function apply(ctx) {
                   })
                 }
               }
-              // v1.25b：宿主拒绝时附上我们自己的诊断，定位到底是哪段 HTML/标签被动过
+              // v1.25b：僅在宿主抱怨 HTML／標記／格式問題時附上標籤與保護區診斷
               let diag = ''
-              try {
-                const td = diffTags(currentRaw, finalText)
-                const pd = diffProtected(currentRaw, finalText)
-                if (td) diag += `｜标签：${td}`
-                if (pd) diag += `｜保护区：${pd}`
-                if (!td && !pd) diag += '｜本地校验无差异（宿主口径可能不同）'
-              } catch { /* 忽略诊断异常 */ }
+              if (/HTML|标记|標記|tag|保護區|保护区|格式/i.test(rawErrMsg)) {
+                try {
+                  const td = diffTags(currentRaw, finalText)
+                  const pd = diffProtected(currentRaw, finalText)
+                  if (td) diag += `｜标签：${td}`
+                  if (pd) diag += `｜保护区：${pd}`
+                  if (!td && !pd) diag += '｜本地校验无差异（宿主口径可能不同）'
+                } catch { /* 忽略診斷異常 */ }
+              }
               report.writeError = rawErrMsg.slice(0, 200) + diag
 
               // v1.27：宿主仍嫌 HTML 变了，就把「含尖括号的行」整行还原成原文再写一次
@@ -3949,7 +4020,7 @@ export function apply(ctx) {
         if (snapshot) setBoundedMap(snapshots, lockKey, snapshot, MAX_SNAPSHOT_CACHE)
 
         // P1 黃金段落自舉：僅在未退回原文、無 P0 重病灶、低 AI 味且少於兩段需修時採收 1 段作自學範本
-        if (!revertedTurns.has(lockKey) && turn >= 1 && report.tier2.ran === false) {
+        if (!revertedTurns.has(lockKey) && turn >= 1 && (report.tier2.ran === false || (report.targetSegments <= 2 && report.writeOk !== false))) {
           const finalVisible = splitSegments(writtenText).filter(s => s.type === 'text').map(s => s.content).join('')
           const hasP0Any = rawStyleKeys.some((k) => P0_PRIORITY_KEYS.has(k))
           const harvested = harvestGoldenAnchor(finalVisible, {
@@ -3960,7 +4031,7 @@ export function apply(ctx) {
             turn,
           })
           if (harvested) {
-            const list = goldenAnchorsByGame.get(gameId) || []
+            const list = (goldenAnchorsByGame.get(gameId) || []).filter((g) => g && isValidGoldenAnchorText(g.text))
             const filtered = list.filter((g) => g.turn !== turn)
             filtered.push(harvested)
             while (filtered.length > 4) filtered.shift()
@@ -3992,6 +4063,7 @@ export function apply(ctx) {
           mode,
           edited: report.edited,
           writeOk: report.writeOk === true,
+          writeState: report.writeOk ? 'written' : (!report.edited ? 'no_change' : (report.note ? 'skipped_stale' : 'failed')),
           writeError: report.writeError || '',
           htmlSalvaged: report.htmlSalvaged === true,
           note: report.note || '',
@@ -4013,6 +4085,7 @@ export function apply(ctx) {
           dialogueReleased: report.dialogueReleasedCount || 0,
           protectDialogueMode: protectMode,
           candidates: report.rewriteCandidates,
+          candidateSegments: report.candidateSegments || 0,
           targets: report.targetSegments,
           targetedSpans: report.tier2.targetedSpans || 0,
           spansFixed: report.tier2.spansFixed || 0,
@@ -4551,8 +4624,8 @@ export function apply(ctx) {
     }
 
     const voiceSchemaHint = toScript === 'simp'
-      ? '角色名 | 语气=10~25字说话节奏/性格 | 口头禅=词1,词2 | 绝不说=违和AI腔或禁词1,词2'
-      : '角色名 | 語氣=10~25字說話節奏/性格 | 口頭禪=詞1,詞2 | 絕不說=違和AI腔或禁詞1,詞2'
+      ? '角色名 | 语气=10~25字说话节奏/性格 | 口头禅=词1,词2 | 绝不说=具体禁用口语词1,禁用口语词2(填2~6字原话，勿写抽象类别)'
+      : '角色名 | 語氣=10~25字說話節奏/性格 | 口頭禪=詞1,詞2 | 絕不說=具體禁用口語詞1,禁用口語詞2(填2~6字原話，勿寫抽象類別)'
     const sceneTagsExample = toScript === 'simp'
       ? '[对白交锋]、[动作紧张]、[心理张力]、[日常过场]'
       : '[對白交鋒]、[動作緊張]、[心理張力]、[日常過場]'
@@ -4869,7 +4942,9 @@ export const __test = Object.freeze({
   computeCrossTurnBurstCooldown,
   extractHabitMirrorSnippets,
   evaluateInterventionEfficacy,
+  findTrueDialogueSandwiches,
   harvestGoldenAnchor,
+  isValidGoldenAnchorText,
   shouldBypassTier2ByCleanStreak,
   detectTier2MetaLeak,
 })
