@@ -553,7 +553,7 @@ test('維度3.7：bestOfN smart_2 只對複雜段跑雙候補且統計準確', a
         const nums = [...u.matchAll(/\[(\d+)\]/g)].map((m) => Number(m[1]))
         yield {
           type: 'text-delta',
-          text: nums.map((n) => `[${n}]\n窗外細雨斜斜落下，屋裡氣氛卻始終安靜平穩，令人安心。`).join('\n\n'),
+          text: nums.map((n) => `[${n}]\n窗外細雨斜斜落下，屋裡並未響起多餘聲響，氣氛始終安靜平穩。`).join('\n\n'),
         }
       }
     },

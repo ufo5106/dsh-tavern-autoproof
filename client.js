@@ -295,6 +295,7 @@ window.__ModuleLoader__.load({
           charFixMode: 'full', aiLexiconLevel: 'balanced', localRhythmAudit: 'full',
           preCleanFillers: true, metaLeakGuard: 'clean', cooldownPool: 'inject',
           narrativeSteering: 'inject', entityLockMode: 'auto_and_custom', utteranceGate: 'adaptive',
+          povLeakGuard: 'adaptive', stagnationNudge: 'adaptive',
         },
       },
       {
@@ -309,7 +310,7 @@ window.__ModuleLoader__.load({
           aestheticPrompt: 'deep', preHint: true, targetedFeedback: true,
           contrastiveExemplars: true, bestOfN: '1', tier2BatchMode: 'batch',
           cooldownPool: 'inject', narrativeSteering: 'inject', entityLockMode: 'auto_and_custom',
-          utteranceGate: 'adaptive',
+          utteranceGate: 'adaptive', povLeakGuard: 'adaptive', stagnationNudge: 'adaptive',
         },
       },
       {
@@ -324,6 +325,7 @@ window.__ModuleLoader__.load({
           preHint: true, targetedFeedback: true, contrastiveExemplars: true,
           bestOfN: 'smart_2', tier2BatchMode: 'batch', cooldownPool: 'inject',
           narrativeSteering: 'inject', entityLockMode: 'auto_and_custom', utteranceGate: 'adaptive',
+          povLeakGuard: 'adaptive', stagnationNudge: 'adaptive',
           styleCardEnabled: true, sampleAnchorsEnabled: true, verbalizedSampling: true,
         },
       },
@@ -2913,6 +2915,16 @@ window.__ModuleLoader__.load({
         }
         rows.push(item('多角色語言基因卡', voiceVal, voiceColor))
 
+        if (Array.isArray(f.activeCastNames) && f.activeCastNames.length > 0) {
+          const castList = f.activeCastNames.map((nm) => `${nm}(${f.activeCastTtls?.[nm] ?? '?'}輪)`).join('、')
+          const driftTxt = (f.voiceDriftEscalated || []).length > 0 ? ` · ⚠️ 連輪語氣漂移：${f.voiceDriftEscalated.join('、')}` : ''
+          rows.push(item(
+            '在場角色跨輪 TTL',
+            `${castList}${driftTxt}`,
+            (f.voiceDriftEscalated || []).length > 0 ? 'var(--ap-warn)' : 'var(--ap-good)'
+          ))
+        }
+
         // 1d. 文風白名單掩碼
         rows.push(
           item(
@@ -2978,6 +2990,19 @@ window.__ModuleLoader__.load({
         }
         rows.push(item('知而不言邊界（防念設定集）', ugVal, ugColor))
 
+        if (f.povLeakMode && f.povLeakMode !== 'off') {
+          const modeTxt = ugLabels[f.povLeakMode] || f.povLeakMode
+          const genTxt = f.povLeakGenInjected ? '（生成前已注入外顯邊界）' : ''
+          let povVal = `${modeTxt}${genTxt} · 視角乾淨`
+          let povColor = undefined
+          if ((f.povLeakCount || 0) > 0) {
+            const samp = (f.povLeakSamples || []).slice(0, 1).join('')
+            povVal = `${modeTxt}${genTxt} · 檢出 ${f.povLeakCount} 處讀心／全知報幕${samp ? `（${samp}）` : ''}`
+            povColor = 'var(--ap-warn)'
+          }
+          rows.push(item('視角與心理邊界（ADR-0083）', povVal, povColor))
+        }
+
         // 5. 高頻動作冷卻池 & StoryScope 敘事結構
         const turnActions = (f.turnMicroActions || []).map(x => `${x.word}×${x.count}`).join('、')
         const cdInjected = (f.cooldownInjected || []).join('、')
@@ -3021,6 +3046,20 @@ window.__ModuleLoader__.load({
             '多輪文風恆溫器（EWMA）',
             parts.join(' · '),
             (f.driftIsGreen === false || (f.escalatedHabits || []).length > 0) ? 'var(--ap-warn)' : 'var(--ap-good)'
+          ))
+        }
+
+        if (f.pacingMode && f.pacingMode !== 'off') {
+          const stateMap = { balanced: '綠區平衡', stagnation: '⚠️ 偵測停滯（提醒注入新變因）', recovery: '🌿 高壓緩衝期（提醒日常留白）' }
+          const pTxt = [
+            stateMap[f.pacingState || 'balanced'] || f.pacingState,
+            f.pacingNovelty != null ? `新穎度 ${Math.round(f.pacingNovelty * 100)}%` : '',
+            f.pacingGenInjected ? '生成前已提醒' : '',
+          ].filter(Boolean).join(' · ')
+          rows.push(item(
+            '敘事張力波形（Pacing）',
+            pTxt,
+            f.pacingState === 'stagnation' ? 'var(--ap-warn)' : (f.pacingState === 'recovery' ? 'var(--ap-accent)' : 'var(--ap-good)')
           ))
         }
 
@@ -3396,6 +3435,54 @@ window.__ModuleLoader__.load({
         ),
         renderConcentrationCard(),
         h('div', null, ...rows),
+        f?.thermostatReceipt && ((f.thermostatReceipt.injectedItems || []).length > 0 || (f.thermostatReceipt.droppedParts || []).length > 0)
+          ? h(
+              'details',
+              {
+                style: {
+                  marginTop: '10px',
+                  borderRadius: 'var(--ap-radius-md)',
+                  background: 'var(--ap-panel-soft)',
+                  border: '1px solid var(--ap-border)',
+                  overflow: 'hidden',
+                  fontSize: '12px',
+                },
+              },
+              h(
+                'summary',
+                {
+                  style: {
+                    cursor: 'pointer',
+                    padding: '8px 12px',
+                    color: 'var(--ap-muted)',
+                    fontWeight: 600,
+                  },
+                },
+                `🧭 恆溫器歸因回執（生成前注入 ${f.thermostatReceipt.chars || 0}/${f.thermostatReceipt.budget || 2200} 字：穩態 ${f.thermostatReceipt.stablePrefixChars || 0} / 動態 ${f.thermostatReceipt.dynamicDeltaChars || 0}）`
+              ),
+              h(
+                'div',
+                { style: { padding: '8px 12px', display: 'flex', flexDirection: 'column', gap: '5px', lineHeight: 1.5 } },
+                ...(f.thermostatReceipt.injectedItems || []).map((it, idx) =>
+                  h(
+                    'div',
+                    { key: `tr-item-${idx}`, style: { display: 'flex', justifyContent: 'space-between', gap: '8px' } },
+                    h('span', { style: { color: 'var(--ap-text)' } }, `[${it.layer || 'dynamic'}] ${it.tag}`),
+                    h('span', { style: { color: 'var(--ap-muted)', textAlign: 'right' } }, it.detail || '')
+                  )
+                ),
+                (f.thermostatReceipt.droppedParts || []).length > 0
+                  ? h('div', { style: { color: 'var(--ap-warn)' } }, `超預算裁切：${f.thermostatReceipt.droppedParts.join('、')}`)
+                  : null,
+                (f.thermostatReceipt.resolvedHabits || []).length > 0
+                  ? h('div', { style: { color: 'var(--ap-good)' } }, `上輪已收斂撤除：${f.thermostatReceipt.resolvedHabits.join('、')}`)
+                  : null,
+                (f.thermostatReceipt.escalatedHabits || []).length > 0
+                  ? h('div', { style: { color: 'var(--ap-warn)' } }, `連犯升級提示：${f.thermostatReceipt.escalatedHabits.join('、')}`)
+                  : null
+              )
+            )
+          : null,
         Array.isArray(report.diffs) && report.diffs.length > 0
           ? h(
               'details',

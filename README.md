@@ -1,8 +1,8 @@
 # 澄文-AutoProof-自適應敘事精修與去AI味引擎
 
-> **LucidProse · AutoProof (`v1.47.2`)** —— 專為 [DSH Tavern](https://github.com/flizzywine/dsh-tavern) 打造的中文互動小說／長篇角色扮演 **生成前多輪文風恆溫器、純本地 0-Token 淨化、自適應並行精編與可回溯校審引擎**。
+> **LucidProse · AutoProof (`v1.48.0`)** —— 專為 [DSH Tavern](https://github.com/flizzywine/dsh-tavern) 打造的中文互動小說／長篇角色扮演 **生成前多輪文風恆溫器、純本地 0-Token 淨化、自適應並行精編與可回溯校審引擎**。
 
-[![Version](https://img.shields.io/badge/version-v1.47.2-10b981)](#v1430-%E6%A0%B8%E5%BF%83%E6%9E%B6%E6%A7%8B%E8%88%87%E8%83%BD%E5%8A%9B%E7%9F%A9%E9%99%A3)
+[![Version](https://img.shields.io/badge/version-v1.48.0-10b981)](#v1430-%E6%A0%B8%E5%BF%83%E6%9E%B6%E6%A7%8B%E8%88%87%E8%83%BD%E5%8A%9B%E7%9F%A9%E9%99%A3)
 [![Platform](https://img.shields.io/badge/host-DSH%20Tavern-38bdf8)](#%E5%AE%89%E8%A3%9D%E8%88%87%E5%B9%B3%E6%BB%91%E5%8D%87%E7%B4%9A)
 [![Dependency](https://img.shields.io/badge/dependencies-zero%20(Node%20ESM)-6ee7b7)](#%E6%B8%AC%E8%A9%A6%E8%88%87%E8%A8%BA%E6%96%B7)
 
@@ -16,7 +16,7 @@
 
 **澄文 · AutoProof** 秉持 **「最小干預、留住角色靈魂、純本地優先、改後可審可退」** 四項核心原則，在不更動既有事件、因果與角色關係的前提下，透過四階段自適應流水線把文本拉回真實、乾淨、有呼吸感的真人敘事。
 
-> **平滑升級保證**：為確保所有老用戶零痛升級，底層套件識別 ID（`dsh-tavern-autoproof`）與事件通道維持不變；從舊版升級至 **v1.47.2** 後，既有**正面文風卡、寫作範例、多角色語言基因卡、專名鎖、白名單與歷史校對資料**均完整繼承，無需任何重新設定。
+> **平滑升級保證**：為確保所有老用戶零痛升級，底層套件識別 ID（`dsh-tavern-autoproof`）與事件通道維持不變；從舊版升級至 **v1.48.0** 後，既有**正面文風卡、寫作範例、多角色語言基因卡、專名鎖、白名單與歷史校對資料**均完整繼承，無需任何重新設定。
 
 ---
 
@@ -189,4 +189,4 @@ node tests/tier2-bench.mjs    # 4 模型畫像 × 8 實戰場景 Tier 2 仿真�
 - [bigmalove/dsh-tavern-tool-trace-cleaner](https://github.com/bigmalove/dsh-tavern-tool-trace-cleaner)：正文工具殘片與過程過渡句保守清理、`editTurn` 顯式 `polish: false`、熱重載生命週期清理與 `onGameSettingsChanged` 同步思路。
 - [sam-paech/slop-forensics](https://github.com/sam-paech/slop-forensics)、[pixelnull/sillytavern-SloppySeconds](https://github.com/pixelnull/sillytavern-SloppySeconds)、[bbonvi/SillyTavern-Repetition-Inspector](https://github.com/bbonvi/SillyTavern-Repetition-Inspector) 與 [ContextLab/llm-stylometry](https://github.com/ContextLab/llm-stylometry)：文體計量指紋空間、無固定詞表的跨輪 N-gram 爆發冷卻與跨訊息重複熱點比對思路。
 - **多輪漂移控制與文風恆溫研究**：`PersonaDrift`（EWMA／CUSUM 統計製程管制追蹤跨輪漸進漂移）、`Prompting Against Persona Drift`（`arXiv:2609.24532`，具體行為差值糾偏與原句自照鏡）、`Drift No More?`（多輪對話恢復力控制平衡點）、`AI Writers Have a Consistent Stylometric Footprint, but AI Editors Do Not`（生成前文體牽引優於單輪事後改寫）、`Nautilus Compass`（行為基準錨點比對）與 `Beyond Static Persona Consistency`（PCC／PDS 介入有效度閉環）。
-- **無微調方法與宿主環境**：`RoleRAG`（實體規範化錨定）、`PersonaForge`（角色認知與台詞邊界分離）、`Verbalized Sampling`（ICML 2026 免訓練去模式坍塌）、`StoryScope`（敘事結構指紋）及 [DSH Tavern](https://github.com/flizzywine/dsh-tavern)。
+- **無微調方法與宿主環境**：`RoleRAG`（實體規範化錨定）、`PersonaForge`（角色認知與台詞邊界分離）、`Verbalized Sampling`（ICML 2026 免訓練去模式坍塌）、`StoryScope`（敘事結構指紋）、[YouLan5418/Perspectra](https://github.com/YouLan5418/Perspectra)（`ADR-0083` 六通道可觀察外顯表現、`ADR-0088`/`ADR-0090` 結構化在場線索與可解釋回執、`story-pacing` 張力波形與 `cognition-memory` 事實極性邊界）及 [DSH Tavern](https://github.com/flizzywine/dsh-tavern)。

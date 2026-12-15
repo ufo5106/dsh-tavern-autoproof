@@ -4243,3 +4243,191 @@ test('v1.47.2 實戰日誌全鏈路修復：非正文剝離、文風卡解析、
   assert.equal(nonHtmlRpt.writeError.includes('本地校验无差异'), false)
   nonHtmlDispose()
 })
+
+test('v1.48.0 Perspectra 借鑑升級：跨輪在場 TTL、六通道外顯邊界、張力波形、極性／歸屬鎖與恆溫器歸因回執', async () => {
+  const {
+    parseCharacterVoices,
+    serializeCharacterVoices,
+    checkVoiceConsistency,
+    formatVoiceInjectionBlock,
+    extractTurnCastActivity,
+    computeActiveCastState,
+    detectNegationPolarityFlip,
+    detectSpeakerAttributionDrift,
+    validateTier2Rewrite,
+    detectOmniscientPovLeak,
+    expandProperNounClosure,
+    extractTurnNoveltyTokens,
+    computePacingThermostat,
+    buildTurnConstraintHintWithMeta,
+    normalizeSettings,
+  } = __test
+
+  assert.equal(normalizeSettings({}).povLeakGuard, 'adaptive')
+  assert.equal(normalizeSettings({}).stagnationNudge, 'adaptive')
+
+  // 1. 角色別名解析、序列化、一致檢查與跨輪在場 TTL（含代詞輪釘選與離場清除）
+  const voicesRaw = [
+    '沈硯秋 | 別名=硯秋,沈老闆 | 語氣=沉穩克制 | 口頭禪=算了 | 絕不說=親愛的',
+    '林雪 | 別名=小雪 | 語氣=直率 | 口頭禪=等等 | 絕不說=無所謂',
+    '蘇禾 | 語氣=溫和 | 口頭禪=好吧',
+  ].join('\n')
+  const vProfs = parseCharacterVoices(voicesRaw)
+  assert.equal(vProfs.length, 3)
+  assert.deepEqual(vProfs[0].aliases, ['硯秋', '沈老闆'])
+  const serBack = serializeCharacterVoices(vProfs, 'trad')
+  assert.ok(serBack.includes('別名=硯秋,沈老闆'))
+
+  const aliasTabooAudit = checkVoiceConsistency('沈老闆抬起茶杯說道：「親愛的，這事你不用管。」', vProfs)
+  assert.equal(aliasTabooAudit.tabooHits.length, 1)
+  assert.equal(aliasTabooAudit.tabooHits[0].name, '沈硯秋')
+
+  const act1 = extractTurnCastActivity('沈老闆推門走進事務所：「算了，把帳本拿來。」', vProfs)
+  assert.ok(act1.mentioned.includes('沈硯秋'))
+  assert.ok(act1.spoken.includes('沈硯秋'))
+  const act2 = extractTurnCastActivity('她點了點頭，卻沒再多問。', vProfs)
+  assert.equal(act2.mentioned.length, 0)
+  const actDepart = extractTurnCastActivity('沈硯秋收拾好文件後轉身離開了大廳。', vProfs)
+  assert.ok(actDepart.departed.includes('沈硯秋'))
+
+  const castStatePronoun = computeActiveCastState([
+    { turn: 1, castActivity: act1, voiceDriftNames: ['沈硯秋'] },
+    { turn: 2, castActivity: act2, voiceDriftNames: ['沈硯秋'] },
+  ], vProfs, { ttlTurns: 4 })
+  assert.ok(castStatePronoun.activeNames.includes('沈硯秋'))
+  assert.equal(castStatePronoun.activeCastTtls?.['沈硯秋'] ?? castStatePronoun.ttls['沈硯秋'], 3)
+  assert.ok(castStatePronoun.voiceDriftEscalated.includes('沈硯秋'))
+
+  const castAfterDepart = computeActiveCastState([
+    { turn: 1, castActivity: act1 },
+    { turn: 2, castActivity: actDepart },
+  ], vProfs, { ttlTurns: 4 })
+  assert.equal(castAfterDepart.activeNames.includes('沈硯秋'), false)
+
+  const vBlock = formatVoiceInjectionBlock(vProfs, {
+    maxItems: 2,
+    activeText: '只有蘇禾在場說話。',
+    activeCastNames: ['沈硯秋'],
+    escalatedVoiceNames: ['沈硯秋'],
+  })
+  assert.ok(vBlock.includes('蘇禾') && vBlock.includes('沈硯秋'))
+  assert.ok(vBlock.includes('※近輪語氣漂移'))
+
+  // 2. Tier 2 事實極性翻轉守門（放行合法對舉，攔截否定／未定變肯定）＋ 說話人歸屬鎖
+  assert.equal(detectNegationPolarityFlip('他並不確定她昨晚有沒有來過。', '他確定她昨晚來過。').flipped, true)
+  assert.equal(detectNegationPolarityFlip('她並未再開口說話。', '她沒再開口。').flipped, false)
+  assert.equal(
+    validateTier2Rewrite('這不是意外，而是有人刻意為之，他站在門前看著信。', '這是有人刻意為之，他站在門前看著信。', 'strict').ok,
+    true,
+    '合法「不是A，而是B」對舉改寫絕不應被誤殺為極性翻轉'
+  )
+  assert.equal(
+    validateTier2Rewrite('他並不確定她昨晚是否來過，只是皺眉看著門鎖。', '他確定她昨晚來過，只是皺眉看著門鎖。', 'strict').reason,
+    'negation-polarity-flip'
+  )
+
+  const spkOrig = '沈硯秋低聲說道：「鑰匙不在我身上，你先檢查抽屜。」'
+  assert.equal(
+    detectSpeakerAttributionDrift(spkOrig, '林雪低聲說道：「鑰匙不在我身上，你先檢查抽屜。」', ['沈硯秋', '林雪']).reason,
+    'speaker-attribution-swapped:林雪'
+  )
+  assert.equal(
+    detectSpeakerAttributionDrift(spkOrig, '低聲說道：「鑰匙不在我身上，你先檢查抽屜。」', ['沈硯秋', '林雪']).reason,
+    'speaker-attribution-dropped'
+  )
+  assert.equal(
+    validateTier2Rewrite(spkOrig, '沈硯秋沉聲道：「鑰匙不在我這兒，先翻翻抽屜。」', 'strict', { protectedSpeakers: ['沈硯秋', '林雪'] }).ok,
+    true
+  )
+
+  // 3. ADR-0083 視角與心理邊界偵測（抓第三人稱讀心／暗想，放行第一人稱與對白）
+  const povBad = '她心裡暗想這筆交易絕不能讓外人知道，而他早已一眼看穿她內心的盤算。'
+  const povAudit = detectOmniscientPovLeak(povBad)
+  assert.ok(povAudit.count >= 2)
+  assert.equal(detectOmniscientPovLeak('我心裡暗想今天下雨真麻煩。「你心裡暗想什麼呢？」她笑著問。').count, 0)
+
+  // 4. 專名子詞閉包保護 + 預算裁切保護在場角色 + 恆溫器歸因回執
+  const closedTerms = expandProperNounClosure(['沈硯秋', '飛虎隊'])
+  assert.ok(closedTerms.includes('硯秋'))
+  assert.ok(closedTerms.includes('小沈'))
+  assert.equal(closedTerms.includes('虎隊'), false)
+
+  const receiptMeta = buildTurnConstraintHintWithMeta(['paired_reversal'], 'standard', {
+    povLeakActive: true,
+    pacingHint: '【破除敘事停滯】本輪可引入小變因。',
+    pacingState: 'stagnation',
+    voiceBlock: vBlock,
+    protectedVoiceLines: 1,
+    styleCardText: '敘事簡練貼實。',
+    sampleAnchors: ['範例一：長街雨聲不停，屋簷滴水成線，他沒有伸手去擋。'.repeat(4)],
+    maxTotalChars: 420,
+  })
+  assert.ok(receiptMeta.text.includes('ADR-0083') || receiptMeta.text.includes('六種外部可觀察線索'))
+  assert.ok(Array.isArray(receiptMeta.injectedItems) && receiptMeta.injectedItems.length >= 2)
+  assert.ok(receiptMeta.injectedItems.some((it) => it.tag === '多角色語言基因'))
+
+  // 5. 敘事張力波形：連 4 輪重複停滯 -> stagnation；連 2 輪高壓 -> recovery；正常多變 -> balanced
+  const repBody = '客廳的時鐘滴答響著，林雪坐在沙發上喝了一口溫茶，窗外街燈昏黃，兩人誰也沒先開口，空氣安靜得只剩下茶杯碰觸杯墊的微響。'
+  const t1 = extractTurnNoveltyTokens(repBody)
+  const stagnatingHist = [1, 2, 3, 4].map((t) => ({ turn: t, sceneKind: 'daily', tensionLevel: 'low', noveltyTokens: t1.tokens }))
+  const stagRes = computePacingThermostat(stagnatingHist)
+  assert.equal(stagRes.state, 'stagnation')
+  assert.ok(stagRes.hint.includes('破除敘事停滯'))
+
+  const recRes = computePacingThermostat([
+    { turn: 1, sceneKind: 'tension', tensionLevel: 'high', noveltyTokens: t1.tokens },
+    { turn: 2, sceneKind: 'action', tensionLevel: 'high', noveltyTokens: extractTurnNoveltyTokens('暴雨傾盆而下，他猛然抽出腰間短刀劈開木箱，碎屑四濺！').tokens },
+  ])
+  assert.equal(recRes.state, 'recovery')
+  assert.ok(recRes.hint.includes('張力緩衝節奏'))
+
+  const balRes = computePacingThermostat([
+    { turn: 1, sceneKind: 'daily', tensionLevel: 'low', noveltyTokens: t1.tokens },
+    { turn: 2, sceneKind: 'dialogue', tensionLevel: 'low', noveltyTokens: extractTurnNoveltyTokens('碼頭貨輪拉響汽笛，陳老闆遞來一疊報關單與銅鑰匙，提醒天亮前必須登船。').tokens },
+    { turn: 3, sceneKind: 'action', tensionLevel: 'medium', noveltyTokens: extractTurnNoveltyTokens('鐵門驟然鎖死，探照燈掃過倉庫屋頂，腳步聲從二樓樓梯迅速逼近。').tokens },
+    { turn: 4, sceneKind: 'tension', tensionLevel: 'low', noveltyTokens: extractTurnNoveltyTokens('醫務室瀰漫消毒水氣味，老醫師翻開病歷本，指著最後一行簽名皺起眉頭。').tokens },
+  ])
+  assert.equal(balRes.state, 'balanced')
+  assert.equal(balRes.hint, '')
+
+  // 6. 端到端 apply() 整合測試：turnSection + proofTurn 寫入 report.features.thermostatReceipt / activeCastNames / povLeak / pacingState
+  const handlers = new Map()
+  let turnSec = null
+  let curText = '沈老闆點燃菸捲說道：「親愛的，這事誰也別提。」她心裡暗想這筆交易絕不能曝光，只有她自己知道真相。'
+  const dispose = apply({
+    _disableLog: true,
+    tavern: {
+      apiVersion: 11,
+      gameSettings() {},
+      turnSection(def) { turnSec = def },
+      onTurnSettled() {},
+      onTimelineChanged() {},
+      onGameRemoved() {},
+      handle(name, fn) { handlers.set(name, fn) },
+      async getGameSettings() {
+        return {
+          enabled: true,
+          tier2: false,
+          characterVoices: voicesRaw,
+          povLeakGuard: 'adaptive',
+          stagnationNudge: 'adaptive',
+        }
+      },
+      async getCard() { return { name: 'Perspectra整合卡', description: '繁體設定。沈硯秋是事務所老闆。' } },
+      async getTurnState() { return { turn: 1 } },
+      async getTurn({ turn }) { return { turn, textVersion: 'v1', rawText: curText } },
+      async readTurnData() { return null },
+      async saveTurnData() {},
+      async editTurn({ text }) { curText = text; return { textVersion: 'v2', text } },
+    },
+  })
+  await turnSec.text({ gameId: 'g-v1480', input: '沈老闆怎麼說？' })
+  const rpt = await handlers.get('dsh-tavern-autoproof/proof')({ gameId: 'g-v1480', turn: 1 })
+  assert.ok(rpt.features.activeCastNames.includes('沈硯秋'))
+  assert.ok(rpt.features.povLeakCount >= 1)
+  assert.ok(rpt.features.thermostatReceipt && Array.isArray(rpt.features.thermostatReceipt.injectedItems))
+  const nextInject = await turnSec.text({ gameId: 'g-v1480', input: '她沒說話。' })
+  assert.ok(nextInject.includes('沈硯秋'))
+  assert.ok(nextInject.includes('六種外部可觀察線索'))
+  dispose()
+})

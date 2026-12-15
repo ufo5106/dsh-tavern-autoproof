@@ -38,6 +38,10 @@ import {
   isCooldownExcludedTerm,
   applyEntityLocks,
   detectInfoDumpDialogue,
+  detectOmniscientPovLeak,
+  detectNegationPolarityFlip,
+  detectSpeakerAttributionDrift,
+  expandProperNounClosure,
   analyzeAndSampleNovel,
   rankFrequentDialogueCharacters,
   formatFrequentCharactersForPrompt,
@@ -111,6 +115,10 @@ import {
   harvestGoldenAnchor,
   isValidGoldenAnchorText,
   shouldBypassTier2ByCleanStreak,
+  extractTurnCastActivity,
+  computeActiveCastState,
+  extractTurnNoveltyTokens,
+  computePacingThermostat,
 } from './lib/multi-turn-thermostat.mjs'
 import {
   CHAR_FIXES,
@@ -1547,6 +1555,10 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
     structuralFlags = [],
     includeStyleHints = true,
     utteranceGateActive = false,
+    povLeakActive = false,
+    pacingHint = '',
+    pacingState = 'balanced',
+    protectedVoiceLines = 0,
     styleCardText = '',
     sampleAnchors = [],
     voiceBlock = '',
@@ -1637,6 +1649,12 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
   if (utteranceGateActive) {
     hints.push('【知而不言邊界】心裡知道的設定 ≠ 嘴上要解釋的話。熟人或同陣營角色對話時，禁止在台詞裡複誦彼此早已知情的公開履歷、歷史沿革或世界觀百科，只說當下互動所需的口語。')
   }
+  if (povLeakActive) {
+    hints.push('【視角與心理邊界（可觀察外顯）】僅透過「神情、視線、姿態、手勢、聲線、外觀」六種外部可觀察線索呈現他人情緒，禁止直接報幕非視角角色的內心獨白，也禁止憑空讀心看穿對方未說出口的念頭。')
+  }
+  if (pacingHint) {
+    hints.push(String(pacingHint).trim())
+  }
   let curVsBlock = verbalizedSampling
     ? buildVerbalizedSamplingBlock({
         recurringKeys: activeRecurringKeys,
@@ -1651,7 +1669,7 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
   let curCard = String(styleCardText || '').trim()
   let curAnchors = Array.isArray(sampleAnchors) ? sampleAnchors.map((x) => String(x || '').trim()).filter(Boolean) : []
   let curVoice = String(voiceBlock || '').trim()
-  let curHints = hints.slice(0, 8)
+  let curHints = hints.slice(0, 9)
   const budget = (Number.isFinite(maxTotalChars) && maxTotalChars > 0) ? Math.floor(maxTotalChars) : 0
 
   if (!curVsBlock && !curHints.length && !curCard && !curAnchors.length && !curVoice) {
@@ -1661,6 +1679,7 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
       budget,
       truncated: false,
       droppedParts: [],
+      injectedItems: [],
       verbalizedSamplingInjected: false,
       stablePrefixChars: 0,
       dynamicDeltaChars: 0,
@@ -1718,6 +1737,13 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
     }
     if (curVoice && text.length > budget) {
       const vLines = curVoice.split('\n')
+      const protectedCap = Math.max(2, 1 + (Number(protectedVoiceLines) || 0))
+      while (vLines.length > protectedCap && text.length > budget) {
+        vLines.pop()
+        curVoice = vLines.join('\n')
+        layers = buildLayers()
+        text = layers.text
+      }
       while (vLines.length > 2 && text.length > budget) {
         vLines.pop()
         curVoice = vLines.join('\n')
@@ -1747,12 +1773,30 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
     }
   }
 
+  const injectedItems = []
+  if (curCard) injectedItems.push({ layer: 'stable', tag: '正面文風卡', detail: `${curCard.length} 字` })
+  if (curVoice) {
+    const vCount = Math.max(0, curVoice.split('\n').length - 1)
+    injectedItems.push({ layer: 'stable', tag: '多角色語言基因', detail: `${vCount} 位（在場保護 ${Math.min(vCount, Number(protectedVoiceLines) || 0)} 位）` })
+  }
+  if (curAnchors.length) injectedItems.push({ layer: 'adaptive', tag: '寫作範例輪轉', detail: `${curAnchors.length} 段` })
+  if (curVsBlock) injectedItems.push({ layer: 'dynamic', tag: 'Verbalized Sampling', detail: '思考期雙路取樣' })
+  if (Array.isArray(driftHints) && driftHints.length) injectedItems.push({ layer: 'dynamic', tag: 'EWMA 漂移回正', detail: `${driftHints.length} 項` })
+  if (Array.isArray(mirrorHints) && mirrorHints.length) injectedItems.push({ layer: 'dynamic', tag: '原句自照鏡', detail: `${mirrorHints.length} 項` })
+  if (Array.isArray(cooldownWords) && cooldownWords.length) injectedItems.push({ layer: 'dynamic', tag: '詞組／骨架冷卻', detail: cooldownWords.slice(0, 4).join('、') })
+  if (activeRecurringKeys.length) injectedItems.push({ layer: 'dynamic', tag: '句式糾偏', detail: activeRecurringKeys.join('、') })
+  if (activeStructFlags.length) injectedItems.push({ layer: 'dynamic', tag: '結構提醒', detail: activeStructFlags.join('、') })
+  if (utteranceGateActive) injectedItems.push({ layer: 'dynamic', tag: '知而不言邊界', detail: '防對白設定科普' })
+  if (povLeakActive) injectedItems.push({ layer: 'dynamic', tag: '視角與心理邊界', detail: 'ADR-0083 六通道外顯' })
+  if (pacingHint) injectedItems.push({ layer: 'dynamic', tag: pacingState === 'recovery' ? '張力緩衝波形' : '防停滯推進', detail: pacingState })
+
   return {
     text,
     chars: text.length,
     budget,
     truncated: droppedParts.length > 0,
     droppedParts,
+    injectedItems: injectedItems.slice(0, 12),
     verbalizedSamplingInjected: Boolean(curVsBlock),
     stablePrefixChars: layers.stablePrefixChars,
     dynamicDeltaChars: layers.dynamicDeltaChars,
@@ -2140,10 +2184,15 @@ export function apply(ctx) {
   }
 
   function collectExcludedCooldownTerms(cfg = {}, cardSpec = null, text = '') {
-    const terms = new Set(cardSpec?.properNouns || [])
+    const terms = new Set(expandProperNounClosure(cardSpec?.properNouns || []))
+    const voiceNames = []
     for (const vp of parseCharacterVoices(cfg.characterVoices || '')) {
-      if (vp?.name) terms.add(vp.name)
+      if (vp?.name) voiceNames.push(vp.name)
+      for (const alias of (vp?.aliases || [])) {
+        if (alias) terms.add(alias)
+      }
     }
+    for (const nm of expandProperNounClosure(voiceNames)) terms.add(nm)
     for (const r of parseCustomEntityRules(cfg.customEntityFixes || '')) {
       if (r.from) terms.add(r.from)
       if (r.to) terms.add(r.to)
@@ -2152,7 +2201,7 @@ export function apply(ctx) {
       for (const m of wl.matchAll(/[\u4e00-\u9fff]{2,6}/g)) terms.add(m[0])
     }
     if (text) {
-      for (const np of detectLikelyProperNouns(text)) terms.add(np)
+      for (const np of expandProperNounClosure(detectLikelyProperNouns(text))) terms.add(np)
     }
     return Array.from(terms)
   }
@@ -2180,6 +2229,10 @@ export function apply(ctx) {
       burstPhrases: Array.isArray(extra.burstPhrases) ? extra.burstPhrases : [],
       mirrorSnippets: extra.mirrorSnippets && typeof extra.mirrorSnippets === 'object' ? extra.mirrorSnippets : {},
       injectedHabits: Array.isArray(extra.injectedHabits) ? [...new Set(extra.injectedHabits)] : [],
+      castActivity: extra.castActivity || null,
+      voiceDriftNames: Array.isArray(extra.voiceDriftNames) ? [...new Set(extra.voiceDriftNames)] : [],
+      noveltyTokens: Array.isArray(extra.noveltyTokens) ? extra.noveltyTokens.slice(0, 40) : [],
+      tensionLevel: extra.tensionLevel || 'low',
     }
     const existing = history.findIndex(x => x.turn === turn)
     if (existing >= 0) history[existing] = entry
@@ -2333,13 +2386,26 @@ export function apply(ctx) {
             ? String(snapshots.get(`${gameId}:${lastTurn}`)?.originalRaw || '').slice(-1600)
             : ''
           const activeVoiceText = [String(input || ''), lastTurnText].filter(Boolean).join('\n')
-          const voiceBlock = formatVoiceInjectionBlock(voiceProfiles, { maxItems: 10, activeText: activeVoiceText })
+          const activeCast = computeActiveCastState(history, voiceProfiles, { currentText: activeVoiceText, ttlTurns: 4 })
+          const voiceBlock = formatVoiceInjectionBlock(voiceProfiles, {
+            maxItems: 10,
+            activeText: activeVoiceText,
+            activeCastNames: activeCast.activeNames,
+            escalatedVoiceNames: activeCast.voiceDriftEscalated,
+          })
           const verbalizedSampling = Boolean(cfg.verbalizedSampling)
           const ugMode = cfg.utteranceGate || 'adaptive'
           const recentInfoDump = history.slice(-2).some(h => (h.structuralFlags || []).includes('info_dump_dialogue'))
           const utteranceGateActive = ugMode === 'always' || (ugMode === 'adaptive' && recentInfoDump)
+          const povMode = cfg.povLeakGuard || 'adaptive'
+          const recentPovLeak = history.slice(-2).some(h => (h.structuralFlags || []).includes('pov_leak'))
+          const povLeakActive = povMode === 'always' || (povMode === 'adaptive' && recentPovLeak)
+          const pacingMode = cfg.stagnationNudge || 'adaptive'
+          const pacingRes = pacingMode === 'adaptive'
+            ? computePacingThermostat(history)
+            : { state: 'balanced', avgNovelty: null, highTensionStreak: 0, stagnantTurns: 0, hint: '' }
 
-          if (history.length < 2 && !utteranceGateActive && !styleCardText && !rotated.selected.length && !voiceBlock && !verbalizedSampling && !driftRes.hints.length) {
+          if (history.length < 2 && !utteranceGateActive && !povLeakActive && !pacingRes.hint && !styleCardText && !rotated.selected.length && !voiceBlock && !verbalizedSampling && !driftRes.hints.length) {
             if (gameId) {
               lastGenHooks.set(gameId, {
                 styleCardApplied: false,
@@ -2350,14 +2416,22 @@ export function apply(ctx) {
                 driftAligned: false,
                 driftAlignedReason: '',
                 voiceProfilesCount: 0,
+                activeCastNames: activeCast.activeNames,
+                activeCastTtls: activeCast.ttls,
+                voiceDriftEscalated: activeCast.voiceDriftEscalated,
                 verbalizedSampling: false,
                 verbalizedSamplingInjected: false,
                 utteranceGateActive: false,
+                povLeakActive: false,
+                pacingState: pacingRes.state,
+                pacingNovelty: pacingRes.avgNovelty,
+                pacingGenInjected: false,
                 preHintActive: false,
                 turnSectionChars: 0,
                 turnSectionBudget: 2200,
                 turnSectionTruncated: false,
                 turnSectionDropped: [],
+                thermostatReceipt: null,
                 stablePrefixChars: 0,
                 dynamicDeltaChars: 0,
                 cooldownWords: [],
@@ -2412,6 +2486,10 @@ export function apply(ctx) {
             structuralFlags,
             includeStyleHints,
             utteranceGateActive,
+            povLeakActive,
+            pacingHint: pacingRes.hint,
+            pacingState: pacingRes.state,
+            protectedVoiceLines: activeCast.activeNames.length,
             styleCardText,
             sampleAnchors: rotated.selected,
             voiceBlock,
@@ -2434,6 +2512,18 @@ export function apply(ctx) {
             ...(behaviorAdapt.endingMonotony ? ['ending_monotony'] : []),
           ])].filter((h) => !resolvedSet.has(h))
 
+          const thermostatReceipt = {
+            chars: builtMeta.chars,
+            budget: builtMeta.budget,
+            stablePrefixChars: builtMeta.stablePrefixChars || 0,
+            dynamicDeltaChars: builtMeta.dynamicDeltaChars || 0,
+            truncated: Boolean(builtMeta.truncated),
+            droppedParts: builtMeta.droppedParts || [],
+            injectedItems: builtMeta.injectedItems || [],
+            resolvedHabits: efficacy.resolvedHabits || [],
+            escalatedHabits: efficacy.escalatedHabits || [],
+          }
+
           if (gameId) {
             lastGenHooks.set(gameId, {
               styleCardApplied: Boolean(styleCardText),
@@ -2446,9 +2536,16 @@ export function apply(ctx) {
               driftAligned: Boolean(rotated.driftAligned),
               driftAlignedReason: rotated.driftAlignedReason || '',
               voiceProfilesCount: voiceProfiles.length,
+              activeCastNames: activeCast.activeNames,
+              activeCastTtls: activeCast.ttls,
+              voiceDriftEscalated: activeCast.voiceDriftEscalated,
               verbalizedSampling,
               verbalizedSamplingInjected: Boolean(builtMeta.verbalizedSamplingInjected),
               utteranceGateActive,
+              povLeakActive,
+              pacingState: pacingRes.state,
+              pacingNovelty: pacingRes.avgNovelty,
+              pacingGenInjected: Boolean(pacingRes.hint),
               behaviorAdaptActive: behaviorAdapt.active,
               behaviorAdaptSummary: behaviorAdapt.summary,
               preHintActive: Boolean(builtMeta.text),
@@ -2456,6 +2553,7 @@ export function apply(ctx) {
               turnSectionBudget: builtMeta.budget,
               turnSectionTruncated: builtMeta.truncated,
               turnSectionDropped: builtMeta.droppedParts,
+              thermostatReceipt,
               stablePrefixChars: builtMeta.stablePrefixChars || 0,
               dynamicDeltaChars: builtMeta.dynamicDeltaChars || 0,
               cooldownWords,
@@ -2654,6 +2752,15 @@ export function apply(ctx) {
             label: `台詞疑含設定集科普（${infoDumpAudit.count} 處，如「${infoDumpAudit.samples[0] || ''}」）`,
           })
         }
+        const povLeakAudit = (cfg.povLeakGuard && cfg.povLeakGuard !== 'off')
+          ? detectOmniscientPovLeak(scanVisible)
+          : { count: 0, samples: [] }
+        if (povLeakAudit.count > 0) {
+          violations.push({
+            key: 'pov_leak',
+            label: `疑似讀心／全知視角越權報幕（${povLeakAudit.count} 處，如「${povLeakAudit.samples[0] || ''}」）`,
+          })
+        }
         if (wholeMetaCheck.truncatedEnding) {
           violations.push({
             key: 'meta_truncated_ending',
@@ -2712,9 +2819,19 @@ export function apply(ctx) {
         const turnSceneKind = classifyAnchorScene(visible)
         const combinedStructFlags = [...(narrativeFp.flags || [])]
         if (infoDumpAudit.count > 0) combinedStructFlags.push('info_dump_dialogue')
+        if (povLeakAudit.count > 0) combinedStructFlags.push('pov_leak')
         if (rhythmAudit.oneSentenceParas?.triggered && !styleDnaOverrides.exemptTelegraph) {
           combinedStructFlags.push('telegraph_short_paras')
         }
+        const castActivity = extractTurnCastActivity(visible, voiceProfiles)
+        const voiceDriftNames = [...new Set([
+          ...(voiceAudit.tabooHits || []).map((x) => x.name),
+          ...(voiceAudit.ticsMissing || []),
+        ])].filter(Boolean)
+        const noveltyRes = extractTurnNoveltyTokens(scanVisible)
+        const tensionLevel = (narrative.suspenseEscalation || rawStyleKeys.includes('soft_suspense_escalation') || combinedStructFlags.includes('soft_suspense_escalation'))
+          ? 'high'
+          : ((turnSceneKind === 'action' || turnSceneKind === 'tension') ? 'medium' : 'low')
         const adaptNow = deriveBehavioralAdaptation([...historyBeforeTurn.slice(-2), { behavior: turnBehavior }])
         const openingMonotonyNow = adaptNow.openingMonotony
         const endingMonotonyNow = adaptNow.endingMonotony
@@ -2762,6 +2879,10 @@ export function apply(ctx) {
           burstPhrases,
           mirrorSnippets,
           injectedHabits: lastHook?.injectedHabits || [],
+          castActivity,
+          voiceDriftNames,
+          noveltyTokens: noveltyRes.tokens,
+          tensionLevel,
         })
         const recurringStyleKeys = historyRes.recurringKeys
         const cooldownWords = cfg.cooldownPool !== 'off' ? historyRes.cooldownWords : []
@@ -2773,6 +2894,10 @@ export function apply(ctx) {
           ? computeStyleDriftVector(historyAfterTurn, { styleCardText: extraStyleCard })
           : driftBeforeTurn
         const efficacyAfterTurn = evaluateInterventionEfficacy(historyAfterTurn)
+        const activeCastAfter = computeActiveCastState(historyAfterTurn, voiceProfiles, { ttlTurns: 4 })
+        const pacingAfter = (cfg.stagnationNudge && cfg.stagnationNudge !== 'off')
+          ? computePacingThermostat(historyAfterTurn)
+          : { state: 'balanced', avgNovelty: null, highTensionStreak: 0, stagnantTurns: 0, hint: '' }
 
         const protectMode = cfg.protectDialogue === false
           ? 'off'
@@ -2847,6 +2972,9 @@ export function apply(ctx) {
             voiceGenUsed: lastHook?.voiceProfilesCount || 0,
             voiceTabooHits: voiceAudit.tabooHits,
             voiceTicsMissing: voiceAudit.ticsMissing,
+            activeCastNames: activeCastAfter.activeNames,
+            activeCastTtls: activeCastAfter.ttls,
+            voiceDriftEscalated: activeCastAfter.voiceDriftEscalated,
             whitelistRuleCount: whitelistRules.length,
             whitelistMaskedChars: wlMask.maskedChars,
             dynamicImagesCount: Object.keys(skeletonCounts).length,
@@ -2905,6 +3033,15 @@ export function apply(ctx) {
             utteranceGateGenInjected: Boolean(lastHook?.utteranceGateActive),
             infoDumpCount: infoDumpAudit.count,
             infoDumpSamples: infoDumpAudit.samples || [],
+            povLeakMode: cfg.povLeakGuard || 'adaptive',
+            povLeakGenInjected: Boolean(lastHook?.povLeakActive),
+            povLeakCount: povLeakAudit.count,
+            povLeakSamples: povLeakAudit.samples || [],
+            pacingMode: cfg.stagnationNudge || 'adaptive',
+            pacingState: pacingAfter.state,
+            pacingNovelty: pacingAfter.avgNovelty,
+            pacingGenInjected: Boolean(lastHook?.pacingGenInjected),
+            thermostatReceipt: lastHook?.thermostatReceipt || null,
             cooldownMode: cfg.cooldownPool || 'inject',
             turnMicroActions: [
               ...Object.entries(microActionData.counts || {}).map(([word, count]) => ({ word, count })),
@@ -3156,7 +3293,11 @@ export function apply(ctx) {
                 ? activeProtectedEnglish
                 : protectedEnglish.slice(0, 24)
               const sysOpts = { englishPolicy, protectedEnglish: systemProtectedEnglish }
-              const guardCtx = { englishPolicy, protectedEnglish }
+              const protectedSpeakers = [...new Set([
+                ...voiceProfiles.flatMap((vp) => [vp.name, ...(vp.aliases || [])]),
+                ...(cardSpec.properNouns || []).filter((w) => typeof w === 'string' && w.length >= 2 && w.length <= 4),
+              ])].filter(Boolean)
+              const guardCtx = { englishPolicy, protectedEnglish, protectedSpeakers }
               const rewriteSystem = buildRewriteSystem(toScript, mergedStyleGuide, cfg.aestheticPrompt || 'deep', modelMeta.family, false, sysOpts)
               const rewriteSystemBatch = buildRewriteSystem(toScript, mergedStyleGuide, cfg.aestheticPrompt || 'deep', modelMeta.family, true, sysOpts)
               const injectedStockCounts = {}
@@ -4947,4 +5088,12 @@ export const __test = Object.freeze({
   isValidGoldenAnchorText,
   shouldBypassTier2ByCleanStreak,
   detectTier2MetaLeak,
+  detectOmniscientPovLeak,
+  detectNegationPolarityFlip,
+  detectSpeakerAttributionDrift,
+  expandProperNounClosure,
+  extractTurnCastActivity,
+  computeActiveCastState,
+  extractTurnNoveltyTokens,
+  computePacingThermostat,
 })

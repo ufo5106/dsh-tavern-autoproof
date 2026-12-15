@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.48.0
+
+### Feature：借鑒 Perspectra 架構設計 — 跨輪在場角色 TTL、外顯視角邊界、張力波形與可解釋恆溫器回執
+- **跨輪在場角色 TTL 追蹤與別名保護 (`lib/local-rules.mjs` / `lib/multi-turn-thermostat.mjs` / `index.mjs` / `client.js`)**：
+  - `parseCharacterVoices()` 與 `serializeCharacterVoices()` 支援選填 `別名=...`（`别名=...`），`checkVoiceConsistency()` 同步辨識角色別名說話。
+  - 新增 `extractTurnCastActivity()` 與 `computeActiveCastState()`：跨輪維護在場角色 `TTL`（預設 4 輪，偵測明確離場句式提前扣減）；就算後續輪次僅以代詞指代，仍由 `formatVoiceInjectionBlock()` 優先釘選並在 `turnSection` 預算裁減時受保護，連輪語氣漂移（忌詞／缺口癖）自動附帶單點警示。
+- **視角與心理邊界 `povLeakGuard` (`lib/local-rules.mjs` / `index.mjs` / `client.js`)**：
+  - 借鑒 `Perspectra ADR-0083`，新增純本地 0-Token `detectOmniscientPovLeak()`，偵測第三人稱「心裡暗想／一眼看穿對方盤算／只有她自己知道」等讀心越權報幕（豁免第一人稱與對白）；自適應觸發後於 `turnSection` 引導改以「神情、視線、姿態、手勢、聲線、外觀」六種可觀察線索呈現情緒。
+- **敘事張力波形與防停滯 `stagnationNudge` (`lib/multi-turn-thermostat.mjs` / `index.mjs` / `client.js`)**：
+  - 借鑒 `Perspectra story-pacing`，新增 `extractTurnNoveltyTokens()` 與 `computePacingThermostat()`：連續 2 輪高壓懸念後提醒適度日常緩衝（`recovery`），連續 4 輪同場景且實詞新穎度過低時提醒注入角色主動舉動打破水日常停滯（`stagnation`）。
+- **Tier 2 事實極性翻轉與說話人歸屬鎖 (`lib/local-rules.mjs` / `index.mjs`)**：
+  - 借鑒 `Perspectra cognition-memory`，於 `validateTier2Rewrite()` 新增 `detectNegationPolarityFlip()`（防止精簡語病時把「並不確定／並未」誤改為肯定事實，同時剝離合法 `不是A，而是B` 對舉避免誤殺）與 `detectSpeakerAttributionDrift()`（防止多角色對白改寫錯換或刪光說話人名）。
+- **專名子詞閉包與恆溫器歸因回執 (`lib/local-rules.mjs` / `index.mjs` / `client.js`)**：
+  - 借鑒 `Perspectra ADR-0088 / ADR-0090`，新增 `expandProperNounClosure()` 自動將 3 字中文人名末 2 字小名與常見姓氏稱謂納入冷卻豁免；`buildTurnConstraintHintWithMeta()` 產出 `injectedItems` 並在報告面板新增摺疊式 **`🧭 恆溫器歸因回執`**，完整公開穩態／動態字數與收斂／裁切明細。
+
 ## 1.47.2
 
 ### Fix：基於線上實戰日誌的全鏈路修復（非正文剝離、文風卡解析、冷卻精準化、對白保護與寫回重試）
