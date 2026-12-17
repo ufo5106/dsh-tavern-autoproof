@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./assets/banner.jpg" alt="澄文 · AutoProof 介绍图" width="100%" />
+</p>
+
 # 澄文-AutoProof-自适应叙事精修与去AI味引擎
 
 > **LucidProse · AutoProof (`v1.49.0`)** —— 专为 [DSH Tavern](https://github.com/flizzywine/dsh-tavern) 打造的中文互动小说／长篇角色扮演 **生成前多轮文风恒温器、纯本地 0-Token 净化、自适应并行精编与可回溯校审引擎**。
