@@ -75,6 +75,7 @@ import {
   hasGenuineImperfection,
   calcContentOverlap,
   preCleanNarrativeFillers,
+  hasGroupBubbleMarkers,
   calcAiConcentration,
   detectModelFamily,
   checkAddressConsistency,
@@ -211,6 +212,29 @@ function writeLog(entry) {
     // 忽略日誌寫入失敗，避免影響宿主執行
   }
 }
+
+export const CARD_SCOPED_SETTING_KEYS = Object.freeze([
+  'styleCardText',
+  'sampleAnchorsText',
+  'characterVoices',
+  'customEntityFixes',
+  'styleWhitelist',
+])
+
+export function stripCardScopedSettings(cfg = {}) {
+  const out = { ...(cfg && typeof cfg === 'object' ? cfg : {}) }
+  for (const k of CARD_SCOPED_SETTING_KEYS) {
+    out[k] = ''
+  }
+  return out
+}
+
+export function hasCardScopedAssets(cfg = {}) {
+  if (!cfg || typeof cfg !== 'object') return false
+  return CARD_SCOPED_SETTING_KEYS.some((k) => Boolean(String(cfg[k] || '').trim()))
+}
+
+const GROUP_DM_CONTEXT_SYMBOL = Symbol.for('dsh-tavern-group-dm.contextProvider')
 
 function hanzi(str) {
   const m = String(str ?? '').match(/[\u4e00-\u9fff]/g)
@@ -747,9 +771,34 @@ export function numberedSegments(segs, forceAll = false, activeKeys = [], option
   }
   segs.splice(0, segs.length, ...units)
 
+  // 追蹤群聊氣泡標記區段歸屬的說話角色
+  const speakerNameById = options.speakerNameById instanceof Map ? options.speakerNameById : null
+  const markerOpenRe = /^\[\[(?:group_reply|char):([^\]\r\n]+)\]\]$/i
+  const markerCloseRe = /^\[\[\/(?:group_reply|char)\]\]$/i
+  let curBubbleCharId = ''
+  for (const seg of segs) {
+    if (seg.type === 'marker') {
+      const trimmedMarker = String(seg.content || '').trim()
+      const mOpen = markerOpenRe.exec(trimmedMarker)
+      if (mOpen) curBubbleCharId = mOpen[1].trim()
+      else if (markerCloseRe.test(trimmedMarker)) curBubbleCharId = ''
+      continue
+    }
+    if (seg.type === 'text' && curBubbleCharId) {
+      seg._bubbleCharId = curBubbleCharId
+      if (speakerNameById && speakerNameById.has(curBubbleCharId)) {
+        seg._speakerName = speakerNameById.get(curBubbleCharId)
+      }
+    }
+  }
+
   const textIndexes = []
+  const nonEmptyTextIndexes = []
   for (let i = 0; i < segs.length; i++) {
-    if (segs[i].type === 'text') textIndexes.push(i)
+    if (segs[i].type === 'text') {
+      textIndexes.push(i)
+      if (segs[i].content.trim()) nonEmptyTextIndexes.push(i)
+    }
   }
 
   const wl = Array.isArray(options.whitelist) ? options.whitelist : []
@@ -782,9 +831,9 @@ export function numberedSegments(segs, forceAll = false, activeKeys = [], option
     if (!forceAll && !keys.length) continue
     seg.findings = keys
     seg.guidance = buildParagraphGuidance(keys)
-    const pos = textIndexes.indexOf(i)
-    seg.contextBefore = pos > 0 ? segs[textIndexes[pos - 1]].content.trim().slice(-180) : ''
-    seg.contextAfter = pos >= 0 && pos < textIndexes.length - 1 ? segs[textIndexes[pos + 1]].content.trim().slice(0, 180) : ''
+    const pos = nonEmptyTextIndexes.indexOf(i)
+    seg.contextBefore = pos > 0 ? segs[nonEmptyTextIndexes[pos - 1]].content.trim().slice(-180) : ''
+    seg.contextAfter = pos >= 0 && pos < nonEmptyTextIndexes.length - 1 ? segs[nonEmptyTextIndexes[pos + 1]].content.trim().slice(0, 180) : ''
     const p0Count = keys.filter(k => P0_PRIORITY_KEYS.has(k)).length
     candidates.push({ seg, index: i, score: p0Count * 10 + keys.length })
   }
@@ -2121,13 +2170,106 @@ export function apply(ctx) {
     return (await ctx.tavern.getGameSettings?.({ gameId }).catch(() => null)) || {}
   }
 
+  async function resolveGroupDmContext(gameId, rawText = '') {
+    let rawCtx = null
+    let source = 'none'
+    try {
+      const provider = globalThis[GROUP_DM_CONTEXT_SYMBOL]
+      if (typeof provider === 'function' && gameId) {
+        const res = provider(gameId)
+        if (res && typeof res === 'object') {
+          rawCtx = res
+          source = 'live-provider'
+        }
+      }
+    } catch {
+      // ignore provider errors
+    }
+
+    if (!rawCtx && gameId && typeof ctx.tavern.readOutput === 'function') {
+      try {
+        const out = await ctx.tavern.readOutput({
+          gameId,
+          plugin: 'dsh-tavern-group-dm',
+          name: 'group-context',
+        })
+        if (out?.value && typeof out.value === 'object') {
+          rawCtx = out.value
+          source = 'readOutput'
+        }
+      } catch {
+        // ignore readOutput errors
+      }
+    }
+
+    const inlineBubbles = hasGroupBubbleMarkers(rawText)
+    if (!rawCtx && inlineBubbles) {
+      return {
+        active: true,
+        outputMode: 'bubbles',
+        isBubbles: true,
+        locale: '',
+        characters: [],
+        presentNames: [],
+        allNamesAndAliases: [],
+        nameById: new Map(),
+        source: 'inline-markers',
+      }
+    }
+
+    const enabled = Boolean(rawCtx?.enabled)
+    const characters = Array.isArray(rawCtx?.characters) ? rawCtx.characters : []
+    const outputMode = rawCtx?.outputMode === 'bubbles' || inlineBubbles ? 'bubbles' : 'fused'
+    const active = enabled || inlineBubbles
+    const presentNames = []
+    const allNamesAndAliases = []
+    const nameById = new Map()
+    const pushUnique = (arr, v) => {
+      const s = String(v || '').trim()
+      if (s && !arr.includes(s)) arr.push(s)
+    }
+
+    if (active) {
+      for (const c of characters) {
+        const cid = String(c?.id || '').trim()
+        const cname = String(c?.name || '').trim()
+        const aliases = Array.isArray(c?.aliases)
+          ? c.aliases.map((a) => String(a || '').trim()).filter(Boolean)
+          : []
+        const shortLabel = aliases[0] || cname
+        if (cid && shortLabel) nameById.set(cid, shortLabel)
+        if (cname) {
+          pushUnique(allNamesAndAliases, cname)
+          if (c?.present !== false) pushUnique(presentNames, cname)
+        }
+        for (const a of aliases) {
+          pushUnique(allNamesAndAliases, a)
+          if (c?.present !== false) pushUnique(presentNames, a)
+        }
+      }
+    }
+
+    return {
+      active,
+      outputMode,
+      isBubbles: active && outputMode === 'bubbles',
+      locale: String(rawCtx?.locale || '').trim(),
+      characters: active ? characters : [],
+      presentNames,
+      allNamesAndAliases,
+      nameById,
+      source: active ? source : 'none',
+    }
+  }
+
   async function getEffectiveSettings(gameId) {
     await ensureStyleHistoryLoaded()
     const hostCfg = await readHostGameSettings(gameId)
     const base = { ...DEFAULT_SETTINGS, ...hostCfg }
     let appliedBaseline = null
     if (globalSettings) {
-      Object.assign(base, globalSettings)
+      // 全域預設只套用引擎參數，嚴禁跨卡繼承單卡專屬文風卡／範例／角色語言基因
+      Object.assign(base, stripCardScopedSettings(globalSettings))
       appliedBaseline = globalHostBaseline
     }
     if (gameId && settingsByGame.has(gameId)) {
@@ -2362,10 +2504,11 @@ export function apply(ctx) {
           const cfg = await getEffectiveSettings(gameId)
           if (cfg.enabled === false) return ''
           const history = styleHistory.get(gameId) || []
+          const groupCtx = await resolveGroupDmContext(gameId)
 
           const styleCardText = cfg.styleCardEnabled !== false ? String(cfg.styleCardText || '').trim() : ''
           const driftRes = cfg.modelFamilyAdapt !== 'off'
-            ? computeStyleDriftVector(history, { styleCardText })
+            ? computeStyleDriftVector(history, { styleCardText, isGroupChat: groupCtx.active })
             : { active: false, source: 'none', ewma: null, baseline: null, drifts: [], hints: [], isGreen: true, summary: '' }
           const efficacy = evaluateInterventionEfficacy(history)
 
@@ -2387,13 +2530,18 @@ export function apply(ctx) {
             : ''
           const activeVoiceText = [String(input || ''), lastTurnText].filter(Boolean).join('\n')
           const activeCast = computeActiveCastState(history, voiceProfiles, { currentText: activeVoiceText, ttlTurns: 4 })
+          if (groupCtx.active && groupCtx.presentNames.length > 0) {
+            for (const nm of groupCtx.presentNames) {
+              if (!activeCast.activeNames.includes(nm)) activeCast.activeNames.push(nm)
+            }
+          }
           const voiceBlock = formatVoiceInjectionBlock(voiceProfiles, {
             maxItems: 10,
             activeText: activeVoiceText,
             activeCastNames: activeCast.activeNames,
             escalatedVoiceNames: activeCast.voiceDriftEscalated,
           })
-          const verbalizedSampling = Boolean(cfg.verbalizedSampling)
+          const rawVerbalizedSampling = Boolean(cfg.verbalizedSampling)
           const ugMode = cfg.utteranceGate || 'adaptive'
           const recentInfoDump = history.slice(-2).some(h => (h.structuralFlags || []).includes('info_dump_dialogue'))
           const utteranceGateActive = ugMode === 'always' || (ugMode === 'adaptive' && recentInfoDump)
@@ -2405,7 +2553,7 @@ export function apply(ctx) {
             ? computePacingThermostat(history)
             : { state: 'balanced', avgNovelty: null, highTensionStreak: 0, stagnantTurns: 0, hint: '' }
 
-          if (history.length < 2 && !utteranceGateActive && !povLeakActive && !pacingRes.hint && !styleCardText && !rotated.selected.length && !voiceBlock && !verbalizedSampling && !driftRes.hints.length) {
+          if (history.length < 2 && !utteranceGateActive && !povLeakActive && !pacingRes.hint && !styleCardText && !rotated.selected.length && !voiceBlock && !rawVerbalizedSampling && !driftRes.hints.length) {
             if (gameId) {
               lastGenHooks.set(gameId, {
                 styleCardApplied: false,
@@ -2460,7 +2608,10 @@ export function apply(ctx) {
           let burstCooldown = []
           if (cfg.cooldownPool === 'inject' && history.length >= 2) {
             const cardSpecHook = await getCardSpec(gameId).catch(() => null)
-            const excludeHook = collectExcludedCooldownTerms(cfg, cardSpecHook)
+            const excludeHook = [...new Set([
+              ...collectExcludedCooldownTerms(cfg, cardSpecHook),
+              ...(groupCtx.allNamesAndAliases || []),
+            ])]
             const skelCd = computeDecayedCooldown(history, { decay: 0.72, excludeTerms: excludeHook, limit: 5 })
             burstCooldown = history.length >= 3
               ? computeCrossTurnBurstCooldown(history, { excludeTerms: excludeHook, minTurns: 3, limit: 3 })
@@ -2475,6 +2626,12 @@ export function apply(ctx) {
           if (cfg.narrativeSteering === 'inject' && history.length >= 2) {
             structuralFlags = pickRecurringStructuralFlags(history)
           }
+          if (groupCtx.isBubbles) {
+            structuralFlags = structuralFlags.filter((f) => f !== 'telegraph_short_paras')
+          }
+          const verbalizedSampling = groupCtx.isBubbles
+            ? (rawVerbalizedSampling && (recurring.length > 0 || structuralFlags.length > 0))
+            : rawVerbalizedSampling
 
           const behaviorAdapt = cfg.modelFamilyAdapt !== 'off'
             ? deriveBehavioralAdaptation(history)
@@ -2640,12 +2797,15 @@ export function apply(ctx) {
 
         const mode = cfg.mode || 'standard'
         const windowSize = cfg.historyWindow || 8
-        const [cardSpec, prefBgModel] = await Promise.all([
+        const [cardSpec, prefBgModel, groupCtx] = await Promise.all([
           getCardSpec(gameId),
           resolveProofModel(gameId, cfg),
+          resolveGroupDmContext(gameId, currentRaw),
         ])
         const scriptMode = cfg.script || 'auto'
-        const toScript = scriptMode === 'simp' ? 'simp' : (scriptMode === 'trad' ? 'trad' : cardSpec.script)
+        const toScript = scriptMode === 'simp'
+          ? 'simp'
+          : (scriptMode === 'trad' ? 'trad' : (groupCtx.active && groupCtx.locale === 'zh-TW' ? 'trad' : cardSpec.script))
         const modelMeta = detectModelFamily(prefBgModel?.model || '')
         const historyBeforeTurn = (styleHistory.get(gameId) || []).filter(h => Number(h.turn) < Number(turn))
         const behaviorAdapt = (cfg.modelFamilyAdapt !== 'off')
@@ -2720,7 +2880,7 @@ export function apply(ctx) {
 
         // 純本地網文 AI 模板詞密度 & 節奏／升華尾句／六感／碎句／稀釋平衡體檢（0 Token）
         const lexiconAudit = scanWebNovelAiTells(scanVisible, cfg.aiLexiconLevel || 'balanced')
-        const rhythmAudit = analyzeLocalNovelHealth(scanVisible, cfg.localRhythmAudit || 'full')
+        const rhythmAudit = analyzeLocalNovelHealth(currentRaw, cfg.localRhythmAudit || 'full', { isGroupBubbles: groupCtx.isBubbles })
         if (lexiconAudit.triggered && cfg.aiLexiconLevel !== 'off') {
           for (const w of lexiconAudit.warnings) {
             violations.push({ key: 'local_webnovel_lexicon', label: w })
@@ -2733,7 +2893,10 @@ export function apply(ctx) {
           }
         }
 
-        const excludedCooldownTerms = collectExcludedCooldownTerms(cfg, cardSpec, visible)
+        const excludedCooldownTerms = [...new Set([
+          ...collectExcludedCooldownTerms(cfg, cardSpec, visible),
+          ...(groupCtx.allNamesAndAliases || []),
+        ])]
         const microActionData = (cfg.cooldownPool && cfg.cooldownPool !== 'off')
           ? extractTurnMicroActions(scanVisible)
           : { counts: {}, topPhrases: [] }
@@ -2741,7 +2904,7 @@ export function apply(ctx) {
           ? extractRhetoricalSkeletons(scanVisible, { minCount: 1, limit: 8, excludeTerms: excludedCooldownTerms })
           : {}
         const narrativeFp = (cfg.narrativeSteering && cfg.narrativeSteering !== 'off')
-          ? analyzeTurnNarrativeFingerprint(scanVisible)
+          ? analyzeTurnNarrativeFingerprint(currentRaw, { isGroupBubbles: groupCtx.isBubbles })
           : { flags: [] }
         const infoDumpAudit = (cfg.utteranceGate && cfg.utteranceGate !== 'off')
           ? detectInfoDumpDialogue(scanVisible)
@@ -2823,7 +2986,7 @@ export function apply(ctx) {
         if (rhythmAudit.oneSentenceParas?.triggered && !styleDnaOverrides.exemptTelegraph) {
           combinedStructFlags.push('telegraph_short_paras')
         }
-        const castActivity = extractTurnCastActivity(visible, voiceProfiles)
+        const castActivity = extractTurnCastActivity(currentRaw, voiceProfiles, { groupCast: groupCtx.characters })
         const voiceDriftNames = [...new Set([
           ...(voiceAudit.tabooHits || []).map((x) => x.name),
           ...(voiceAudit.ticsMissing || []),
@@ -2862,7 +3025,7 @@ export function apply(ctx) {
         })
         const lastHook = lastGenHooks.get(gameId) || null
         const driftBeforeTurn = cfg.modelFamilyAdapt !== 'off'
-          ? computeStyleDriftVector(historyBeforeTurn, { styleCardText: extraStyleCard })
+          ? computeStyleDriftVector(historyBeforeTurn, { styleCardText: extraStyleCard, isGroupChat: groupCtx.active })
           : { active: false, source: 'none', ewma: null, baseline: null, drifts: [], hints: [], isGreen: true, summary: '' }
         const efficacyBeforeTurn = evaluateInterventionEfficacy(historyBeforeTurn)
 
@@ -2888,13 +3051,22 @@ export function apply(ctx) {
         const cooldownWords = cfg.cooldownPool !== 'off' ? historyRes.cooldownWords : []
         const burstCooldown = cfg.cooldownPool !== 'off' ? (historyRes.burstCooldown || []) : []
         const motifCooldown = cfg.cooldownPool !== 'off' ? historyRes.motifCooldown : []
-        const structuralRecurring = cfg.narrativeSteering !== 'off' ? historyRes.structuralRecurring : []
+        const structuralRecurring = cfg.narrativeSteering !== 'off'
+          ? (groupCtx.isBubbles
+            ? historyRes.structuralRecurring.filter((f) => f !== 'telegraph_short_paras')
+            : historyRes.structuralRecurring)
+          : []
         const historyAfterTurn = styleHistory.get(gameId) || []
         const driftAfterTurn = cfg.modelFamilyAdapt !== 'off'
-          ? computeStyleDriftVector(historyAfterTurn, { styleCardText: extraStyleCard })
+          ? computeStyleDriftVector(historyAfterTurn, { styleCardText: extraStyleCard, isGroupChat: groupCtx.active })
           : driftBeforeTurn
         const efficacyAfterTurn = evaluateInterventionEfficacy(historyAfterTurn)
         const activeCastAfter = computeActiveCastState(historyAfterTurn, voiceProfiles, { ttlTurns: 4 })
+        if (groupCtx.active && groupCtx.presentNames.length > 0) {
+          for (const nm of groupCtx.presentNames) {
+            if (!activeCastAfter.activeNames.includes(nm)) activeCastAfter.activeNames.push(nm)
+          }
+        }
         const pacingAfter = (cfg.stagnationNudge && cfg.stagnationNudge !== 'off')
           ? computePacingThermostat(historyAfterTurn)
           : { state: 'balanced', avgNovelty: null, highTensionStreak: 0, stagnantTurns: 0, hint: '' }
@@ -3060,6 +3232,8 @@ export function apply(ctx) {
             hallucinationGuard: cfg.hallucinationGuard || 'strict',
             englishPolicy,
             cardEnglishNameCount: (cardSpec.englishNames || []).length,
+            groupDmMode: groupCtx.active ? groupCtx.outputMode : 'off',
+            groupDmSource: groupCtx.source || 'none',
           },
           violations,
           limits,
@@ -3145,6 +3319,7 @@ export function apply(ctx) {
             lexiconLevel: lexiconNeedsRewrite ? (cfg.aiLexiconLevel || 'balanced') : 'off',
             englishPolicy,
             protectedEnglish,
+            speakerNameById: groupCtx.nameById,
           })
 
           report.candidateSegments = allNumbered.length
@@ -3295,6 +3470,7 @@ export function apply(ctx) {
               const sysOpts = { englishPolicy, protectedEnglish: systemProtectedEnglish }
               const protectedSpeakers = [...new Set([
                 ...voiceProfiles.flatMap((vp) => [vp.name, ...(vp.aliases || [])]),
+                ...(groupCtx.allNamesAndAliases || []),
                 ...(cardSpec.properNouns || []).filter((w) => typeof w === 'string' && w.length >= 2 && w.length <= 4),
               ])].filter(Boolean)
               const guardCtx = { englishPolicy, protectedEnglish, protectedSpeakers }
@@ -3319,8 +3495,12 @@ export function apply(ctx) {
                 const fbHintText = seg._fallbackHint
                   ? `【單段重修提醒】前次批次未通過（${seg._fallbackHint}），請務必針對上述定位與規則實質修改，嚴禁照抄原文或違規。`
                   : ''
+                const speakerHint = seg._speakerName
+                  ? `【當前氣泡說話角色】${seg._speakerName}（請維持該角色獨立口吻與立場，勿與其他角色混聲）`
+                  : ''
                 const prompt = [
                   `【校對模式】${mode}`,
+                  speakerHint,
                   '【本段命中類型】' + (findings.join('、') || '局部校對'),
                   locatedSpans.length
                     ? `【精準定位命中（以下片段均為確診 AI 腔或冗餘動作，必須實質改寫，不可原句照抄）】\n- ${locatedSpans.join('\n- ')}`
@@ -3674,6 +3854,7 @@ export function apply(ctx) {
                   }
                   const marker = useSentinel ? `<<<SEG_${seg.num}>>>` : `[${seg.num}]`
                   const metaBits = [
+                    seg._speakerName ? `說話角色=${seg._speakerName}` : '',
                     `命中=${findings.join('、') || '局部校對'}`,
                     located.length ? `定位=${located.join('；')}` : '',
                     seg.guidance ? `要求=${seg.guidance}` : '',
@@ -4308,6 +4489,7 @@ export function apply(ctx) {
           llmCalls: report.tier2.timing?.llmCalls || 0,
           batchProfile: report.tier2.timing?.batchProfile || '',
           recurring: recurringStyleKeys,
+          groupDmMode: groupCtx.active ? groupCtx.outputMode : 'off',
         })
         return report
       } finally {
@@ -4623,21 +4805,31 @@ export function apply(ctx) {
     }
 
     if (scope === 'global') {
-      globalSettings = normalized
+      globalSettings = stripCardScopedSettings(normalized)
       globalHostBaseline = hostSnap
-      // 清除目前角色卡的舊覆寫，讓本角色卡立即繼承剛儲存的全域預設（避免畫面彈回舊值）
-      if (gameId) {
-        settingsByGame.delete(gameId)
-        hostBaselineByGame.delete(gameId)
+      if (hasCardScopedAssets(normalized) && (gameId || cardKey)) {
+        // 保留本卡專屬的文風卡／範例／角色語言基因於本卡覆寫，不污染其他角色卡或群聊
+        if (gameId) {
+          settingsByGame.set(gameId, normalized)
+          if (hostSnap) hostBaselineByGame.set(gameId, hostSnap)
+          else hostBaselineByGame.delete(gameId)
+        }
+        if (cardKey) settingsByCard.set(cardKey, normalized)
+      } else {
+        // 清除目前角色卡的舊覆寫，讓本角色卡立即繼承剛儲存的全域預設（避免畫面彈回舊值）
+        if (gameId) {
+          settingsByGame.delete(gameId)
+          hostBaselineByGame.delete(gameId)
+        }
+        if (cardKey) settingsByCard.delete(cardKey)
       }
-      if (cardKey) settingsByCard.delete(cardKey)
     } else if (gameId) {
       settingsByGame.set(gameId, normalized)
       if (hostSnap) hostBaselineByGame.set(gameId, hostSnap)
       else hostBaselineByGame.delete(gameId)
       if (cardKey) settingsByCard.set(cardKey, normalized)
     } else {
-      globalSettings = normalized
+      globalSettings = stripCardScopedSettings(normalized)
       globalHostBaseline = hostSnap
     }
     try {
@@ -5096,4 +5288,8 @@ export const __test = Object.freeze({
   computeActiveCastState,
   extractTurnNoveltyTokens,
   computePacingThermostat,
+  CARD_SCOPED_SETTING_KEYS,
+  stripCardScopedSettings,
+  hasCardScopedAssets,
+  hasGroupBubbleMarkers,
 })

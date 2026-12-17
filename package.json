@@ -1,7 +1,7 @@
 {
   "name": "dsh-tavern-autoproof",
-  "version": "1.48.0",
-  "description": "澄文-AutoProof-自適應敘事精修與去AI味引擎（v1.48.0：借鑒 Perspectra — 跨輪在場角色TTL與別名保護、ADR-0083 六通道外顯視角邊界、敘事張力波形與防停滯、Tier 2 事實極性／說話人歸屬鎖、專名子詞閉包與恆溫器歸因回執）",
+  "version": "1.49.0",
+  "description": "澄文-AutoProof-自適應敘事精修與去AI味引擎（v1.49.0：群聊劇場 Group-DM 深度適配 — 氣泡標記與非正文標籤全鏈路保護、全域設定與單卡資產隔離、跨插件在場角色感知、群聊分泡節奏與同構校準、高頻簡轉繁詞組補全）",
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.mjs"

@@ -1511,7 +1511,7 @@ window.__ModuleLoader__.load({
           if (res?.storage) setStorageInfo(res.storage)
           setStatusMsg(
             scope === 'global'
-              ? '✓ 已設為全域預設（所有角色卡共用）'
+              ? '✓ 已設為全域預設（引擎參數全域共用；文風卡／範例／角色基因保留於本卡）'
               : `✓ 已儲存至本角色卡${res?.savedCardName ? `（${res.savedCardName}）` : ''}`
           )
         } catch (e) {

@@ -4431,3 +4431,269 @@ test('v1.48.0 Perspectra 借鑑升級：跨輪在場 TTL、六通道外顯邊界
   assert.ok(nextInject.includes('六種外部可觀察線索'))
   dispose()
 })
+
+test('群聊劇場（dsh-tavern-group-dm）全鏈路適配：氣泡標記／非正文標籤保護、globalSettings 隔離、節奏不誤報、跨插件角色鎖與繁簡詞組', async () => {
+  // 1. [[group_reply:...]] / [[char:...]] / <acg_think> / <IzumiEdit> 保護區切分、inline 與中文角色名保護、零正文變動不寫回
+  const groupRaw = [
+    '<acg_think>',
+    '<!-- 阮氏垂：直率 -->',
+    'NPC名称: 阮氏垂(直率+天然疯)',
+    '</acg_think>',
+    '',
+    '雨點敲着鐵皮棚檐，店里飄出檸檬草的香氣。',
+    '',
+    '[[group_reply:f0b113c4]]',
+    '垂把耳邊的卷发往耳后壓了壓，笑得有點野。',
+    '「哥，放輕松——巷子里都聽得見。」',
+    '[[/group_reply]]',
+    '',
+    '[[group_reply:范氏玉]]「手表先收着，別在按摩间里搞丢了。」[[/group_reply]]',
+    '',
+    '<IzumiEdit>',
+    '新建 时间线整理',
+    '- 第一天：初遇三人，尚未消费。',
+    '</IzumiEdit>',
+  ].join('\n')
+
+  const parts = editableParts(groupRaw)
+  assert.ok(parts.some((p) => p.kind === 'meta' && p.text.includes('<acg_think>')))
+  assert.ok(parts.some((p) => p.kind === 'meta' && p.text.includes('<IzumiEdit>')))
+  assert.equal(parts.filter((p) => p.kind === 'marker').length, 4)
+
+  const offGroup = runOfflineProof(groupRaw, { mode: 'standard', toScript: 'trad' })
+  assert.equal(offGroup.edited, true)
+  assert.equal(diffProtected(groupRaw, offGroup.finalText), '')
+  // 確認 <acg_think> 與 <IzumiEdit> 內簡體字完全未被修改
+  assert.ok(offGroup.finalText.includes('NPC名称: 阮氏垂(直率+天然疯)'))
+  assert.ok(offGroup.finalText.includes('新建 时间线整理'))
+  // 確認中文氣泡標記 [[group_reply:范氏玉]] 未被破壞，但正文新詞組均已正確轉繁
+  assert.ok(offGroup.finalText.includes('[[group_reply:范氏玉]]'))
+  assert.ok(offGroup.finalText.includes('敲著鐵皮棚檐'))
+  assert.ok(offGroup.finalText.includes('店裡飄出'))
+  assert.ok(offGroup.finalText.includes('捲髮往耳後壓了壓'))
+  assert.ok(offGroup.finalText.includes('放輕鬆'))
+  assert.ok(offGroup.finalText.includes('巷子裡都聽得見'))
+  assert.ok(offGroup.finalText.includes('手錶先收著'))
+  assert.ok(offGroup.finalText.includes('按摩間裡'))
+
+  // 模擬若只改掉標記時，rebuildKeepingProtected 可精準救回
+  const strippedByLlm = offGroup.finalText.replace('[[group_reply:f0b113c4]]', '').replace('[[/group_reply]]', '')
+  assert.ok(diffProtected(groupRaw, strippedByLlm).length > 0)
+  const rebuilt = rebuildKeepingProtected(groupRaw, offGroup.finalText)
+  assert.equal(diffProtected(groupRaw, rebuilt), '')
+
+  // 若僅 <IzumiEdit> 有簡體，正文全繁且無問題，runOfflineProof 不得觸發編輯
+  const onlyIzumiSimp = [
+    '雨點敲著屋簷，他端起熱茶喝了一口。',
+    '<IzumiEdit>',
+    '新建 时间线整理',
+    '- 第一天：到达现场。',
+    '</IzumiEdit>',
+  ].join('\n')
+  const offOnlyIzumi = runOfflineProof(onlyIzumiSimp, { mode: 'standard', toScript: 'trad' })
+  assert.equal(offOnlyIzumi.edited, false)
+  assert.equal(offOnlyIzumi.finalText, onlyIzumiSimp)
+
+  // 2. 非正文與群聊氣泡節奏體檢：不把 <acg_think>/<IzumiEdit>/[[group_reply]] 計為一句一段，且不跨氣泡誤判同構
+  const bubbleHeavy = [
+    '<acg_think>\nNPC名称: A\nNPC名称: B\n</acg_think>',
+    '雨點落下。',
+    '[[group_reply:a1]]',
+    '「嗨。」',
+    '她抬手撥開額前碎髮，望向巷口。',
+    '「怎麼這麼晚？」',
+    '[[/group_reply]]',
+    '[[group_reply:a2]]',
+    '他站在棚下點起香菸，看了一眼錶。',
+    '「剛下班。」',
+    '她靠在門框邊笑了一聲。',
+    '「進來坐。」',
+    '[[/group_reply]]',
+    '[[group_reply:a3]]',
+    '她把茶壺放到木桌上，替客人倒滿熱茶。',
+    '「外頭冷。」',
+    '她拿起毛巾擦了擦手。',
+    '「先喝口茶。」',
+    '[[/group_reply]]',
+    '<IzumiEdit>\n- 條目一\n- 條目二\n- 條目三\n- 條目四\n</IzumiEdit>',
+  ].join('\n\n')
+  const healthBubbles = __test.analyzeLocalNovelHealth(bubbleHeavy, 'full')
+  assert.equal(Boolean(healthBubbles.oneSentenceParas?.triggered), false)
+  assert.equal(healthBubbles.warnings.some((w) => /一句一段/.test(w)), false)
+  // 若未按氣泡切分，a1 尾句與 a2 首句、a2 尾句等會跨氣泡構成同構；按氣泡切分後應為 0
+  assert.equal(healthBubbles.isomorphic.pairCount, 0)
+
+  // 3. numberedSegments 氣泡說話角色追蹤與 contextBefore/contextAfter 跳過標記行
+  const segsForSpeaker = splitSegments([
+    '巷口飄著雨霧，檸檬草的香氣漫出門縫。',
+    '[[group_reply:f0b113c4]]',
+    '她把茶杯重重擱在桌上，不是因為生氣，而是故意在嚇唬眼前這個外地客人。',
+    '[[/group_reply]]',
+    '店裡頓時安靜下來。',
+  ].join('\n\n'))
+  const speakerMap = new Map([['f0b113c4', '阮氏垂']])
+  const targets = numberedSegments(segsForSpeaker, false, ['paired_reversal'], { speakerNameById: speakerMap })
+  assert.equal(targets.length, 1)
+  assert.equal(targets[0]._bubbleCharId, 'f0b113c4')
+  assert.equal(targets[0]._speakerName, '阮氏垂')
+  assert.equal(targets[0].contextBefore, '巷口飄著雨霧，檸檬草的香氣漫出門縫。')
+  assert.equal(targets[0].contextAfter, '店裡頓時安靜下來。')
+
+  // 4. globalSettings 隔離與跨插件 group-context 讀取 + Tier 2 氣泡說話人保護與提示詞注入
+  let savedPluginData = null
+  const handlers = new Map()
+  let turnSec = null
+  const llmPrompts = []
+  let curCard = { name: '魔法科高中的劣等生·大世界', description: '司波達也與深雪。' }
+  let curGameId = 'g-mahouka'
+  let curTurnText = '[[group_reply:f0b113c4]]\n垂看著窗外的雨，不是因為擔心船隻，而是算準了客人會走進來。\n[[/group_reply]]'
+
+  const GROUP_SYM = Symbol.for('dsh-tavern-group-dm.contextProvider')
+  const prevSym = globalThis[GROUP_SYM]
+  globalThis[GROUP_SYM] = (gid) => gid === 'g-group-1' ? {
+    version: 1,
+    enabled: true,
+    outputMode: 'bubbles',
+    locale: 'zh-TW',
+    characters: [
+      { id: 'f0b113c4', name: '越南情事之阮氏垂', aliases: ['阮氏垂', '垂'], present: true },
+      { id: '11003747', name: '越南情事之范氏玉', aliases: ['范氏玉', '玉'], present: false },
+    ],
+  } : null
+
+  try {
+    const dispose = apply({
+      _disableLog: true,
+      llm: {
+        async prepareCall() {
+          return {
+            config: {},
+            async *stream(req) {
+              const msgTexts = (Array.isArray(req?.messages) ? req.messages : []).map((m) => (
+                Array.isArray(m?.content)
+                  ? m.content.map((b) => b?.text || '').join('')
+                  : String(m?.content || '')
+              ))
+              llmPrompts.push([req?.system || '', ...msgTexts].join('\n'))
+              yield { type: 'text-delta', text: '垂看著窗外的雨，心裡早就算準了客人會進門躲雨。' }
+            },
+          }
+        },
+      },
+      tavern: {
+        apiVersion: 11,
+        gameSettings() {},
+        turnSection(def) { turnSec = def },
+        onTurnSettled() {},
+        onTimelineChanged() {},
+        onGameRemoved() {},
+        handle(name, fn) { handlers.set(name, fn) },
+        async readPluginData() { return savedPluginData },
+        async savePluginData({ data }) { savedPluginData = structuredClone(data) },
+        async getGameSettings() { return { enabled: true, tier2: true, mode: 'standard' } },
+        async getCard() { return curCard },
+        async getTurnState() { return { turn: 2, textVersion: 'v1' } },
+        async getTurn({ turn }) { return { turn, textVersion: 'v1', rawText: curTurnText } },
+        async readTurnData() { return null },
+        async saveTurnData() {},
+        async editTurn({ text }) { curTurnText = text; return { textVersion: 'v2', text } },
+        async backgroundModel() { return { provider: 'mock', model: 'mock-flash' } },
+      },
+    })
+
+    // 在《魔法科》卡儲存 styleCardText / characterVoices 為 scope='global'
+    const saveRes = await handlers.get('dsh-tavern-autoproof/save-settings')({
+      gameId: 'g-mahouka',
+      scope: 'global',
+      settings: {
+        enabled: true,
+        mode: 'aggressive',
+        tier2: true,
+        styleCardText: '魔法科專用文風基準。',
+        sampleAnchorsText: '[日常過場] 司波達也啟動了 CAD。\n---\n[對白交鋒] 「哥哥大人。」深雪點頭。',
+        characterVoices: '達也｜口癖：……這樣啊｜絕不說：咆哮',
+      },
+    })
+    assert.equal(saveRes.ok, true)
+    assert.equal(savedPluginData.globalSettings.mode, 'aggressive')
+    // globalSettings 不得保存單卡資產
+    assert.equal(savedPluginData.globalSettings.styleCardText, '')
+    assert.equal(savedPluginData.globalSettings.sampleAnchorsText, '')
+    assert.equal(savedPluginData.globalSettings.characterVoices, '')
+    // 來源卡自己的 settingsByCard 應完整保留
+    assert.equal(savedPluginData.settingsByCard['name:魔法科高中的劣等生·大世界'].styleCardText, '魔法科專用文風基準。')
+
+    // 切換到群聊空白舞台卡：不得繼承魔法科文風卡／範例／角色基因，但應繼承全域 mode='aggressive'
+    curGameId = 'g-group-1'
+    curCard = { name: '群聊劇場 · 空白 DM 舞台', description: '中立空白舞台。' }
+    const groupSettingsRes = await handlers.get('dsh-tavern-autoproof/get-settings')({ gameId: curGameId })
+    assert.equal(groupSettingsRes.settings.mode, 'aggressive')
+    assert.equal(groupSettingsRes.settings.styleCardText, '')
+    assert.equal(groupSettingsRes.settings.sampleAnchorsText, '')
+    assert.equal(groupSettingsRes.settings.characterVoices, '')
+
+    // turnSection 應注入群聊在場角色（從 live provider 取得），且不包含達也/深雪
+    const hookText = await turnSec.text({ gameId: curGameId, input: '下雨了' })
+    assert.equal(hookText.includes('司波達也'), false)
+    assert.equal(hookText.includes('魔法科專用文風基準'), false)
+
+    // proofTurn 應識別群聊模式、把 阮氏垂／垂 放進 activeCastNames、保護 [[group_reply:...]] 並注入氣泡說話人提示給 Tier 2
+    const rpt = await handlers.get('dsh-tavern-autoproof/proof')({ gameId: curGameId, turn: 2 })
+    assert.equal(rpt.features.groupDmMode, 'bubbles')
+    assert.equal(rpt.features.groupDmSource, 'live-provider')
+    assert.ok(rpt.features.activeCastNames.includes('越南情事之阮氏垂'))
+    assert.ok(rpt.features.activeCastNames.includes('垂'))
+    assert.equal(rpt.writeOk, true)
+    assert.ok(curTurnText.includes('[[group_reply:f0b113c4]]'))
+    assert.ok(curTurnText.includes('[[/group_reply]]'))
+    assert.ok(llmPrompts.some((p) => p.includes('【當前氣泡說話角色】阮氏垂')))
+
+    // 5. 驗證當 live provider 不存在時，可從官方 readOutput('dsh-tavern-group-dm', 'group-context') 回讀群聊陣容
+    delete globalThis[GROUP_SYM]
+    let readOutputHits = 0
+    const handlers2 = new Map()
+    const dispose2 = apply({
+      _disableLog: true,
+      tavern: {
+        apiVersion: 11,
+        gameSettings() {},
+        turnSection() {},
+        onTurnSettled() {},
+        onTimelineChanged() {},
+        onGameRemoved() {},
+        handle(name, fn) { handlers2.set(name, fn) },
+        async getGameSettings() { return { enabled: true, tier2: false, mode: 'standard' } },
+        async getCard() { return { name: '群聊劇場 · 空白 DM 舞台', description: '中立空白舞台。' } },
+        async getTurnState() { return { turn: 3, textVersion: 'v1' } },
+        async getTurn({ turn }) { return { turn, textVersion: 'v1', rawText: '[[group_reply:11003747]]「先喝口熱茶。」[[/group_reply]]' } },
+        async readTurnData() { return null },
+        async saveTurnData() {},
+        async readOutput({ plugin, name }) {
+          if (plugin === 'dsh-tavern-group-dm' && name === 'group-context') {
+            readOutputHits += 1
+            return {
+              value: {
+                version: 1,
+                enabled: true,
+                outputMode: 'bubbles',
+                locale: 'zh-TW',
+                characters: [{ id: '11003747', name: '越南情事之范氏玉', aliases: ['范氏玉', '玉'], present: true }],
+              },
+            }
+          }
+          return null
+        },
+      },
+    })
+    const rptReadOut = await handlers2.get('dsh-tavern-autoproof/proof')({ gameId: 'g-group-ro', turn: 3 })
+    assert.ok(readOutputHits >= 1)
+    assert.equal(rptReadOut.features.groupDmSource, 'readOutput')
+    assert.ok(rptReadOut.features.activeCastNames.includes('越南情事之范氏玉'))
+    dispose2()
+
+    dispose()
+  } finally {
+    if (prevSym === undefined) delete globalThis[GROUP_SYM]
+    else globalThis[GROUP_SYM] = prevSym
+  }
+})

@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.49.0
+
+### Feature & Fix：群聊劇場（Group-DM）深度適配、非正文／氣泡標記保護與全域單卡隔離
+- **氣泡標記與非正文區塊全鏈路保護 (`lib/html-protect.mjs` / `index.mjs`)**：
+  - 新增 `NON_NARRATIVE_PROTECTED_TAGS`（含 `<acg_think>`、`<izumiedit>`、`<memory_edit>`、`<mvu>` 等思考與變數編輯標籤），自動包裝為 `meta` 不可變保護區塊，防止簡繁轉換或本地／LLM 校對竄改後台狀態區塊。
+  - 新增 `splitPluginMarkers()` 將群聊氣泡標記 `[[group_reply:...]]` 與 `[[char:...]]` 包裝為獨立 `marker` 保護區塊，完整接入 `diffProtected()` 與 `rebuildKeepingProtected()`，保證寫回後氣泡分割與角色歸屬標籤零損壞。
+- **全域設定與單卡文風資產隔離 (`index.mjs` / `client.js`)**：
+  - 定義 `CARD_SCOPED_SETTING_KEYS`（`styleCardText`、`sampleAnchorsText`、`characterVoices`、`properNouns`、`whitelist` 等），嚴格禁止寫入或讀取自 `globalSettings`。
+  - 當用戶以 `scope: 'global'` 儲存設定時，後端與前端自動將單卡專屬文風與角色基因資產保留回來源卡 `settingsByCard`／`settingsByGame`，杜絕跨世界觀／跨角色卡串染。
+- **群聊劇場（`dsh-tavern-group-dm`）跨插件上下文與說話人感知 (`index.mjs` / `lib/multi-turn-thermostat.mjs`)**：
+  - 新增 `resolveGroupDmContext()` 三層回退讀取策略：`live-provider`（記憶體即時提供者）→ `readOutput('group-context')`（跨插件發布快照）→ 內聯氣泡標記掃描。
+  - Tier 2 `numberedSegments` 與系統提示詞自動注入各氣泡說話人標籤，並打通 `extractTurnCastActivity()` 解析群聊標記與 `groupCast` 清單，讓跨輪角色鎖與語言基因準確套用至對應氣泡角色。
+- **群聊分泡健康度與同構誤報修正 (`lib/local-rules.mjs` / `lib/multi-turn-thermostat.mjs`)**：
+  - `stripNonNarrativeBlocks()` 補齊 `<acg_think>` 等非正文標籤剝離；`analyzeLocalNovelHealth()` 與 `computeStyleDriftVector()` 辨識 `isGroupChat` 多氣泡結構，豁免氣泡內部短段的電報體誤報，並改為僅在單一氣泡內部計算 `calcSentenceIsomorphism()`。
+- **高頻繁簡詞組補全 (`lib/char-fixes.mjs`)**：
+  - 補全「以后→以後」「以后再」「以后还」「里头→裡頭」「发觉→發覺」「发声→發聲」「发问→發問」等安全上下文簡轉繁映射。
+
 ## 1.48.0
 
 ### Feature：借鑒 Perspectra 架構設計 — 跨輪在場角色 TTL、外顯視角邊界、張力波形與可解釋恆溫器回執
