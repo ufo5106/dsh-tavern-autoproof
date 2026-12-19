@@ -3291,7 +3291,7 @@ window.__ModuleLoader__.load({
         if ((report.tier2?.nsfwIsolated || 0) > 0) pills.push(`NSFW隔離單送 ${report.tier2.nsfwIsolated}段`)
         if ((f?.metaLeakRemovedCount || 0) > 0) pills.push(`清理殘留 ${f.metaLeakRemovedCount}`)
         if (report.reverted) pills.push('已還原鎖定')
-        else if (report.canUndo) pills.push('可一鍵還原')
+        else if (report.canUndo) pills.push(report.sessionOnlyUndo ? '僅本次會話可還原' : '可一鍵還原')
 
         return h(
           'div',
@@ -3673,7 +3673,7 @@ window.__ModuleLoader__.load({
                       color: 'var(--ap-warn)',
                     },
                   },
-                  undoBusy ? '還原中…' : '↩ 一鍵還原原文'
+                  undoBusy ? '還原中…' : (report.sessionOnlyUndo ? '↩ 還原原文（僅本次會話）' : '↩ 一鍵還原原文')
                 )
               : null,
             h(

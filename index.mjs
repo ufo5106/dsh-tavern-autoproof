@@ -140,6 +140,7 @@ import {
 } from './lib/html-protect.mjs'
 import {
   callHostModel,
+  combineSignals,
 } from './lib/llm-client.mjs'
 import {
   resolveBatchProfile,
@@ -801,6 +802,17 @@ export function numberedSegments(segs, forceAll = false, activeKeys = [], option
     }
   }
 
+  // 先對全部非空段落（含未命中改寫規則的段落）以完整段落做 NSFW 分類，再構造鄰段上下文
+  const nsfwRouting = options.nsfwRouting || 'send_all'
+  const blockNsfw = nsfwRouting === 'bypass_local' || nsfwRouting === 'local_only'
+  for (const idx of nonEmptyTextIndexes) {
+    const s = segs[idx]
+    const fullNsfw = isSensitiveNsfwSegment(s.content)
+      || (typeof s._origContent === 'string' && isSensitiveNsfwSegment(s._origContent))
+    s._isNsfw = fullNsfw
+    s._sendable = !blockNsfw || !fullNsfw
+  }
+
   const wl = Array.isArray(options.whitelist) ? options.whitelist : []
   const lexiconLevel = options.lexiconLevel || 'off'
   const softWinNeed = lexiconLevel === 'strict' ? 3 : 4
@@ -832,8 +844,16 @@ export function numberedSegments(segs, forceAll = false, activeKeys = [], option
     seg.findings = keys
     seg.guidance = buildParagraphGuidance(keys)
     const pos = nonEmptyTextIndexes.indexOf(i)
-    seg.contextBefore = pos > 0 ? segs[nonEmptyTextIndexes[pos - 1]].content.trim().slice(-180) : ''
-    seg.contextAfter = pos >= 0 && pos < nonEmptyTextIndexes.length - 1 ? segs[nonEmptyTextIndexes[pos + 1]].content.trim().slice(0, 180) : ''
+    const prevSeg = pos > 0 ? segs[nonEmptyTextIndexes[pos - 1]] : null
+    const nextSeg = (pos >= 0 && pos < nonEmptyTextIndexes.length - 1) ? segs[nonEmptyTextIndexes[pos + 1]] : null
+    const allowNeighbor = (neighbor) => {
+      if (!neighbor) return false
+      if (neighbor._sendable === false) return false
+      if (!seg._isNsfw && neighbor._isNsfw) return false
+      return true
+    }
+    seg.contextBefore = allowNeighbor(prevSeg) ? prevSeg.content.trim().slice(-180) : ''
+    seg.contextAfter = allowNeighbor(nextSeg) ? nextSeg.content.trim().slice(0, 180) : ''
     const p0Count = keys.filter(k => P0_PRIORITY_KEYS.has(k)).length
     candidates.push({ seg, index: i, score: p0Count * 10 + keys.length })
   }
@@ -988,12 +1008,223 @@ export function buildSegmentDiffs(beforeRaw, afterRaw, reasonsMap = null) {
   return diffs
 }
 
+// ---- 按輪存檔 64 KB 預算裁剪與 Diff 去重 ----
+
+const TURN_DATA_MAX_BYTES = 64 * 1024
+
+export function buildTurnDataPayloadWithinBudget({
+  gameId = '',
+  turn = 0,
+  textVersion = '',
+  report = null,
+  snapshot = null,
+  timeline = null,
+} = {}, maxBytes = TURN_DATA_MAX_BYTES) {
+  const limit = Math.max(1024, Number(maxBytes) || TURN_DATA_MAX_BYTES)
+  const cloneJson = (v) => {
+    if (v == null) return null
+    try { return JSON.parse(JSON.stringify(v)) } catch { return null }
+  }
+  const reportCopy = report ? cloneJson(report) : null
+  const snapCopy = snapshot ? cloneJson(snapshot) : null
+  if (snapCopy) {
+    // Diff 只保留在 report.diffs，避免同一份資料寫兩次超過 64 KB
+    delete snapCopy.diffs
+    if (gameId && snapCopy.gameId == null) snapCopy.gameId = gameId
+    if (turn && snapCopy.turn == null) snapCopy.turn = Number(turn)
+    if (textVersion && !snapCopy.writtenVersion) snapCopy.writtenVersion = String(textVersion)
+  }
+  if (reportCopy) {
+    if (gameId && reportCopy.gameId == null) reportCopy.gameId = gameId
+    if (turn && reportCopy.turn == null) reportCopy.turn = Number(turn)
+    if (textVersion && !reportCopy.textVersion) reportCopy.textVersion = String(textVersion)
+  }
+  let timelineCopy = timeline ? cloneJson(timeline) : null
+
+  const buildData = () => {
+    const data = {}
+    if (gameId) data.gameId = gameId
+    if (turn) data.turn = Number(turn)
+    if (textVersion) data.textVersion = String(textVersion)
+    if (reportCopy) data.report = reportCopy
+    if (snapCopy) data.snapshot = snapCopy
+    if (timelineCopy) data.timeline = timelineCopy
+    return data
+  }
+
+  const measure = (obj) => utf8ByteLength(JSON.stringify(obj))
+  const trimmed = []
+  let data = buildData()
+  let bytes = measure(data)
+  if (bytes <= limit) return { ok: true, data, bytes, maxBytes: limit, trimmed }
+
+  // 步驟 A：先裁剪診斷資訊與預覽樣本
+  if (reportCopy) {
+    if (reportCopy.tier2 && typeof reportCopy.tier2 === 'object') {
+      delete reportCopy.tier2.nsfwPreview
+    }
+    if (reportCopy.features && typeof reportCopy.features === 'object') {
+      delete reportCopy.features.infoDumpSamples
+      delete reportCopy.features.povLeakSamples
+      delete reportCopy.features.addressWarnings
+      delete reportCopy.features.turnMicroActions
+      delete reportCopy.features.thermostatReceipt
+      delete reportCopy.features.turnSectionDropped
+    }
+    if (reportCopy.localAudit && typeof reportCopy.localAudit === 'object') {
+      delete reportCopy.localAudit.samples
+      delete reportCopy.localAudit.lexicalSamples
+      delete reportCopy.localAudit.aiLexiconSamples
+      delete reportCopy.localAudit.rhythmSamples
+      delete reportCopy.localAudit.dialogueSamples
+    }
+    delete reportCopy.violations
+    delete reportCopy.entityLockDetail
+    delete reportCopy.charFixes
+    trimmed.push('diagnostics')
+    data = buildData()
+    bytes = measure(data)
+    if (bytes <= limit) return { ok: true, data, bytes, maxBytes: limit, trimmed }
+  }
+
+  // 步驟 B：壓縮或移除隨附 timeline（完整 snapshot.originalRaw 優先）
+  if (timelineCopy) {
+    if (Array.isArray(timelineCopy.styleHistory)) {
+      timelineCopy.styleHistory = timelineCopy.styleHistory.map((h) => {
+        if (!h || typeof h !== 'object') return h
+        const slim = { ...h }
+        delete slim.noveltyTokens
+        delete slim.mirrorSnippets
+        delete slim.microActions
+        return slim
+      })
+    }
+    trimmed.push('timeline_compact')
+    data = buildData()
+    bytes = measure(data)
+    if (bytes <= limit) return { ok: true, data, bytes, maxBytes: limit, trimmed }
+
+    timelineCopy = null
+    trimmed.push('timeline')
+    data = buildData()
+    bytes = measure(data)
+    if (bytes <= limit) return { ok: true, data, bytes, maxBytes: limit, trimmed }
+  }
+
+  // 步驟 C：逐級裁剪 report.diffs 預覽
+  if (reportCopy && Array.isArray(reportCopy.diffs) && reportCopy.diffs.length > 0) {
+    reportCopy.diffs = reportCopy.diffs.map((d) => ({
+      ...d,
+      before: String(d?.before || '').slice(0, 160),
+      after: String(d?.after || '').slice(0, 160),
+    }))
+    trimmed.push('diffs_truncate')
+    data = buildData()
+    bytes = measure(data)
+    if (bytes <= limit) return { ok: true, data, bytes, maxBytes: limit, trimmed }
+
+    reportCopy.diffs = reportCopy.diffs.slice(0, 8)
+    trimmed.push('diffs_cap8')
+    data = buildData()
+    bytes = measure(data)
+    if (bytes <= limit) return { ok: true, data, bytes, maxBytes: limit, trimmed }
+
+    reportCopy.diffs = []
+    trimmed.push('diffs_clear')
+    data = buildData()
+    bytes = measure(data)
+    if (bytes <= limit) return { ok: true, data, bytes, maxBytes: limit, trimmed }
+  }
+
+  // 步驟 D：將 report 縮為最小永續殼，保留完整 snapshot.originalRaw
+  const makeCompactReport = (r) => ({
+    pluginVersion: r?.pluginVersion || PLUGIN_VERSION,
+    gameId: r?.gameId || gameId,
+    turn: r?.turn ?? Number(turn),
+    textVersion: r?.textVersion || String(textVersion || ''),
+    edited: Boolean(r?.edited),
+    writeOk: Boolean(r?.writeOk),
+    hasSnapshot: Boolean(r?.hasSnapshot),
+    reverted: Boolean(r?.reverted),
+    canUndo: Boolean(r?.canUndo),
+    snapshotPersisted: r?.snapshotPersisted !== false,
+    sessionOnlyUndo: Boolean(r?.sessionOnlyUndo),
+    suggestionOnly: Boolean(r?.suggestionOnly),
+    note: String(r?.note || '').slice(0, 300),
+    diffs: [],
+    tier2: {
+      ran: Boolean(r?.tier2?.ran),
+      ok: Boolean(r?.tier2?.ok),
+      applied: Number(r?.tier2?.applied || 0),
+      changed: Number(r?.tier2?.changed || 0),
+      unchanged: Number(r?.tier2?.unchanged || 0),
+      failedSegments: Array.isArray(r?.tier2?.failedSegments) ? r.tier2.failedSegments.slice(0, 24) : [],
+      timing: r?.tier2?.timing ? { totalMs: r.tier2.timing.totalMs || 0, llmCalls: r.tier2.timing.llmCalls || 0 } : undefined,
+    },
+  })
+
+  if (reportCopy) {
+    const compact = makeCompactReport(reportCopy)
+    data = {}
+    if (gameId) data.gameId = gameId
+    if (turn) data.turn = Number(turn)
+    if (textVersion) data.textVersion = String(textVersion)
+    data.report = compact
+    if (snapCopy) data.snapshot = snapCopy
+    trimmed.push('report_compact')
+    bytes = measure(data)
+    if (bytes <= limit) return { ok: true, data, bytes, maxBytes: limit, trimmed }
+  }
+
+  const fallbackReportOnly = {
+    ...(gameId ? { gameId } : {}),
+    ...(turn ? { turn: Number(turn) } : {}),
+    ...(textVersion ? { textVersion: String(textVersion) } : {}),
+    report: {
+      ...makeCompactReport(reportCopy || {}),
+      hasSnapshot: false,
+      canUndo: false,
+      snapshotPersisted: false,
+    },
+  }
+  return {
+    ok: false,
+    reason: 'snapshot_exceeds_turn_limit',
+    bytes,
+    maxBytes: limit,
+    trimmed,
+    fallbackReportOnly,
+  }
+}
+
 // ---- 本地確定性最小修正器（供回歸測試、預覽工作台及無後台模型時的零 Token 局部精修） ----
 
-export function surgicalPolishParagraph(line, mode = 'standard') {
+export function surgicalPolishParagraph(line, mode = 'standard', options = {}) {
   const trailing = String(line ?? '').match(/\n+$/)?.[0] || ''
   let body = String(line ?? '').replace(/\n+$/, '')
   if (!body || isProtectedLine(body)) return line
+
+  // 白名單短語以唯一 PUA 佔位符保護，確保局部精修不會誤刪或更動任何保留詞句
+  const wl = Array.isArray(options?.whitelist)
+    ? options.whitelist
+    : parseWhitelistLines(options?.whitelist || '')
+  const savedWlTokens = []
+  if (wl.length > 0) {
+    const wlSpans = maskWhitelistSpans(body, wl).maskedSpans.sort((a, b) => a.start - b.start)
+    if (wlSpans.length > 0) {
+      let maskedBody = ''
+      let cursor = 0
+      for (let wi = 0; wi < wlSpans.length; wi++) {
+        const sp = wlSpans[wi]
+        maskedBody += body.slice(cursor, sp.start)
+        savedWlTokens.push(sp.literal)
+        maskedBody += `\uE000${wi}\uE001`
+        cursor = sp.start + sp.length
+      }
+      maskedBody += body.slice(cursor)
+      body = maskedBody
+    }
+  }
 
   // 切分旁白與引號內對白：只潤飾偶數段旁白，引號內台詞 100% 原樣保留
   const parts = body.split(/([「『“"][^「」『』“”"\n]{1,300}[」』”"])/g)
@@ -1033,7 +1264,7 @@ export function surgicalPolishParagraph(line, mode = 'standard') {
     if (!chunk) continue
 
     // 1. 句首／邊界廢話起手清理
-    chunk = preCleanNarrativeFillers(chunk).text
+    chunk = preCleanNarrativeFillers(chunk, { whitelist: wl }).text
 
     // 2. 量詞後空泛修飾殼（如「一絲難以言喻的快感」→「一絲快感」）
     chunk = chunk.replace(
@@ -1086,6 +1317,9 @@ export function surgicalPolishParagraph(line, mode = 'standard') {
   }
 
   body = parts.join('')
+  if (savedWlTokens.length > 0) {
+    body = body.replace(/\uE000(\d+)\uE001/g, (_, idx) => savedWlTokens[Number(idx)] ?? '')
+  }
   return body + trailing
 }
 
@@ -1282,10 +1516,15 @@ export function runOfflineProof(rawText, options = {}) {
   const rawStyleKeys = candidateKeys(visibleAfterTier1, { englishPolicy, protectedEnglish })
   const semantic = semanticHits(visibleAfterTier1, recurringKeys, { mode, englishPolicy, protectedEnglish })
   const activeKeys = semantic.map(s => s.key)
-  const targets = numberedSegments(segs, false, activeKeys, { mode, englishPolicy, protectedEnglish })
+  const targets = numberedSegments(segs, false, activeKeys, {
+    mode,
+    whitelist: whitelistRules,
+    englishPolicy,
+    protectedEnglish,
+  })
 
   for (const target of targets) {
-    const polished = surgicalPolishParagraph(target.content, mode)
+    const polished = surgicalPolishParagraph(target.content, mode, { whitelist: whitelistRules })
     if (polished !== target.content) {
       target.rewrite = polished
     }
@@ -1915,6 +2154,9 @@ export function apply(ctx) {
   const track = (dispose) => {
     if (typeof dispose === 'function') disposers.push(dispose)
   }
+  let disposed = false
+  const pluginAbortCtrl = new AbortController()
+  const needsTimelineSync = new Set()
 
   const emitLog = (entry) => {
     if (!ctx._disableLog) writeLog(entry)
@@ -2105,6 +2347,7 @@ export function apply(ctx) {
   }
 
   function persistStyleHistory({ throwOnError = false, activeGameId = '' } = {}) {
+    if (disposed) return Promise.resolve(false)
     if (typeof ctx.tavern.savePluginData !== 'function') return Promise.resolve(false)
     if (!pluginDataReady) {
       if (throwOnError) {
@@ -2113,7 +2356,9 @@ export function apply(ctx) {
       return Promise.resolve(false)
     }
     const runWrite = persistQueue.then(async () => {
+      if (disposed) return false
       const limit = await readPluginStorageLimit()
+      if (disposed) return false
       const rawPayload = buildPluginDataPayload()
       const pruned = prunePluginDataToBudget(rawPayload, limit.maxBytes, { activeGameId })
       if (pruned.exceeded) {
@@ -2137,11 +2382,144 @@ export function apply(ctx) {
           if (Array.isArray(arr) && arr.length) goldenAnchorsByGame.set(gid, arr)
         }
       }
+      if (disposed) return false
       await ctx.tavern.savePluginData({ data: pruned.data })
       return true
     })
     persistQueue = runWrite.catch(() => false)
     return throwOnError ? runWrite : runWrite.catch(() => false)
+  }
+
+  async function readOwnTurnData(gameId, turn, expectedVersion = '') {
+    if (disposed || !gameId || !turn || typeof ctx.tavern.readTurnData !== 'function') return null
+    let saved = null
+    try {
+      saved = await ctx.tavern.readTurnData({ gameId, turn })
+    } catch {
+      return null
+    }
+    if (!saved || typeof saved !== 'object') return null
+    const data = saved.data && typeof saved.data === 'object' ? saved.data : null
+    if (!data) return null
+    const report = data.report && typeof data.report === 'object' ? data.report : null
+    const snapshot = data.snapshot && typeof data.snapshot === 'object' ? data.snapshot : null
+    const turnCandidates = [saved.turn, data.turn, report?.turn, snapshot?.turn].filter((v) => v != null)
+    if (turnCandidates.length === 0 || turnCandidates.some((v) => Number(v) !== Number(turn))) {
+      return null
+    }
+    const gameCandidates = [saved.gameId, data.gameId, report?.gameId, snapshot?.gameId]
+      .filter((v) => v != null && v !== '')
+    if (gameCandidates.some((v) => String(v) !== String(gameId))) {
+      return null
+    }
+    const savedVer = String(
+      saved.textVersion || data.textVersion || snapshot?.writtenVersion || report?.textVersion || ''
+    )
+    if (expectedVersion && savedVer && savedVer !== String(expectedVersion)) {
+      return null
+    }
+    if (snapshot && snapshot.turn == null) snapshot.turn = Number(turn)
+    if (snapshot && !snapshot.writtenVersion && savedVer) snapshot.writtenVersion = savedVer
+    if (report && report.turn == null) report.turn = Number(turn)
+    if (report && !report.textVersion && savedVer) report.textVersion = savedVer
+    return {
+      turn: Number(turn),
+      textVersion: savedVer,
+      report,
+      snapshot,
+      timeline: data.timeline && typeof data.timeline === 'object' ? data.timeline : null,
+      raw: saved,
+    }
+  }
+
+  async function syncTimelineStateFromHost(gameId, activeTurn) {
+    if (disposed || !gameId || !Number.isFinite(Number(activeTurn)) || Number(activeTurn) < 1) return false
+    if (typeof ctx.tavern.readTurnData !== 'function') return false
+    const limitTurn = Number(activeTurn)
+    let saved = null
+    try {
+      // 此處依 DSH 契約合法利用向前回查 <= activeTurn 最新一筆劇情線快照
+      saved = await ctx.tavern.readTurnData({ gameId, turn: limitTurn })
+    } catch {
+      return false
+    }
+    if (disposed) return false
+    const tl = saved?.data?.timeline
+    if (!tl || typeof tl !== 'object') return false
+    if (Array.isArray(tl.goldenAnchors)) {
+      const byTurn = new Map()
+      for (const g of tl.goldenAnchors) {
+        if (!g || !isValidGoldenAnchorText(g.text)) continue
+        const gt = Number(g.turn)
+        if (!Number.isFinite(gt) || gt > limitTurn) continue
+        byTurn.set(gt, g)
+      }
+      const restored = [...byTurn.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([, g]) => g)
+        .slice(-4)
+      if (restored.length) goldenAnchorsByGame.set(gameId, restored)
+      else goldenAnchorsByGame.delete(gameId)
+    }
+    if (Array.isArray(tl.styleHistory)) {
+      const byTurn = new Map()
+      for (const h of tl.styleHistory) {
+        if (!h || typeof h !== 'object') continue
+        const ht = Number(h.turn)
+        if (!Number.isFinite(ht) || ht > limitTurn) continue
+        byTurn.set(ht, h)
+      }
+      const restoredHist = [...byTurn.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([, h]) => h)
+      if (restoredHist.length) styleHistory.set(gameId, restoredHist)
+      else styleHistory.delete(gameId)
+    }
+    persistStyleHistory({ activeGameId: gameId })
+    return true
+  }
+
+  function pruneTimelineMemory(gameId, predicate) {
+    if (!gameId) return
+    const curHist = styleHistory.get(gameId)
+    if (Array.isArray(curHist)) {
+      const nextHist = curHist.filter((h) => h && predicate(h))
+      if (nextHist.length) styleHistory.set(gameId, nextHist)
+      else styleHistory.delete(gameId)
+    }
+    const curAnchors = goldenAnchorsByGame.get(gameId)
+    if (Array.isArray(curAnchors)) {
+      const nextAnchors = curAnchors.filter((g) => g && isValidGoldenAnchorText(g.text) && predicate(g))
+      if (nextAnchors.length) goldenAnchorsByGame.set(gameId, nextAnchors)
+      else goldenAnchorsByGame.delete(gameId)
+    }
+  }
+
+  function clearTurnCaches(gameId, predicate) {
+    const prefix = `${gameId}:`
+    const gEdits = autoEdits.get(gameId)
+    const purgeMap = (m) => {
+      for (const k of [...m.keys()]) {
+        if (!k.startsWith(prefix)) continue
+        const tNum = Number(k.slice(prefix.length))
+        if (!Number.isFinite(tNum)) continue
+        if (predicate(tNum, k)) m.delete(k)
+      }
+    }
+    purgeMap(reports)
+    purgeMap(snapshots)
+    purgeMap(pendingSettled)
+    purgeMap(requeueCounts)
+    for (const k of [...revertedTurns]) {
+      if (!k.startsWith(prefix)) continue
+      const tNum = Number(k.slice(prefix.length))
+      if (Number.isFinite(tNum) && predicate(tNum, k)) revertedTurns.delete(k)
+    }
+    if (gEdits) {
+      for (const tNum of [...gEdits.keys()]) {
+        if (predicate(Number(tNum), `${gameId}:${tNum}`)) gEdits.delete(tNum)
+      }
+    }
   }
 
   async function resolveProofModel(gameId, cfg = {}) {
@@ -2358,6 +2736,7 @@ export function apply(ctx) {
     const history = styleHistory.get(gameId)
     const entry = {
       turn,
+      textVersion: extra.textVersion ? String(extra.textVersion) : '',
       keys: [...new Set(keys)],
       microActions: extra.microActions || {},
       skeletons: extra.skeletons || {},
@@ -2501,9 +2880,41 @@ export function apply(ctx) {
       position: 'after',
       async text({ gameId, input = '' }) {
         try {
+          if (disposed) return ''
           const cfg = await getEffectiveSettings(gameId)
-          if (cfg.enabled === false) return ''
-          const history = styleHistory.get(gameId) || []
+          if (disposed || cfg.enabled === false) return ''
+          let activeTurn = null
+          let activeTurnVersion = ''
+          if (gameId && typeof ctx.tavern.getTurnState === 'function') {
+            const state = await ctx.tavern.getTurnState({ gameId }).catch(() => null)
+            if (state && Number.isFinite(Number(state.turn))) {
+              activeTurn = Number(state.turn)
+              activeTurnVersion = state.textVersion ? String(state.textVersion) : ''
+            }
+          }
+          if (disposed) return ''
+          if (gameId && activeTurn !== null && needsTimelineSync.has(gameId)) {
+            needsTimelineSync.delete(gameId)
+            await syncTimelineStateFromHost(gameId, activeTurn)
+          }
+          if (disposed) return ''
+          const isVisibleTimelineItem = (item) => {
+            if (!item) return false
+            if (activeTurn === null) return true
+            const itemTurn = Number(item.turn)
+            if (Number.isFinite(itemTurn) && itemTurn > activeTurn) return false
+            if (
+              activeTurnVersion
+              && Number.isFinite(itemTurn)
+              && itemTurn === activeTurn
+              && item.textVersion
+              && String(item.textVersion) !== activeTurnVersion
+            ) {
+              return false
+            }
+            return true
+          }
+          const history = (styleHistory.get(gameId) || []).filter(isVisibleTimelineItem)
           const groupCtx = await resolveGroupDmContext(gameId)
 
           const styleCardText = cfg.styleCardEnabled !== false ? String(cfg.styleCardText || '').trim() : ''
@@ -2514,7 +2925,7 @@ export function apply(ctx) {
 
           const userAnchorsPool = cfg.sampleAnchorsEnabled !== false ? String(cfg.sampleAnchorsText || '').trim() : ''
           const selfGoldenArr = (cfg.sampleAnchorsEnabled !== false && !userAnchorsPool && gameId)
-            ? (goldenAnchorsByGame.get(gameId) || []).filter((g) => g && isValidGoldenAnchorText(g.text))
+            ? (goldenAnchorsByGame.get(gameId) || []).filter((g) => g && isValidGoldenAnchorText(g.text) && isVisibleTimelineItem(g))
             : []
           const anchorsPool = userAnchorsPool || selfGoldenArr.map((g) => g.text).filter(Boolean).join('\n---\n')
           const anchorSource = userAnchorsPool ? 'user' : (selfGoldenArr.length ? 'self_golden' : 'none')
@@ -2731,7 +3142,7 @@ export function apply(ctx) {
   }
 
   async function proofTurn({ gameId, turn, textVersion, rawText, force = false, _requeueDepth = 0 }) {
-    if (!gameId || !turn) return null
+    if (disposed || !gameId || !turn) return null
     const lockKey = `${gameId}:${turn}`
     if (running.has(lockKey)) {
       if (textVersion && textVersion !== runningVersion.get(lockKey)) {
@@ -2749,17 +3160,17 @@ export function apply(ctx) {
       const tProofStart = performance.now()
       try {
         const cfg = await getEffectiveSettings(gameId)
-        if (!force && cfg.enabled === false) return null
+        if (disposed || (!force && cfg.enabled === false)) return null
 
         let currentRaw = rawText
         let currentVersion = textVersion
         if (!currentRaw && typeof ctx.tavern.getTurn === 'function') {
           const turnData = await ctx.tavern.getTurn({ gameId, turn })
-          if (!turnData) return null
+          if (disposed || !turnData) return null
           currentRaw = turnData.rawText || turnData.text || ''
           currentVersion = turnData.textVersion
         }
-        if (!currentRaw) return null
+        if (disposed || !currentRaw) return null
 
         // 防止對已經自動寫回或手動還原鎖定的同一版本重複改寫（含重啟後從 readTurnData 恢復）
         const gameEdits = editsOf(gameId)
@@ -2771,11 +3182,12 @@ export function apply(ctx) {
           return reports.get(lockKey) || null
         }
         if (!force && typeof ctx.tavern.readTurnData === 'function') {
-          try {
-            const saved = await ctx.tavern.readTurnData({ gameId, turn })
-            if (saved?.data?.snapshot) snapshots.set(lockKey, saved.data.snapshot)
-            const savedReport = saved?.data?.report
-            if (saved?.data?.snapshot?.reverted || savedReport?.reverted) {
+          const saved = await readOwnTurnData(gameId, turn, currentVersion)
+          if (disposed) return null
+          if (saved) {
+            if (saved.snapshot) snapshots.set(lockKey, saved.snapshot)
+            const savedReport = saved.report
+            if (saved.snapshot?.reverted || savedReport?.reverted) {
               revertedTurns.add(lockKey)
               if (savedReport) {
                 reports.set(lockKey, savedReport)
@@ -2790,8 +3202,6 @@ export function apply(ctx) {
               gameEdits.set(turn, currentVersion)
               return savedReport
             }
-          } catch {
-            // ignore readTurnData error
           }
         }
 
@@ -3030,6 +3440,7 @@ export function apply(ctx) {
         const efficacyBeforeTurn = evaluateInterventionEfficacy(historyBeforeTurn)
 
         const historyRes = trackStyleHistory(gameId, turn, rawStyleKeys, windowSize, {
+          textVersion: currentVersion || '',
           microActions: microActionData.counts,
           skeletons: skeletonCounts,
           motifs: conceptMotifs,
@@ -3320,6 +3731,7 @@ export function apply(ctx) {
             englishPolicy,
             protectedEnglish,
             speakerNameById: groupCtx.nameById,
+            nsfwRouting: cfg.nsfwRouting || 'bypass_local',
           })
 
           report.candidateSegments = allNumbered.length
@@ -3339,7 +3751,7 @@ export function apply(ctx) {
               report.dialogueReleasedCount += 1
               report.features.dialogueReleasedCount += 1
             }
-            const segIsNsfw = isSensitiveNsfwSegment(seg.content)
+            const segIsNsfw = seg._isNsfw !== undefined ? seg._isNsfw : isSensitiveNsfwSegment(seg.content)
             seg._isNsfw = segIsNsfw
             if (cfg.nsfwRouting === 'bypass_local' && segIsNsfw) {
               report.nsfwBypassedCount += 1
@@ -3351,7 +3763,7 @@ export function apply(ctx) {
 
           // 留守本地的 NSFW 段落先跑純本地確定性微修
           for (const seg of localOnlyNumbered) {
-            const polished = surgicalPolishParagraph(seg.content, mode)
+            const polished = surgicalPolishParagraph(seg.content, mode, { whitelist: whitelistRules })
             if (polished !== seg.content) {
               seg.rewrite = polished
               seg._rewrittenBy = 'local'
@@ -3395,7 +3807,7 @@ export function apply(ctx) {
           }
           if (!tier2On) {
             for (const seg of safeNumbered) {
-              const polished = surgicalPolishParagraph(seg.content, mode)
+              const polished = surgicalPolishParagraph(seg.content, mode, { whitelist: whitelistRules })
               if (polished !== seg.content) {
                 seg.rewrite = polished
                 seg._rewrittenBy = 'local'
@@ -3458,10 +3870,17 @@ export function apply(ctx) {
             report.tier2.modelSource = bgModel?.source || ''
             report.tier2.reasoningEffort = bgModel?.reasoningEffort || ''
 
+            if (disposed) return null
             if (llm && bgModel?.model) {
               const verSignal = (currentVersion && typeof ctx.tavern.versionSignal === 'function')
                 ? await ctx.tavern.versionSignal({ gameId, turn, textVersion: currentVersion }).catch(() => null)
                 : null
+              if (disposed) return null
+              const turnAbortCtrl = new AbortController()
+              const effectiveSignal = combineSignals(
+                combineSignals(pluginAbortCtrl.signal, verSignal),
+                turnAbortCtrl.signal
+              )
               const mergedStyleGuide = [cardSpec.styleGuide, extraStyleCard].filter(Boolean).join('\n\n')
               const activeProtectedEnglish = protectedEnglish.filter((term) => visible.toLowerCase().includes(term.toLowerCase()))
               const systemProtectedEnglish = activeProtectedEnglish.length > 0
@@ -3473,7 +3892,7 @@ export function apply(ctx) {
                 ...(groupCtx.allNamesAndAliases || []),
                 ...(cardSpec.properNouns || []).filter((w) => typeof w === 'string' && w.length >= 2 && w.length <= 4),
               ])].filter(Boolean)
-              const guardCtx = { englishPolicy, protectedEnglish, protectedSpeakers }
+              const guardCtx = { englishPolicy, protectedEnglish, protectedSpeakers, whitelist: whitelistRules }
               const rewriteSystem = buildRewriteSystem(toScript, mergedStyleGuide, cfg.aestheticPrompt || 'deep', modelMeta.family, false, sysOpts)
               const rewriteSystemBatch = buildRewriteSystem(toScript, mergedStyleGuide, cfg.aestheticPrompt || 'deep', modelMeta.family, true, sysOpts)
               const injectedStockCounts = {}
@@ -3483,6 +3902,9 @@ export function apply(ctx) {
 
               // v1.38：精準定位命中片段 + 按需動態正反面極簡對照範例（複用預篩選緩存）
               const buildPrompt = (seg) => {
+                if ((cfg.nsfwRouting === 'bypass_local' || cfg.nsfwRouting === 'local_only') && (seg._isNsfw || seg._sendable === false)) {
+                  throw new Error('nsfw-segment-blocked-from-remote')
+                }
                 const findings = seg.findings || []
                 const mustMerge = findings.includes('action_inflation') || findings.includes('action_chain')
                 const locatedSpans = Array.isArray(seg._locatedSpans) ? seg._locatedSpans : []
@@ -3537,8 +3959,15 @@ export function apply(ctx) {
               report.tier2.route = route
               report.tier2.bestOfN = bestOfNMode
               report.tier2.routeFallbacks = 0
-              const gate = createConcurrencyGate({ maxInFlight: tier2Concurrency, signal: verSignal })
+              const gate = createConcurrencyGate({ maxInFlight: tier2Concurrency, signal: effectiveSignal })
               let turnAbortedByFatal = false
+              const abortTurnQueue = (err) => {
+                turnAbortedByFatal = true
+                gate.abort(err)
+                if (!turnAbortCtrl.signal.aborted) {
+                  try { turnAbortCtrl.abort(err) } catch {}
+                }
+              }
               const toolSuffix = '\n\n【輸出方式】必須調用 submit_proofread，把校對後的完整內容放進 content；工具調用以外不要輸出任何文字。'
               const toolSystem = rewriteSystem + toolSuffix
               const toolSystemBatch = rewriteSystemBatch + toolSuffix
@@ -3566,18 +3995,29 @@ export function apply(ctx) {
 
               const runWithGateAndRetry = async (execCall) => {
                 for (let attempt = 1; ; attempt += 1) {
-                  if (turnAbortedByFatal || verSignal?.aborted) {
-                    throw verSignal?.reason || new Error('stale-version')
+                  if (disposed || turnAbortedByFatal || effectiveSignal?.aborted) {
+                    throw effectiveSignal?.reason || new Error('stale-version')
                   }
+                  let handledRateLimit = false
                   try {
-                    const out = await gate.run(execCall)
+                    const out = await gate.run(execCall, {
+                      onError(err) {
+                        const errInfo = err?.autoproofError || classifyModelFailure(err)
+                        if (errInfo.code === 'RATE_LIMITED' && attempt <= 2 && !turnAbortedByFatal && !effectiveSignal?.aborted) {
+                          handledRateLimit = true
+                          gate.onRateLimit(attempt)
+                          modelTracker.noteRateLimitCap(modelToolKey, gate.stats().currentLimit)
+                          return
+                        }
+                        if (classifyBatchFallbackPolicy(errInfo, { aborted: effectiveSignal?.aborted }) === 'abort_turn') {
+                          abortTurnQueue(err)
+                        }
+                      },
+                    })
                     gate.onSuccess()
                     return out
                   } catch (err) {
-                    const code = err?.autoproofError?.code || classifyModelFailure(err).code
-                    if (code === 'RATE_LIMITED' && attempt <= 2 && !turnAbortedByFatal && !verSignal?.aborted) {
-                      gate.onRateLimit(attempt)
-                      modelTracker.noteRateLimitCap(modelToolKey, gate.stats().currentLimit)
+                    if (handledRateLimit && !disposed && !turnAbortedByFatal && !effectiveSignal?.aborted) {
                       report.tier2.timing.retryCalls += 1
                       continue
                     }
@@ -3596,7 +4036,7 @@ export function apply(ctx) {
                   reasoningEffort: bgModel.reasoningEffort,
                   temperature,
                   sessionId: gameId,
-                  signal: verSignal,
+                  signal: effectiveSignal,
                   timeoutMs: 120000,
                   onMetrics: (m) => recordCallMetrics(m, isRetry),
                   onTextDelta,
@@ -3649,7 +4089,7 @@ export function apply(ctx) {
               }
 
               const rewriteOne = async (seg) => {
-                if (verSignal?.aborted) throw verSignal.reason || new Error('stale-version')
+                if (disposed || turnAbortedByFatal || effectiveSignal?.aborted) throw effectiveSignal?.reason || new Error('stale-version')
                 const { prompt: segPrompt, targetSnippets } = buildPrompt(seg)
                 const findingsCount = (seg.findings || []).length
                 const origTrim = seg.content.trim()
@@ -3789,7 +4229,7 @@ export function apply(ctx) {
               }
 
               const runSingleSegment = async (seg) => {
-                if (turnAbortedByFatal || verSignal?.aborted) {
+                if (disposed || turnAbortedByFatal || effectiveSignal?.aborted) {
                   failedSegs.push(seg.num)
                   return
                 }
@@ -3805,8 +4245,8 @@ export function apply(ctx) {
                   const errInfo = err?.autoproofError || classifyModelFailure(err)
                   report.tier2.error = errInfo.message
                   report.tier2.errorCode = errInfo.code
-                  if (classifyBatchFallbackPolicy(errInfo, { aborted: verSignal?.aborted }) === 'abort_turn') {
-                    turnAbortedByFatal = true
+                  if (classifyBatchFallbackPolicy(errInfo, { aborted: effectiveSignal?.aborted }) === 'abort_turn') {
+                    abortTurnQueue(err)
                   }
                   if (seg._isNsfw && (errInfo.isModeration || /(?:data_inspection_failed|content_filter|inappropriate|safety|nsfw|blocked|policy|refus)/i.test(String(err?.message || err)))) {
                     seg._refused = true
@@ -3815,7 +4255,7 @@ export function apply(ctx) {
                   }
                 }
                 if (seg._isNsfw && !seg.rewrite) {
-                  const polished = surgicalPolishParagraph(seg.content, mode)
+                  const polished = surgicalPolishParagraph(seg.content, mode, { whitelist: whitelistRules })
                   if (polished !== seg.content) {
                     seg.rewrite = polished
                     seg._rewrittenBy = 'local'
@@ -3840,7 +4280,7 @@ export function apply(ctx) {
               }
 
               const runBatch = async (batch, nBatch) => {
-                if (turnAbortedByFatal || verSignal?.aborted) return
+                if (disposed || turnAbortedByFatal || effectiveSignal?.aborted) return
                 const useSentinel = batch.some((s) => /^\s*(?:\[\d+\]|【第\s*\d+\s*段】|SEG_\d+:)/.test(s.content))
                 const allowKeep = batch.some((s) => (s._locatedSpans?.length || 0) === 0 && !(s.findings || []).some((k) => P0_PRIORITY_KEYS.has(k)))
                 const batchExemplars = []
@@ -3962,9 +4402,9 @@ export function apply(ctx) {
                   const errInfo = err?.autoproofError || classifyModelFailure(err)
                   report.tier2.error = errInfo.message
                   report.tier2.errorCode = errInfo.code
-                  const policy = classifyBatchFallbackPolicy(errInfo, { aborted: verSignal?.aborted })
+                  const policy = classifyBatchFallbackPolicy(errInfo, { aborted: effectiveSignal?.aborted })
                   if (policy === 'abort_turn') {
-                    turnAbortedByFatal = true
+                    abortTurnQueue(err)
                     for (const seg of batch) {
                       if (!finalizedNums.has(seg.num)) failedSegs.push(seg.num)
                     }
@@ -4070,7 +4510,7 @@ export function apply(ctx) {
             if (!llmApplied) {
               for (const seg of numbered) {
                 if (seg.rewrite) continue
-                const polished = surgicalPolishParagraph(seg.content, mode)
+                const polished = surgicalPolishParagraph(seg.content, mode, { whitelist: whitelistRules })
                 if (polished !== seg.content) {
                   seg.rewrite = polished
                   seg._rewrittenBy = 'local'
@@ -4190,12 +4630,63 @@ export function apply(ctx) {
         report.edited = finalText !== currentRaw || tier1Total > 0 || preCleanedCount > 0 || metaLeakRemovedCount > 0
         if (protectedDiff) report.writeError = 'HTML 区段被改动：' + protectedDiff
 
+        const reasonsByLine = new Map()
+        let lineCursor = 0
+        for (const seg of segs) {
+          const origStr = typeof seg._origContent === 'string' ? seg._origContent : seg.content
+          const lineCount = String(origStr).split('\n').length - 1
+          const reasons = Array.isArray(seg._reasons) ? seg._reasons : []
+          if (reasons.length > 0) {
+            const spanEnd = Math.max(lineCursor, lineCursor + lineCount)
+            for (let li = lineCursor; li <= spanEnd; li++) {
+              const prev = reasonsByLine.get(li) || []
+              reasonsByLine.set(li, [...new Set([...prev, ...reasons])])
+            }
+          }
+          lineCursor += lineCount
+        }
+        const maxTurnBytes = Number.isFinite(ctx._turnDataMaxBytes) && ctx._turnDataMaxBytes > 0
+          ? ctx._turnDataMaxBytes
+          : TURN_DATA_MAX_BYTES
+        let preBudgetFailed = null
+        if (report.edited && !protectedDiff && finalText.trim() && finalText !== currentRaw) {
+          const previewDiffs = buildSegmentDiffs(currentRaw, finalText, reasonsByLine)
+          const previewSnap = {
+            gameId,
+            turn,
+            sourceVersion: currentVersion || '',
+            writtenVersion: currentVersion || '',
+            originalRaw: currentRaw,
+            reverted: false,
+            savedAt: Date.now(),
+          }
+          const preBudget = buildTurnDataPayloadWithinBudget({
+            gameId,
+            turn,
+            textVersion: currentVersion || '',
+            report: { ...report, diffs: previewDiffs, hasSnapshot: true, reverted: false, canUndo: true },
+            snapshot: previewSnap,
+            timeline: null,
+          }, maxTurnBytes)
+          if (!preBudget.ok) {
+            preBudgetFailed = { previewDiffs, preBudget }
+          }
+        }
+
         // v1.24：写回前先确认是不是最新一轮——不是就只报告不写回（否则每次重跑都在同一份原文上重复劳动）
         const tWriteStart = performance.now()
         let writeOk = false
-        if (report.edited && !protectedDiff && finalText.trim()) {
+        if (disposed) return null
+        if (preBudgetFailed) {
+          writtenText = currentRaw
+          report.suggestionOnly = true
+          report.snapshotPersisted = false
+          report.sessionOnlyUndo = false
+          report.note = `原文快照超過宿主 ${formatBytes(maxTurnBytes)} 上限（約 ${formatBytes(preBudgetFailed.preBudget.bytes)}），已改為僅展示修改建議，未自動寫回`
+        } else if (report.edited && !protectedDiff && finalText.trim()) {
           const state = typeof ctx.tavern.getTurnState === 'function'
             ? await ctx.tavern.getTurnState({ gameId }).catch(() => null) : null
+          if (disposed) return null
           if (state && Number.isFinite(state.turn) && state.turn !== turn) {
             report.note = `第 ${turn} 轮不是最新一轮（当前第 ${state.turn} 轮），只生成报告，未写回`
           } else if (currentVersion && typeof ctx.tavern.editTurn === 'function') {
@@ -4204,6 +4695,7 @@ export function apply(ctx) {
             let writeVer = currentVersion
             let lastWriteErr = null
             for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+              if (disposed) return null
               try {
                 const updated = await ctx.tavern.editTurn({
                   gameId,
@@ -4212,6 +4704,7 @@ export function apply(ctx) {
                   text: finalText,
                   polish: false,
                 })
+                if (disposed) return null
                 writeOk = true
                 lastWriteErr = null
                 if (updated?.textVersion) {
@@ -4228,9 +4721,10 @@ export function apply(ctx) {
                 const latestAbort = (writeVer && typeof ctx.tavern.versionSignal === 'function')
                   ? await ctx.tavern.versionSignal({ gameId, turn, textVersion: writeVer }).catch(() => null)
                   : null
-                if (isBusy && !latestAbort?.aborted && attempt < retryDelays.length) {
+                if (isBusy && !disposed && !latestAbort?.aborted && attempt < retryDelays.length) {
                   const waitMs = Math.max(5, Number(retryDelays[attempt]) || 1500)
                   await new Promise((r) => setTimeout(r, waitMs))
+                  if (disposed) return null
                   if (typeof ctx.tavern.getTurn === 'function') {
                     const checkTurn = await ctx.tavern.getTurn({ gameId, turn }).catch(() => null)
                     if (checkTurn?.textVersion && checkTurn.textVersion !== currentVersion) {
@@ -4291,10 +4785,11 @@ export function apply(ctx) {
                     const retryLines = outLines.map((line, i) =>
                       (/[<>]/.test(rawLines[i]) || /[<>]/.test(line)) ? rawLines[i] : line)
                     const retryText = retryLines.join('\n')
-                    if (retryText !== finalText) {
+                    if (!disposed && retryText !== finalText) {
                       const u2 = await ctx.tavern.editTurn({
                         gameId, turn, textVersion: currentVersion, text: retryText, polish: false,
                       })
+                      if (disposed) return null
                       writeOk = true
                       writtenText = retryText
                       report.htmlSalvaged = true
@@ -4319,30 +4814,34 @@ export function apply(ctx) {
         report.tier2.timing.totalMs = Math.round(performance.now() - tProofStart)
 
         // v1.38：段落級 Diff ＋ 原文快照（供報告頁「改前／改後」與「一鍵還原」）
-        const reasonsByLine = new Map()
-        let lineCursor = 0
-        for (const seg of segs) {
-          const origStr = typeof seg._origContent === 'string' ? seg._origContent : seg.content
-          const lineCount = String(origStr).split('\n').length - 1
-          const reasons = Array.isArray(seg._reasons) ? seg._reasons : []
-          if (reasons.length > 0) {
-            const spanEnd = Math.max(lineCursor, lineCursor + lineCount)
-            for (let li = lineCursor; li <= spanEnd; li++) {
-              const prev = reasonsByLine.get(li) || []
-              reasonsByLine.set(li, [...new Set([...prev, ...reasons])])
-            }
-          }
-          lineCursor += lineCount
-        }
-        const diffs = buildSegmentDiffs(currentRaw, writtenText, reasonsByLine)
-        const hasSnapshot = Boolean(writeOk && writtenText !== currentRaw)
+        if (disposed) return null
+        const diffs = preBudgetFailed ? preBudgetFailed.previewDiffs : buildSegmentDiffs(currentRaw, writtenText, reasonsByLine)
+        const saveVer = String(report.textVersion || currentVersion || '')
+        const hasSnapshot = Boolean(!preBudgetFailed && writeOk && writtenText !== currentRaw)
         const snapshot = hasSnapshot
-          ? { originalRaw: currentRaw, diffs, reverted: false, savedAt: Date.now() }
+          ? {
+              gameId,
+              turn: Number(turn),
+              sourceVersion: String(currentVersion || ''),
+              writtenVersion: saveVer,
+              originalRaw: currentRaw,
+              reverted: false,
+              savedAt: Date.now(),
+            }
           : null
         if (snapshot) setBoundedMap(snapshots, lockKey, snapshot, MAX_SNAPSHOT_CACHE)
 
+        // 更新本輪文風歷史的實際落盤版本號，便於回退／編輯精準比對
+        if (saveVer) {
+          const histList = styleHistory.get(gameId)
+          if (Array.isArray(histList)) {
+            const curEntry = histList.find((h) => h && Number(h.turn) === Number(turn))
+            if (curEntry) curEntry.textVersion = saveVer
+          }
+        }
+
         // P1 黃金段落自舉：僅在未退回原文、無 P0 重病灶、低 AI 味且少於兩段需修時採收 1 段作自學範本
-        if (!revertedTurns.has(lockKey) && turn >= 1 && (report.tier2.ran === false || (report.targetSegments <= 2 && report.writeOk !== false))) {
+        if (!disposed && !revertedTurns.has(lockKey) && turn >= 1 && (report.tier2.ran === false || (report.targetSegments <= 2 && report.writeOk !== false))) {
           const finalVisible = splitSegments(writtenText).filter(s => s.type === 'text').map(s => s.content).join('')
           const hasP0Any = rawStyleKeys.some((k) => P0_PRIORITY_KEYS.has(k))
           const harvested = harvestGoldenAnchor(finalVisible, {
@@ -4353,6 +4852,7 @@ export function apply(ctx) {
             turn,
           })
           if (harvested) {
+            harvested.textVersion = saveVer
             const list = (goldenAnchorsByGame.get(gameId) || []).filter((g) => g && isValidGoldenAnchorText(g.text))
             const filtered = list.filter((g) => g.turn !== turn)
             filtered.push(harvested)
@@ -4367,16 +4867,54 @@ export function apply(ctx) {
         report.hasSnapshot = hasSnapshot
         report.reverted = false
         report.canUndo = Boolean(hasSnapshot && !report.note)
+        report.snapshotPersisted = hasSnapshot ? true : false
+        report.sessionOnlyUndo = false
 
         setBoundedMap(reports, lockKey, report, MAX_REPORT_CACHE)
-        const saveVer = report.textVersion || currentVersion
-        if (saveVer && typeof ctx.tavern.saveTurnData === 'function') {
-          ctx.tavern.saveTurnData({
+        if (!disposed && saveVer && typeof ctx.tavern.saveTurnData === 'function') {
+          const timelineAnchors = (goldenAnchorsByGame.get(gameId) || [])
+            .filter((g) => g && Number(g.turn) <= Number(turn) && isValidGoldenAnchorText(g.text))
+          const timelineHist = (styleHistory.get(gameId) || [])
+            .filter((h) => h && Number(h.turn) <= Number(turn))
+          const timelinePayload = {
+            turn: Number(turn),
+            textVersion: saveVer,
+            goldenAnchors: timelineAnchors,
+            styleHistory: timelineHist,
+          }
+          const packed = buildTurnDataPayloadWithinBudget({
             gameId,
             turn,
             textVersion: saveVer,
-            data: snapshot ? { report, snapshot } : { report },
-          }).catch(() => {})
+            report,
+            snapshot,
+            timeline: timelinePayload,
+          }, maxTurnBytes)
+          try {
+            await ctx.tavern.saveTurnData({
+              gameId,
+              turn,
+              textVersion: saveVer,
+              data: packed.ok ? packed.data : packed.fallbackReportOnly,
+            })
+            if (!packed.ok) {
+              report.snapshotPersisted = false
+              if (hasSnapshot) {
+                report.sessionOnlyUndo = true
+                report.note = [report.note, '原文快照超過宿主 64 KB 上限，僅本次會話可還原'].filter(Boolean).join('；')
+              }
+              emitLog({ evt: 'save-turn-data-budget-exceeded', gameId, turn, bytes: packed.bytes, maxBytes: packed.maxBytes })
+            }
+          } catch (saveErr) {
+            report.snapshotPersisted = false
+            const errMsg = String(saveErr?.message || saveErr).slice(0, 200)
+            report.saveTurnDataError = errMsg
+            if (hasSnapshot) {
+              report.sessionOnlyUndo = true
+              report.note = [report.note, `快照保存失敗（${errMsg}），僅本次會話可還原`].filter(Boolean).join('；')
+            }
+            emitLog({ evt: 'save-turn-data-error', gameId, turn, op: 'proof', error: errMsg })
+          }
         }
         emitLog({
           evt: 'proof',
@@ -4496,7 +5034,7 @@ export function apply(ctx) {
         running.delete(lockKey)
         runningVersion.delete(lockKey)
         const nextPayload = pendingSettled.get(lockKey)
-        if (nextPayload) {
+        if (!disposed && nextPayload) {
           pendingSettled.delete(lockKey)
           const nextVer = nextPayload.textVersion
           const alreadyOurs = Boolean(nextVer && editsOf(nextPayload.gameId).get(nextPayload.turn) === nextVer)
@@ -4505,12 +5043,14 @@ export function apply(ctx) {
           if (!alreadyOurs && !locked && nextDepth <= MAX_REQUEUE_DEPTH) {
             requeueCounts.set(lockKey, nextDepth)
             queueMicrotask(() => {
+              if (disposed) return
               proofTurn({ ...nextPayload, _requeueDepth: nextDepth }).catch(() => {})
             })
           } else {
             requeueCounts.delete(lockKey)
           }
         } else {
+          pendingSettled.delete(lockKey)
           requeueCounts.delete(lockKey)
         }
       }
@@ -4521,7 +5061,7 @@ export function apply(ctx) {
   }
 
   track(ctx.tavern.onTurnSettled(async (payload) => {
-    if (!payload || payload.greeting || !payload.gameId || !payload.turn) return
+    if (disposed || !payload || payload.greeting || !payload.gameId || !payload.turn) return
     const lockKey = `${payload.gameId}:${payload.turn}`
     if (payload.textVersion && editsOf(payload.gameId).get(payload.turn) === payload.textVersion) return
     if (revertedTurns.has(lockKey)) return
@@ -4548,20 +5088,67 @@ export function apply(ctx) {
   }))
 
   if (typeof ctx.tavern.onTimelineChanged === 'function') {
-    track(ctx.tavern.onTimelineChanged(({ gameId, turn }) => {
-      if (gameId && turn != null) {
-        const key = `${gameId}:${turn}`
-        reports.delete(key)
-        snapshots.delete(key)
-        revertedTurns.delete(key)
-        pendingSettled.delete(key)
-        requeueCounts.delete(key)
+    track(ctx.tavern.onTimelineChanged(({ gameId, kind, turn, textVersion } = {}) => {
+      if (disposed || !gameId) return
+      const tNum = Number(turn)
+      const hasTurn = Number.isFinite(tNum)
+      if (!kind) {
+        if (hasTurn) {
+          clearTurnCaches(gameId, (tn) => tn === tNum)
+        }
+        return
+      }
+      if (kind === 'rollback' && hasTurn) {
+        const verStr = textVersion ? String(textVersion) : ''
+        clearTurnCaches(gameId, (tn, key) => {
+          if (tn > tNum) return true
+          if (tn < tNum) return false
+          if (!verStr) return true
+          const rpt = reports.get(key)
+          const snap = snapshots.get(key)
+          if (rpt?.textVersion && String(rpt.textVersion) !== verStr) return true
+          if (snap?.writtenVersion && String(snap.writtenVersion) !== verStr) return true
+          return false
+        })
+        pruneTimelineMemory(gameId, (item) => {
+          const it = Number(item.turn)
+          if (!Number.isFinite(it)) return false
+          if (it > tNum) return false
+          if (it === tNum && verStr && item.textVersion && String(item.textVersion) !== verStr) return false
+          return true
+        })
+        persistStyleHistory({ activeGameId: gameId })
+        return
+      }
+      if (kind === 'regenerate' && hasTurn) {
+        clearTurnCaches(gameId, (tn) => tn >= tNum)
+        pruneTimelineMemory(gameId, (item) => {
+          const it = Number(item.turn)
+          return Number.isFinite(it) && it < tNum
+        })
+        persistStyleHistory({ activeGameId: gameId })
+        return
+      }
+      if (kind === 'edit' && hasTurn) {
+        clearTurnCaches(gameId, (tn) => tn === tNum)
+        pruneTimelineMemory(gameId, (item) => {
+          const it = Number(item.turn)
+          return Number.isFinite(it) && it !== tNum
+        })
+        persistStyleHistory({ activeGameId: gameId })
+        return
+      }
+      if (kind === 'undo-rollback' && hasTurn) {
+        needsTimelineSync.add(gameId)
+        syncTimelineStateFromHost(gameId, tNum).catch(() => {})
+        return
       }
     }))
   }
 
   if (typeof ctx.tavern.onGameRemoved === 'function') {
     track(ctx.tavern.onGameRemoved(async ({ gameId }) => {
+      if (disposed) return
       autoEdits.delete(gameId)
       cardSpecCache.delete(gameId)
       lastGenHooks.delete(gameId)
@@ -4591,28 +5178,48 @@ export function apply(ctx) {
   }
 
   track(ctx.tavern.handle('dsh-tavern-autoproof/report', async ({ gameId, turn } = {}) => {
+    if (disposed) return null
     const key = `${gameId}:${turn}`
     let rpt = reports.get(key) || null
     let snap = snapshots.get(key) || null
-    if (!rpt && typeof ctx.tavern.readTurnData === 'function' && gameId && turn) {
-      try {
-        const saved = await ctx.tavern.readTurnData({ gameId, turn })
-        if (saved?.data?.snapshot) {
-          snap = saved.data.snapshot
+    let liveVer = ''
+    const hasGetTurn = typeof ctx.tavern.getTurn === 'function'
+    if (hasGetTurn && gameId && turn) {
+      const curTurnData = await ctx.tavern.getTurn({ gameId, turn }).catch(() => null)
+      liveVer = curTurnData?.textVersion ? String(curTurnData.textVersion) : ''
+    }
+    if (disposed) return null
+    // S1：檢查記憶體快取輪次與 textVersion，防止回退／重生成同輪號誤用舊快取
+    if (rpt && ((rpt.turn != null && Number(rpt.turn) !== Number(turn)) || (liveVer && rpt.textVersion && String(rpt.textVersion) !== liveVer))) {
+      rpt = null
+      reports.delete(key)
+    }
+    if (snap && ((snap.turn != null && Number(snap.turn) !== Number(turn)) || (liveVer && snap.writtenVersion && String(snap.writtenVersion) !== liveVer))) {
+      snap = null
+      snapshots.delete(key)
+    }
+    if (!rpt && gameId && turn) {
+      const saved = await readOwnTurnData(gameId, turn, liveVer)
+      if (saved) {
+        if (saved.snapshot) {
+          snap = saved.snapshot
           setBoundedMap(snapshots, key, snap, MAX_SNAPSHOT_CACHE)
           if (snap.reverted) revertedTurns.add(key)
         }
-        if (saved?.data?.report) {
-          rpt = saved.data.report
+        if (saved.report) {
+          rpt = saved.report
           setBoundedMap(reports, key, rpt, MAX_REPORT_CACHE)
         }
-      } catch {
-        // ignore
       }
     }
+    if (disposed) return null
     if (!rpt) {
       rpt = await proofTurn({ gameId, turn, force: false })
       snap = snapshots.get(key) || snap
+      if (hasGetTurn && gameId && turn) {
+        const curAfter = await ctx.tavern.getTurn({ gameId, turn }).catch(() => null)
+        if (curAfter?.textVersion) liveVer = String(curAfter.textVersion)
+      }
     }
     if (rpt && gameId && turn) {
       let isLatest = true
@@ -4621,36 +5228,58 @@ export function apply(ctx) {
         if (state && Number.isFinite(state.turn) && state.turn !== turn) isLatest = false
       }
       const reverted = Boolean(snap?.reverted || rpt.reverted || revertedTurns.has(key))
+      const snapMatchesTurn = Boolean(snap && (snap.turn == null || Number(snap.turn) === Number(turn)))
+      const snapVer = snapMatchesTurn ? String(snap?.writtenVersion || '') : ''
+      const versionMatches = hasGetTurn
+        ? Boolean(liveVer && snapVer && liveVer === snapVer)
+        : Boolean(snapVer)
       rpt.reverted = reverted
-      rpt.hasSnapshot = Boolean(snap?.originalRaw || rpt.hasSnapshot)
-      rpt.canUndo = Boolean((snap?.originalRaw || rpt.hasSnapshot) && !reverted && isLatest)
+      rpt.hasSnapshot = Boolean(snapMatchesTurn && snap?.originalRaw)
+      rpt.canUndo = Boolean(snapMatchesTurn && snap?.originalRaw && versionMatches && !reverted && isLatest)
       if (!Array.isArray(rpt.diffs) && Array.isArray(snap?.diffs)) rpt.diffs = snap.diffs
     }
     return rpt
   }))
 
   track(ctx.tavern.handle('dsh-tavern-autoproof/undo', async ({ gameId, turn } = {}) => {
+    if (disposed) return { ok: false, error: '插件已卸載' }
     if (!gameId || !turn) return { ok: false, error: '缺少 gameId 或 turn' }
+    if (typeof ctx.tavern.getTurn !== 'function' || typeof ctx.tavern.editTurn !== 'function') {
+      return { ok: false, error: '宿主不支援還原寫回' }
+    }
+    const turnData = await ctx.tavern.getTurn({ gameId, turn }).catch(() => null)
+    if (disposed) return { ok: false, error: '插件已卸載' }
+    const liveVer = turnData?.textVersion ? String(turnData.textVersion) : ''
+    if (!liveVer) return { ok: false, error: '無法取得目前文字版本' }
+
     const key = `${gameId}:${turn}`
     let snap = snapshots.get(key) || null
     let rpt = reports.get(key) || null
-    if ((!snap || !rpt) && typeof ctx.tavern.readTurnData === 'function') {
-      try {
-        const saved = await ctx.tavern.readTurnData({ gameId, turn })
-        if (saved?.data?.snapshot) {
-          snap = saved.data.snapshot
+    if (snap && ((snap.turn != null && Number(snap.turn) !== Number(turn)) || (snap.writtenVersion && String(snap.writtenVersion) !== liveVer))) {
+      snap = null
+    }
+    if (rpt && ((rpt.turn != null && Number(rpt.turn) !== Number(turn)) || (rpt.textVersion && String(rpt.textVersion) !== liveVer))) {
+      rpt = null
+    }
+    if (!snap || !rpt) {
+      const saved = await readOwnTurnData(gameId, turn, liveVer)
+      if (saved) {
+        if (!snap && saved.snapshot) {
+          snap = saved.snapshot
           setBoundedMap(snapshots, key, snap, MAX_SNAPSHOT_CACHE)
         }
-        if (saved?.data?.report) {
-          rpt = saved.data.report
+        if (!rpt && saved.report) {
+          rpt = saved.report
           setBoundedMap(reports, key, rpt, MAX_REPORT_CACHE)
         }
-      } catch {
-        // ignore
       }
     }
+    if (disposed) return { ok: false, error: '插件已卸載' }
     if (!snap || !snap.originalRaw) {
       return { ok: false, error: '找不到此輪的原文快照（未修改或未保存）' }
+    }
+    if (snap.turn != null && Number(snap.turn) !== Number(turn)) {
+      return { ok: false, error: '快照輪次與目前輪次不符，已拒絕還原' }
     }
     if (snap.reverted) {
       return { ok: true, alreadyReverted: true, report: rpt }
@@ -4661,23 +5290,24 @@ export function apply(ctx) {
         return { ok: false, error: `僅最新一輪可還原原文（目前為第 ${state.turn} 輪）` }
       }
     }
-    if (typeof ctx.tavern.getTurn !== 'function' || typeof ctx.tavern.editTurn !== 'function') {
-      return { ok: false, error: '宿主不支援還原寫回' }
+    const snapVer = String(snap.writtenVersion || '')
+    if (!snapVer || liveVer !== snapVer) {
+      return { ok: false, error: '正文已變更或快照版本不符，無法還原' }
     }
-    const turnData = await ctx.tavern.getTurn({ gameId, turn })
-    const curVer = turnData?.textVersion || rpt?.textVersion
-    if (!curVer) return { ok: false, error: '無法取得目前文字版本' }
+    if (disposed) return { ok: false, error: '插件已卸載' }
 
     const updated = await ctx.tavern.editTurn({
       gameId,
       turn,
-      textVersion: curVer,
+      textVersion: snapVer,
       text: snap.originalRaw,
       polish: false,
     })
-    const nextVer = updated?.textVersion || curVer
+    if (disposed) return { ok: false, error: '插件已卸載' }
+    const nextVer = updated?.textVersion || snapVer
     revertedTurns.add(key)
     snap.reverted = true
+    snap.writtenVersion = nextVer
     editsOf(gameId).set(turn, nextVer)
     if (rpt) {
       rpt.reverted = true
@@ -4686,23 +5316,44 @@ export function apply(ctx) {
       rpt.note = '已手動一鍵還原原文（已鎖定，非手動「重新校對」不再自動改寫）'
     }
     if (typeof ctx.tavern.saveTurnData === 'function') {
-      await ctx.tavern.saveTurnData({
+      const maxTurnBytes = Number.isFinite(ctx._turnDataMaxBytes) && ctx._turnDataMaxBytes > 0
+        ? ctx._turnDataMaxBytes
+        : TURN_DATA_MAX_BYTES
+      const packed = buildTurnDataPayloadWithinBudget({
         gameId,
         turn,
         textVersion: nextVer,
-        data: { report: rpt, snapshot: snap },
-      }).catch(() => {})
+        report: rpt,
+        snapshot: snap,
+        timeline: null,
+      }, maxTurnBytes)
+      try {
+        await ctx.tavern.saveTurnData({
+          gameId,
+          turn,
+          textVersion: nextVer,
+          data: packed.ok ? packed.data : packed.fallbackReportOnly,
+        })
+      } catch (saveErr) {
+        if (rpt) {
+          rpt.snapshotPersisted = false
+          rpt.sessionOnlyUndo = true
+          rpt.saveTurnDataError = String(saveErr?.message || saveErr).slice(0, 200)
+        }
+        emitLog({ evt: 'save-turn-data-error', gameId, turn, op: 'undo', error: String(saveErr?.message || saveErr).slice(0, 200) })
+      }
     }
     emitLog({ evt: 'undo', gameId, turn, reverted: true })
     return { ok: true, report: rpt }
   }))
 
   track(ctx.tavern.handle('dsh-tavern-autoproof/proof', async ({ gameId, turn } = {}) => {
+    if (disposed) return null
     return await proofTurn({ gameId, turn, force: true })
   }))
 
   track(ctx.tavern.handle('dsh-tavern-autoproof/tick', async ({ gameId, turn, textVersion } = {}) => {
-    if (!gameId || !turn) return { ok: false }
+    if (disposed || !gameId || !turn) return { ok: false }
     const key = `${gameId}:${turn}`
     const existing = reports.get(key)
     if (existing && existing.textVersion === textVersion) return { ok: true, cached: true }
@@ -5120,10 +5771,12 @@ export function apply(ctx) {
     return { ok: true }
   }))
 
-  let disposed = false
   const disposePlugin = () => {
     if (disposed) return
     disposed = true
+    try {
+      pluginAbortCtrl.abort(Object.assign(new Error('plugin-disposed'), { name: 'AbortError' }))
+    } catch {}
     for (const dispose of disposers.splice(0)) {
       try { dispose() } catch {}
     }
@@ -5136,6 +5789,8 @@ export function apply(ctx) {
     requeueCounts.clear()
     cardSpecCache.clear()
     styleHistory.clear()
+    goldenAnchorsByGame.clear()
+    needsTimelineSync.clear()
     settingsByGame.clear()
     settingsByCard.clear()
     hostBaselineByGame.clear()
@@ -5174,6 +5829,7 @@ export const __test = Object.freeze({
   buildRewriteSystem,
   PLUGIN_VERSION,
   surgicalPolishParagraph,
+  buildTurnDataPayloadWithinBudget,
   runLocalTier1Pipeline,
   runOfflineProof,
   buildVerbalizedSamplingBlock,
