@@ -54,13 +54,19 @@ import {
   parseWhitelistLines,
   maskWhitelistSpans,
   extractDynamicImagery,
+  SCENE_TAG_MAP,
   extractStyleAnchorsFromText,
+  collectSceneAnchorPool,
+  countAnchorsByScene,
+  mergeStyleAnchors,
   rotateSampleAnchors,
   parseCharacterVoices,
   clauseHits,
   checkVoiceConsistency,
   formatVoiceInjectionBlock,
+  formatTier2SpeakerVoiceHint,
   serializeCharacterVoices,
+  mergeCharacterVoices,
   splitExtractStyleSections,
   parseAnonymizedStyleAnchors,
   findSpeechObjDefects,
@@ -125,6 +131,17 @@ import {
   extractTurnNoveltyTokens,
   computePacingThermostat,
 } from './lib/multi-turn-thermostat.mjs'
+import {
+  DECISION_PROVIDERS,
+  getDecisionProviderMeta,
+  resolveDecisionEndpoint,
+  parseDecisionKeyInput,
+  maskDecisionSecret,
+  runDecisionJudge,
+  judgePreGenRoute,
+  judgePostTurnFlavor,
+  judgeRewriteFidelity,
+} from './lib/decision-judge.mjs'
 import {
   CHAR_FIXES,
   CHAR_FIXES_T2S,
@@ -1984,7 +2001,7 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
     vsMirrorNotes = [],
     resolvedHabits = [],
     behaviorHints = [],
-    maxTotalChars = 2200,
+    maxTotalChars = 3400,
   } = extra
 
   const resolvedSet = new Set(Array.isArray(resolvedHabits) ? resolvedHabits : [])
@@ -2148,6 +2165,47 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
   let layers = buildLayers()
   let text = layers.text
   if (budget > 0 && text.length > budget) {
+    // 1. 先將寫作範例由 3 段以上收斂至 2 段（保底至少 1～2 段不被第一個砍光）
+    while (curAnchors.length > 2 && text.length > budget) {
+      curAnchors = curAnchors.slice(0, -1)
+      if (!droppedParts.includes('部分寫作範例')) droppedParts.push('部分寫作範例')
+      layers = buildLayers()
+      text = layers.text
+    }
+    // 2. 裁減多餘動態提醒（保留前 2 項關鍵提醒）
+    while (curHints.length > 2 && text.length > budget) {
+      curHints = curHints.slice(0, -1)
+      if (!droppedParts.includes('部分習慣提醒')) droppedParts.push('部分習慣提醒')
+      layers = buildLayers()
+      text = layers.text
+    }
+    // 3. 角色基因先裁非在場行與非首 2 位角色的長台詞範例（保護在場角色不被擠掉）
+    if (curVoice && text.length > budget) {
+      const vLines = curVoice.split('\n')
+      const protectedCap = Math.max(2, 1 + (Number(protectedVoiceLines) || 0))
+      while (vLines.length > protectedCap && text.length > budget) {
+        vLines.pop()
+        curVoice = vLines.join('\n')
+        layers = buildLayers()
+        text = layers.text
+      }
+      if (text.length > budget) {
+        for (let i = vLines.length - 1; i >= 3 && text.length > budget; i--) {
+          const stripped = vLines[i].replace(/｜代表台詞：[^｜\n]+/, '')
+          if (stripped !== vLines[i]) {
+            vLines[i] = stripped
+            curVoice = vLines.join('\n')
+            if (!droppedParts.includes('部分角色台詞範例')) droppedParts.push('部分角色台詞範例')
+            layers = buildLayers()
+            text = layers.text
+          }
+        }
+      }
+      if (vLines.length !== curVoice.split('\n').length || !droppedParts.includes('角色基因')) {
+        if (text.length > budget && !droppedParts.includes('角色基因')) droppedParts.push('角色基因')
+      }
+    }
+    // 4. 仍超預算時（例如極小預算上限），先壓縮剩餘寫作範例與提醒，再保護在場角色核心行
     while (curAnchors.length > 0 && text.length > budget) {
       curAnchors = curAnchors.slice(0, -1)
       if (!droppedParts.includes('寫作範例')) droppedParts.push('寫作範例')
@@ -2162,13 +2220,6 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
     }
     if (curVoice && text.length > budget) {
       const vLines = curVoice.split('\n')
-      const protectedCap = Math.max(2, 1 + (Number(protectedVoiceLines) || 0))
-      while (vLines.length > protectedCap && text.length > budget) {
-        vLines.pop()
-        curVoice = vLines.join('\n')
-        layers = buildLayers()
-        text = layers.text
-      }
       while (vLines.length > 2 && text.length > budget) {
         vLines.pop()
         curVoice = vLines.join('\n')
@@ -2308,6 +2359,7 @@ export function apply(ctx) {
   const pendingSettled = new Map() // `${gameId}:${turn}` -> latest queued settled payload
   const requeueCounts = new Map()  // `${gameId}:${turn}` -> requeue attempt counter
   const cardSpecCache = new Map() // gameId -> { script, limits, styleGuide }
+  const extractProgressByGame = new Map() // gameId -> { active, startedAt, updatedAt, stages }
   // 保留最近 6～10 輪的「候選類型」計數，不保存正文；用於辨識跨輪次的固定套路
   const styleHistory = new Map() // gameId -> Array<{ turn, keys }>
   const goldenAnchorsByGame = new Map() // gameId -> Array<{ turn, scene, text, concentration }>
@@ -2319,6 +2371,7 @@ export function apply(ctx) {
   const snapshots = new Map()    // `${gameId}:${turn}` -> { originalRaw, diffs, reverted }
   const revertedTurns = new Set() // `${gameId}:${turn}` -> locked against automatic re-edit after undo
   const modelTracker = createModelLatencyTracker()
+  const decisionSecrets = {} // provider -> { mode: 'stored'|'env', value?|envName? }
   let globalSettings = null
   let globalHostBaseline = null
   let pluginDataReady = false
@@ -2408,6 +2461,13 @@ export function apply(ctx) {
               }
             }
           }
+          if (saved.decisionSecrets && typeof saved.decisionSecrets === 'object') {
+            for (const [prov, rec] of Object.entries(saved.decisionSecrets)) {
+              if (rec && typeof rec === 'object' && !decisionSecrets[prov]) {
+                decisionSecrets[prov] = rec
+              }
+            }
+          }
         }
         pluginDataReady = true
         return true
@@ -2466,7 +2526,40 @@ export function apply(ctx) {
     if (Object.keys(perGolden).length > 0) {
       payload.goldenAnchorsByGame = perGolden
     }
+    if (Object.keys(decisionSecrets).length > 0) {
+      payload.decisionSecrets = { ...decisionSecrets }
+    }
     return payload
+  }
+
+  async function readHostDecisionStatus() {
+    if (!ctx.tavern?.capabilities?.decisionJudge || typeof ctx.tavern.decisionJudgeStatus !== 'function') {
+      return { supported: false, available: false, provider: '', model: '', capabilities: {} }
+    }
+    try {
+      const st = await ctx.tavern.decisionJudgeStatus()
+      return {
+        supported: true,
+        available: Boolean(st?.available),
+        provider: String(st?.provider || ''),
+        model: String(st?.model || ''),
+        capabilities: (st?.capabilities && typeof st.capabilities === 'object') ? st.capabilities : {},
+      }
+    } catch {
+      return { supported: true, available: false, provider: '', model: '', capabilities: {} }
+    }
+  }
+
+  function buildDecisionKeyStatusMap() {
+    const out = {}
+    for (const prov of Object.keys(DECISION_PROVIDERS)) {
+      out[prov] = maskDecisionSecret(decisionSecrets[prov])
+    }
+    return out
+  }
+
+  function getDecisionSecretForCfg(cfg) {
+    return decisionSecrets[cfg?.decisionProvider || 'openai-compatible'] || null
   }
 
   async function getStorageStatus() {
@@ -3071,23 +3164,77 @@ export function apply(ctx) {
           const anchorSource = userAnchorsPool ? 'user' : (selfGoldenArr.length ? 'self_golden' : 'none')
           const rotOffset = history.length ? Number(history[history.length - 1]?.turn || history.length) : 0
           const lastSceneKind = history.length ? String(history[history.length - 1]?.sceneKind || '') : ''
-          const rotated = anchorsPool
-            ? rotateSampleAnchors(anchorsPool, { offset: rotOffset, limit: 2, sceneHint: lastSceneKind, driftVector: driftRes })
-            : { selected: [], total: 0, matchedScene: '', matchedCount: 0, driftAligned: false, driftAlignedReason: '' }
+          const inputTrim = String(input || '').trim()
+          const inputScene = hanzi(inputTrim) >= 6 ? classifyAnchorScene(inputTrim) : ''
+          let predictedSceneKind = (inputScene && inputScene !== 'daily') ? inputScene : lastSceneKind
           const voiceProfiles = parseCharacterVoices(cfg.characterVoices || '')
           const lastTurn = history.length ? Number(history[history.length - 1]?.turn) : 0
           const lastTurnText = (gameId && Number.isInteger(lastTurn) && lastTurn > 0)
             ? String(snapshots.get(`${gameId}:${lastTurn}`)?.originalRaw || '').slice(-1600)
             : ''
-          const activeVoiceText = [String(input || ''), lastTurnText].filter(Boolean).join('\n')
+          const activeVoiceText = [inputTrim, lastTurnText].filter(Boolean).join('\n')
           const activeCast = computeActiveCastState(history, voiceProfiles, { currentText: activeVoiceText, ttlTurns: 4 })
           if (groupCtx.active && groupCtx.presentNames.length > 0) {
             for (const nm of groupCtx.presentNames) {
               if (!activeCast.activeNames.includes(nm)) activeCast.activeNames.push(nm)
             }
           }
+          let decisionRouteInfo = null
+          let decisionRouteRecord = null
+          const wantPreDecision = cfg.decisionMode !== 'off'
+            && cfg.decisionMode !== 'post_only'
+            && cfg.decisionPreRoute !== false
+            && (anchorsPool || voiceProfiles.length >= 2)
+          if (wantPreDecision) {
+            decisionRouteInfo = await judgePreGenRoute({
+              tavern: ctx.tavern,
+              gameId,
+              cfg,
+              secretRecord: getDecisionSecretForCfg(cfg),
+              input: inputTrim,
+              lastTurnText,
+              voiceProfiles,
+              timeoutMs: Math.max(1000, Number(cfg.decisionTimeoutMs) || 2500),
+            })
+            decisionRouteRecord = {
+              enabled: true,
+              attempted: true,
+              ok: Boolean(decisionRouteInfo?.ok),
+              source: decisionRouteInfo?.source || 'none',
+              provider: decisionRouteInfo?.provider || '',
+              model: decisionRouteInfo?.model || '',
+              sceneKind: decisionRouteInfo?.sceneKind || '',
+              focusChar: decisionRouteInfo?.focusChar || '',
+              ms: Number(decisionRouteInfo?.ms) || 0,
+              error: decisionRouteInfo?.ok ? '' : String(decisionRouteInfo?.error || ''),
+            }
+            emitLog({
+              evt: 'decision-pre',
+              gameId,
+              ok: decisionRouteRecord.ok,
+              source: decisionRouteRecord.source,
+              provider: decisionRouteRecord.provider,
+              model: decisionRouteRecord.model,
+              sceneKind: decisionRouteRecord.sceneKind,
+              focusChar: decisionRouteRecord.focusChar,
+              ms: decisionRouteRecord.ms,
+              error: decisionRouteRecord.error,
+            })
+            if (decisionRouteRecord.ok) {
+              if (decisionRouteRecord.sceneKind) predictedSceneKind = decisionRouteRecord.sceneKind
+              if (decisionRouteRecord.focusChar && !activeCast.activeNames.includes(decisionRouteRecord.focusChar)) {
+                activeCast.activeNames.unshift(decisionRouteRecord.focusChar)
+              }
+            }
+          }
+          const rotated = anchorsPool
+            ? rotateSampleAnchors(anchorsPool, { offset: rotOffset, limit: 3, sceneHint: predictedSceneKind, driftVector: driftRes })
+            : { selected: [], total: 0, matchedScene: '', matchedCount: 0, driftAligned: false, driftAlignedReason: '' }
           const voiceBlock = formatVoiceInjectionBlock(voiceProfiles, {
-            maxItems: 10,
+            presentOnly: true,
+            maxActive: 6,
+            fallbackCoreCount: 2,
+            includeSamples: true,
             activeText: activeVoiceText,
             activeCastNames: activeCast.activeNames,
             escalatedVoiceNames: activeCast.voiceDriftEscalated,
@@ -3127,7 +3274,7 @@ export function apply(ctx) {
                 pacingGenInjected: false,
                 preHintActive: false,
                 turnSectionChars: 0,
-                turnSectionBudget: 2200,
+                turnSectionBudget: 3400,
                 turnSectionTruncated: false,
                 turnSectionDropped: [],
                 thermostatReceipt: null,
@@ -3139,6 +3286,7 @@ export function apply(ctx) {
                 injectedHabits: [],
                 driftRes,
                 efficacy,
+                decisionRoute: decisionRouteRecord,
               })
             }
             return ''
@@ -3227,6 +3375,17 @@ export function apply(ctx) {
             ...(behaviorAdapt.endingMonotony ? ['ending_monotony'] : []),
           ])].filter((h) => !resolvedSet.has(h))
 
+          const injectedItems = Array.isArray(builtMeta.injectedItems) ? [...builtMeta.injectedItems] : []
+          if (decisionRouteRecord?.attempted) {
+            if (decisionRouteRecord.ok) {
+              const srcTxt = decisionRouteRecord.source === 'host' ? '宿主復用' : '本插件自訂'
+              const sceneTxt = SCENE_TAG_MAP[decisionRouteRecord.sceneKind] || decisionRouteRecord.sceneKind || '未指定'
+              const detail = `場景：${sceneTxt}${decisionRouteRecord.focusChar ? ` · 焦點角色：${decisionRouteRecord.focusChar}` : ''}（${srcTxt}${decisionRouteRecord.model ? `/${decisionRouteRecord.model}` : ''} · ${decisionRouteRecord.ms}ms）`
+              injectedItems.push({ layer: 'dynamic', tag: '決策模型語意路由', detail })
+            } else {
+              injectedItems.push({ layer: 'dynamic', tag: '決策模型語意路由（回退本地）', detail: decisionRouteRecord.error || '逾時或未配置' })
+            }
+          }
           const thermostatReceipt = {
             chars: builtMeta.chars,
             budget: builtMeta.budget,
@@ -3234,7 +3393,7 @@ export function apply(ctx) {
             dynamicDeltaChars: builtMeta.dynamicDeltaChars || 0,
             truncated: Boolean(builtMeta.truncated),
             droppedParts: builtMeta.droppedParts || [],
-            injectedItems: builtMeta.injectedItems || [],
+            injectedItems,
             resolvedHabits: efficacy.resolvedHabits || [],
             escalatedHabits: efficacy.escalatedHabits || [],
           }
@@ -3278,6 +3437,7 @@ export function apply(ctx) {
               injectedHabits,
               driftRes,
               efficacy,
+              decisionRoute: decisionRouteRecord,
             })
           }
           return builtMeta.text
@@ -3685,7 +3845,7 @@ export function apply(ctx) {
             styleCardGenUsed: Boolean(lastHook?.styleCardApplied),
             styleCardTier2Used: false,
             turnSectionChars: lastHook?.turnSectionChars || 0,
-            turnSectionBudget: lastHook?.turnSectionBudget || 2200,
+            turnSectionBudget: lastHook?.turnSectionBudget || 3400,
             turnSectionTruncated: Boolean(lastHook?.turnSectionTruncated),
             turnSectionDropped: lastHook?.turnSectionDropped || [],
             stablePrefixChars: lastHook?.stablePrefixChars || 0,
@@ -3776,6 +3936,10 @@ export function apply(ctx) {
             pacingNovelty: pacingAfter.avgNovelty,
             pacingGenInjected: Boolean(lastHook?.pacingGenInjected),
             thermostatReceipt: lastHook?.thermostatReceipt || null,
+            decisionMode: cfg.decisionMode || 'auto',
+            decisionSourcePref: cfg.decisionSource || 'auto',
+            decisionRoute: lastHook?.decisionRoute || null,
+            decisionJudge: null,
             cooldownMode: cfg.cooldownPool || 'inject',
             turnMicroActions: [
               ...Object.entries(microActionData.counts || {}).map(([word, count]) => ({ word, count })),
@@ -3858,6 +4022,34 @@ export function apply(ctx) {
               keepHits: 0,
             },
           },
+        }
+
+        const postDecisionTimeoutMs = Math.max(4500, Number(cfg.decisionTimeoutMs) || 2500)
+        const ensureDecisionJudgeFeature = () => {
+          if (!report.features.decisionJudge) {
+            report.features.decisionJudge = {
+              enabled: cfg.decisionMode !== 'off' && cfg.decisionMode !== 'pre_only',
+              attempted: false,
+              ok: false,
+              source: 'none',
+              provider: '',
+              model: '',
+              hiddenAiProb: null,
+              voiceOocProb: null,
+              ms: 0,
+              error: '',
+              vetoBypass: false,
+              softSkip: false,
+              fidelityEnabled: cfg.decisionMode !== 'off' && cfg.decisionMode !== 'pre_only' && cfg.decisionFidelityGuard !== false,
+              fidelityChecked: 0,
+              fidelityPassed: 0,
+              fidelityRejected: 0,
+              fidelityErrors: 0,
+              fidelityMs: 0,
+              fidelityLastError: '',
+            }
+          }
+          return report.features.decisionJudge
         }
 
         const tier2On = cfg.tier2 !== false && cfg.nsfwRouting !== 'local_only'
@@ -4005,11 +4197,52 @@ export function apply(ctx) {
                 force,
               })
             : { bypass: false, reason: '' }
-          if (cleanBypass.bypass) {
+          let decisionPostInfo = null
+          const wantPostGate = tier2On
+            && cfg.decisionMode !== 'off'
+            && cfg.decisionMode !== 'pre_only'
+            && cfg.decisionPostGate !== false
+          if (wantPostGate) {
+            decisionPostInfo = await judgePostTurnFlavor({
+              tavern: ctx.tavern,
+              gameId,
+              cfg,
+              secretRecord: getDecisionSecretForCfg(cfg),
+              turnText: visible,
+              hasHardP0: anyHardP0InNumbered,
+              timeoutMs: postDecisionTimeoutMs,
+              signal: pluginAbortCtrl.signal,
+            })
+            const dj = ensureDecisionJudgeFeature()
+            dj.attempted = true
+            dj.ms = Number(decisionPostInfo?.ms) || 0
+            dj.source = decisionPostInfo?.source || 'none'
+            dj.provider = decisionPostInfo?.provider || ''
+            dj.model = decisionPostInfo?.model || ''
+            if (decisionPostInfo?.ok) {
+              dj.ok = true
+              dj.hiddenAiProb = decisionPostInfo.hiddenAiProb
+              dj.voiceOocProb = decisionPostInfo.voiceOocProb
+              dj.error = ''
+            } else {
+              dj.ok = false
+              dj.error = String(decisionPostInfo?.error || '未回傳有效判定')
+            }
+          }
+          if (cleanBypass.bypass && decisionPostInfo?.ok && decisionPostInfo.vetoCleanBypass) {
+            report.tier2.decisionVetoBypass = true
+            ensureDecisionJudgeFeature().vetoBypass = true
+          } else if (cleanBypass.bypass) {
             report.tier2.cleanStreakBypassed = true
             report.tier2.skippedLowSignal += numbered.length
             numbered.length = 0
             report.tier2.skipReason = 'clean-streak-bypass'
+          } else if (!force && tier2On && numbered.length > 0 && numbered.length <= 2 && decisionPostInfo?.ok && decisionPostInfo.allowSoftSkip) {
+            report.tier2.decisionSoftSkipped = true
+            report.tier2.skippedLowSignal += numbered.length
+            numbered.length = 0
+            report.tier2.skipReason = 'decision-soft-skip'
+            ensureDecisionJudgeFeature().softSkip = true
           }
 
           report.tier2.segments = numbered.length
@@ -4019,7 +4252,7 @@ export function apply(ctx) {
           )
           report.tier2.nsfwAttempted = numbered.filter(s => s._isNsfw).length
           report.targetSegments = numbered.length
-          if (numbered.length === 0 && !report.tier2.cleanStreakBypassed) {
+          if (numbered.length === 0 && !report.tier2.cleanStreakBypassed && !report.tier2.decisionSoftSkipped) {
             report.tier2.skipReason = !tier2On
               ? 'local-only'
               : (report.tier2.skippedLowSignal > 0 ? 'low-signal-filtered' : 'all-filtered')
@@ -4089,9 +4322,18 @@ export function apply(ctx) {
                 const speakerHint = seg._speakerName
                   ? `【當前氣泡說話角色】${seg._speakerName}（請維持該角色獨立口吻與立場，勿與其他角色混聲）`
                   : ''
+                const speakerVoiceHint = (hasDialogueText && voiceProfiles.length > 0)
+                  ? formatTier2SpeakerVoiceHint(seg.content, voiceProfiles, {
+                      explicitSpeaker: seg._speakerName || '',
+                      maxSpeakers: 2,
+                      maxSamplesPerChar: 2,
+                      maxChars: 320,
+                    })
+                  : ''
                 const prompt = [
                   `【校對模式】${mode}`,
                   speakerHint,
+                  speakerVoiceHint,
                   '【本段命中類型】' + (findings.join('、') || '局部校對'),
                   locatedSpans.length
                     ? `【精準定位命中（以下片段均為確診 AI 腔或冗餘動作，必須實質改寫，不可原句照抄）】\n- ${locatedSpans.join('\n- ')}`
@@ -4300,6 +4542,44 @@ export function apply(ctx) {
                     }
                     return null
                   }
+                  const wantFidelity = cfg.decisionMode !== 'off'
+                    && cfg.decisionMode !== 'pre_only'
+                    && cfg.decisionFidelityGuard !== false
+                    && hanzi(seg.content) >= 24
+                    && text !== seg.content.trim()
+                    && calcBigramJaccard(seg.content, text) < 0.55
+                  if (wantFidelity) {
+                    const fid = await judgeRewriteFidelity({
+                      tavern: ctx.tavern,
+                      gameId,
+                      cfg,
+                      secretRecord: getDecisionSecretForCfg(cfg),
+                      original: seg.content,
+                      rewritten: text,
+                      timeoutMs: postDecisionTimeoutMs,
+                      signal: effectiveSignal,
+                    })
+                    const dj = ensureDecisionJudgeFeature()
+                    dj.fidelityChecked = (dj.fidelityChecked || 0) + 1
+                    dj.fidelityMs = (dj.fidelityMs || 0) + (Number(fid?.ms) || 0)
+                    if (!dj.model && fid?.model) {
+                      dj.source = fid.source || dj.source
+                      dj.provider = fid.provider || dj.provider
+                      dj.model = fid.model
+                    }
+                    if (fid?.ok) {
+                      if (fid.drifted) {
+                        report.tier2.guardRejected = (report.tier2.guardRejected || 0) + 1
+                        report.tier2.decisionFidelityRejected = (report.tier2.decisionFidelityRejected || 0) + 1
+                        dj.fidelityRejected = (dj.fidelityRejected || 0) + 1
+                        return null
+                      }
+                      dj.fidelityPassed = (dj.fidelityPassed || 0) + 1
+                    } else {
+                      dj.fidelityErrors = (dj.fidelityErrors || 0) + 1
+                      dj.fidelityLastError = String(fid?.error || 'fidelity-error')
+                    }
+                  }
                   chosenText = text
                 } else {
                   // Best-of-N 局部候補平行生成 + 本地確定性評分擇優
@@ -4471,10 +4751,21 @@ export function apply(ctx) {
                   segBlocks.push(`${marker}\n（${metaBits}）\n${seg.content.trim()}`)
                 }
 
+                const batchHasDialogue = batch.some((s) => /[「『“"][^「」『』“”"]+[」』”"]/.test(s.content))
+                const batchSpeakerNames = [...new Set(batch.map((s) => s._speakerName).filter(Boolean))]
+                const batchVoiceHint = (batchHasDialogue && voiceProfiles.length > 0)
+                  ? formatTier2SpeakerVoiceHint(batch.map((s) => s.content).join('\n'), voiceProfiles, {
+                      explicitSpeaker: batchSpeakerNames[0] || '',
+                      maxSpeakers: 4,
+                      maxSamplesPerChar: 1,
+                      maxChars: 480,
+                    })
+                  : ''
                 const batchPrompt = [
                   `【批次局部校對｜mode=${mode}｜共 ${batch.length} 段】`,
                   `每段開頭皆有 ${useSentinel ? '<<<SEG_編號>>>' : '[編號]'} 標記。請依序只輸出校對後各段正文並保留原標記；不可合併、漏段，未確診問題句逐字保留。`
                     + (allowKeep ? `（僅對無【定位】命中且確認無需修改的段落，可只輸出 ${KEEP_SENTINEL} 省略重抄）` : ''),
+                  batchVoiceHint,
                   batchExemplars.length ? `【對照範例（僅參考語感，勿照抄）】\n${batchExemplars.join('\n')}` : '',
                   segBlocks.join('\n\n'),
                 ].filter(Boolean).join('\n\n')
@@ -4617,10 +4908,51 @@ export function apply(ctx) {
                     continue
                   }
                   candidates.sort((a, b) => b.score - a.score)
-                  if (nBatch > 1 && candidates[0].idx > 0) batchWon = true
-                  finalizeBatchSegment(seg, candidates[0].text, {
+                  const topCand = candidates[0]
+                  const wantBatchFid = !topCand.isKeepRaw
+                    && cfg.decisionMode !== 'off'
+                    && cfg.decisionMode !== 'pre_only'
+                    && cfg.decisionFidelityGuard !== false
+                    && hanzi(seg.content) >= 24
+                    && topCand.text !== seg.content.trim()
+                    && calcBigramJaccard(seg.content, topCand.text) < 0.55
+                  if (wantBatchFid) {
+                    const fid = await judgeRewriteFidelity({
+                      tavern: ctx.tavern,
+                      gameId,
+                      cfg,
+                      secretRecord: getDecisionSecretForCfg(cfg),
+                      original: seg.content,
+                      rewritten: topCand.text,
+                      timeoutMs: postDecisionTimeoutMs,
+                      signal: effectiveSignal,
+                    })
+                    const dj = ensureDecisionJudgeFeature()
+                    dj.fidelityChecked = (dj.fidelityChecked || 0) + 1
+                    dj.fidelityMs = (dj.fidelityMs || 0) + (Number(fid?.ms) || 0)
+                    if (!dj.model && fid?.model) {
+                      dj.source = fid.source || dj.source
+                      dj.provider = fid.provider || dj.provider
+                      dj.model = fid.model
+                    }
+                    if (fid?.ok) {
+                      if (fid.drifted) {
+                        finalizedNums.add(seg.num)
+                        report.tier2.guardRejected = (report.tier2.guardRejected || 0) + 1
+                        report.tier2.decisionFidelityRejected = (report.tier2.decisionFidelityRejected || 0) + 1
+                        dj.fidelityRejected = (dj.fidelityRejected || 0) + 1
+                        continue
+                      }
+                      dj.fidelityPassed = (dj.fidelityPassed || 0) + 1
+                    } else {
+                      dj.fidelityErrors = (dj.fidelityErrors || 0) + 1
+                      dj.fidelityLastError = String(fid?.error || 'fidelity-error')
+                    }
+                  }
+                  if (nBatch > 1 && topCand.idx > 0) batchWon = true
+                  finalizeBatchSegment(seg, topCand.text, {
                     isMidStream: false,
-                    isKeepRaw: candidates[0].isKeepRaw,
+                    isKeepRaw: topCand.isKeepRaw,
                   })
                 }
                 if (batchWon) report.tier2.bestOfNWins += 1
@@ -5174,7 +5506,7 @@ export function apply(ctx) {
           verbalizedSampling: Boolean(cfg.verbalizedSampling),
           verbalizedSamplingGenInjected: Boolean(report.features?.verbalizedSamplingGenInjected),
           turnSectionChars: report.features?.turnSectionChars || 0,
-          turnSectionBudget: report.features?.turnSectionBudget || 2200,
+          turnSectionBudget: report.features?.turnSectionBudget || 3400,
           turnSectionTruncated: Boolean(report.features?.turnSectionTruncated),
           turnSectionDropped: report.features?.turnSectionDropped || [],
           stablePrefixChars: report.features?.stablePrefixChars || 0,
@@ -5197,6 +5529,26 @@ export function apply(ctx) {
           batchProfile: report.tier2.timing?.batchProfile || '',
           recurring: recurringStyleKeys,
           groupDmMode: groupCtx.active ? groupCtx.outputMode : 'off',
+          decisionMode: report.features?.decisionMode || 'auto',
+          decisionPreOk: Boolean(report.features?.decisionRoute?.ok),
+          decisionPreSource: report.features?.decisionRoute?.source || '',
+          decisionPreModel: report.features?.decisionRoute?.model || '',
+          decisionPreScene: report.features?.decisionRoute?.sceneKind || '',
+          decisionPreChar: report.features?.decisionRoute?.focusChar || '',
+          decisionPreMs: report.features?.decisionRoute?.ms || 0,
+          decisionPreError: report.features?.decisionRoute?.error || '',
+          decisionPostOk: Boolean(report.features?.decisionJudge?.ok),
+          decisionPostSource: report.features?.decisionJudge?.source || '',
+          decisionPostModel: report.features?.decisionJudge?.model || '',
+          decisionPostHiddenAi: report.features?.decisionJudge?.hiddenAiProb ?? null,
+          decisionPostVoiceOoc: report.features?.decisionJudge?.voiceOocProb ?? null,
+          decisionPostMs: report.features?.decisionJudge?.ms || 0,
+          decisionPostError: report.features?.decisionJudge?.error || '',
+          decisionVetoBypass: Boolean(report.features?.decisionJudge?.vetoBypass),
+          decisionSoftSkip: Boolean(report.features?.decisionJudge?.softSkip),
+          decisionFidelityChecked: report.features?.decisionJudge?.fidelityChecked || 0,
+          decisionFidelityRejected: report.features?.decisionJudge?.fidelityRejected || 0,
+          decisionFidelityErrors: report.features?.decisionJudge?.fidelityErrors || 0,
         })
         return report
       } finally {
@@ -5598,7 +5950,58 @@ export function apply(ctx) {
       hasGameOverride: Boolean((gameId && settingsByGame.has(gameId)) || (cardKey && settingsByCard.has(cardKey))),
       hasGlobalOverride: Boolean(globalSettings),
       hostBgModel: hostBg?.model ? `${hostBg.provider ? `${hostBg.provider}/` : ''}${hostBg.model}` : '',
+      hostDecisionStatus: await readHostDecisionStatus(),
+      decisionKeyStatus: buildDecisionKeyStatusMap(),
       storage: await getStorageStatus(),
+    }
+  }))
+
+  track(ctx.tavern.handle('dsh-tavern-autoproof/set-decision-key', async ({ provider = 'openai-compatible', value = '' } = {}) => {
+    const loaded = await ensureStyleHistoryLoaded()
+    if (!loaded) return { ok: false, error: '無法讀取既有插件設定檔，請稍後重試' }
+    const prov = DECISION_PROVIDERS[provider] ? provider : 'openai-compatible'
+    const prev = decisionSecrets[prov]
+    try {
+      const parsed = parseDecisionKeyInput(value)
+      if (!parsed) delete decisionSecrets[prov]
+      else decisionSecrets[prov] = parsed
+      await persistStyleHistory({ throwOnError: true })
+      emitLog({ evt: 'set-decision-key', provider: prov, cleared: !parsed, source: parsed?.mode || 'none', ok: true })
+      return { ok: true, provider: prov, keyStatus: maskDecisionSecret(decisionSecrets[prov]), decisionKeyStatus: buildDecisionKeyStatusMap() }
+    } catch (err) {
+      if (prev) decisionSecrets[prov] = prev
+      else delete decisionSecrets[prov]
+      return { ok: false, error: String(err?.message || err).slice(0, 160) }
+    }
+  }))
+
+  track(ctx.tavern.handle('dsh-tavern-autoproof/test-decision', async ({ gameId = '', config = {} } = {}) => {
+    const saved = await getEffectiveSettings(gameId)
+    const testCfg = normalizeSettings({ ...saved, ...(config && typeof config === 'object' ? config : {}) })
+    const prov = testCfg.decisionProvider || 'openai-compatible'
+    const meta = getDecisionProviderMeta(prov)
+    const endpoint = resolveDecisionEndpoint(prov, testCfg.decisionBaseUrl)
+    const res = await runDecisionJudge({
+      tavern: ctx.tavern,
+      gameId,
+      cfg: testCfg,
+      secretRecord: decisionSecrets[prov] || null,
+      input: '她笑著推開咖啡店門，窗外下著細雨。',
+      questions: [
+        { id: 'ping', type: 'noul', instructions: '這句話是否屬於平靜日常場景？' },
+      ],
+      timeoutMs: Math.max(1500, Number(testCfg.decisionTimeoutMs) || 3500),
+    })
+    emitLog({ evt: 'test-decision', gameId, ok: res.ok, source: res.source, provider: res.provider || prov, model: res.model || testCfg.decisionModel || meta.defaultModel, ms: res.ms || 0, error: res.error || '' })
+    return {
+      ok: res.ok,
+      source: res.source,
+      provider: res.provider || prov,
+      model: res.model || testCfg.decisionModel || meta.defaultModel,
+      endpoint: res.endpoint || endpoint,
+      ms: res.ms || 0,
+      probability: res.answers?.ping?.probability ?? null,
+      error: res.error || '',
     }
   }))
 
@@ -5682,6 +6085,10 @@ export function apply(ctx) {
       styleCardChars: (normalized.styleCardText || '').length,
       sampleAnchorsChars: (normalized.sampleAnchorsText || '').length,
       characterVoicesChars: (normalized.characterVoices || '').length,
+      decisionMode: normalized.decisionMode || 'auto',
+      decisionSource: normalized.decisionSource || 'auto',
+      decisionProvider: normalized.decisionProvider || 'openai-compatible',
+      decisionModel: normalized.decisionModel || '',
     })
     const effective = await getEffectiveSettings(gameId)
     return {
@@ -5721,6 +6128,11 @@ export function apply(ctx) {
     return { ok: true, settings: effective, storage: await getStorageStatus() }
   }))
 
+  track(ctx.tavern.handle('dsh-tavern-autoproof/extract-progress', async ({ gameId = '' } = {}) => {
+    const key = String(gameId || 'default')
+    return { ok: true, progress: extractProgressByGame.get(key) || null }
+  }))
+
   track(ctx.tavern.handle('dsh-tavern-autoproof/extract-style', async ({
     gameId,
     sampleText = '',
@@ -5728,9 +6140,16 @@ export function apply(ctx) {
     fileName = '',
     characterCandidates = '',
     preExtractedAnchors = [],
+    preExtractedAnchorPool = [],
+    extractStyleCard = true,
     extractAnchors = true,
     anchorMode = 'raw',
+    targetAnchorsPerScene = 3,
     extractVoices = true,
+    targetVoiceCount = 16,
+    mergeMode = 'replace',
+    existingAnchorsText = '',
+    existingVoicesText = '',
   } = {}) => {
     const raw = String(sampleText || '').trim()
     if (raw.length < 30) return { ok: false, error: '請貼上至少 30 字的小說或對話範文，或上傳 .txt / .md / .epub 小說檔。' }
@@ -5739,165 +6158,409 @@ export function apply(ctx) {
     const bgModel = await resolveProofModel(gameId, cfg)
     if (!llm || !bgModel?.model) return { ok: false, error: '沒有可用的後台或專用校對模型（llm / backgroundModel）' }
 
+    const wantStyleCard = extractStyleCard !== false
     const wantVoices = extractVoices !== false
     const wantAnchors = extractAnchors !== false
+    if (!wantStyleCard && !wantAnchors && !wantVoices) {
+      return { ok: false, error: '請至少勾選一項萃取目標（正面文風卡／寫作範例／多角色語言基因）。' }
+    }
     const resolvedAnchorMode = !wantAnchors ? 'off' : (anchorMode === 'anonymized' ? 'anonymized' : 'raw')
+    const perScene = Math.max(2, Math.min(4, Number(targetAnchorsPerScene) || 3))
+    const voiceCap = Math.max(10, Math.min(20, Number(targetVoiceCount) || 16))
+    const resolvedMergeMode = mergeMode === 'merge' ? 'merge' : 'replace'
+    const baseAnchorsText = String(existingAnchorsText || cfg.sampleAnchorsText || '')
+    const baseVoicesText = String(existingVoicesText || cfg.characterVoices || '')
+    const progressKey = String(gameId || 'default')
+    const now = Date.now()
+    const progress = {
+      active: true,
+      startedAt: now,
+      updatedAt: now,
+      stages: {
+        styleCard: { status: wantStyleCard ? 'pending' : 'skipped', ms: 0, error: '' },
+        anchors: { status: wantAnchors ? 'pending' : 'skipped', ms: 0, error: '', count: 0 },
+        voices: { status: wantVoices ? 'pending' : 'skipped', ms: 0, error: '', count: 0 },
+      },
+    }
+    const updateStage = (stageKey, patch) => {
+      progress.stages[stageKey] = { ...progress.stages[stageKey], ...patch }
+      progress.updatedAt = Date.now()
+      extractProgressByGame.set(progressKey, {
+        ...progress,
+        stages: {
+          styleCard: { ...progress.stages.styleCard },
+          anchors: { ...progress.stages.anchors },
+          voices: { ...progress.stages.voices },
+        },
+      })
+    }
+    updateStage('styleCard', {})
 
     const cardSpec = await getCardSpec(gameId)
     const scriptPref = cfg.script || 'auto'
     const toScript = scriptPref === 'simp' ? 'simp' : (scriptPref === 'trad' ? 'trad' : cardSpec.script)
+    const quoteStyle = toScript === 'simp' ? 'simp_curly' : 'trad_corner'
     const scriptHint = toScript === 'simp'
-      ? '必須統一使用簡體中文輸出整份指南。'
-      : '必須統一使用繁體中文輸出整份指南（不可夾雜簡體字）。'
+      ? '必須統一使用簡體中文輸出。'
+      : '必須統一使用繁體中文輸出（不可夾雜簡體字）。'
 
     const preSampled = raw.startsWith('【客觀語言指紋')
     const analyzed = preSampled
-      ? { statsSummary: String(bookStatsSummary || '').trim(), excerpt: raw.slice(0, 6400) }
-      : analyzeAndSampleNovel(raw, { maxTotalChars: 6000, sliceCount: 6 })
+      ? { statsSummary: String(bookStatsSummary || '').trim(), excerpt: raw.slice(0, 12400) }
+      : analyzeAndSampleNovel(raw, { maxTotalChars: 12000, sliceCount: 8 })
     const statsBlock = String(bookStatsSummary || analyzed.statsSummary || '').trim()
+
+    const knownCardNames = [...new Set([
+      ...(cardSpec.properNouns || []),
+      ...(cardSpec.englishNames || []),
+      ...parseCharacterVoices(baseVoicesText).map((p) => p.name),
+    ].filter(Boolean))]
 
     let freqCandidatesBlock = ''
     let rankedOrder = []
     if (wantVoices) {
       const clientFreqText = String(characterCandidates || '').trim()
       if (clientFreqText) {
-        freqCandidatesBlock = clientFreqText.slice(0, 4200)
+        freqCandidatesBlock = clientFreqText.slice(0, 9200)
         for (const ln of freqCandidatesBlock.split(/\r?\n/)) {
-          const mm = ln.match(/^\d+\.\s*([^\s（(｜|]+)/)
+          const mm = ln.match(/^\d+\.\s*(?:\[卡片角色\]\s*)?([^\s（(｜|]+)/)
           if (mm && mm[1]) rankedOrder.push(mm[1].trim())
         }
       } else {
         const ranked = rankFrequentDialogueCharacters(raw, {
-          maxCharacters: 16,
-          knownNames: [...(cardSpec.properNouns || []), ...(cardSpec.englishNames || [])],
+          maxCharacters: 36,
+          maxSamples: 6,
+          knownNames: knownCardNames,
         })
         rankedOrder = ranked.map((r) => r.name)
-        freqCandidatesBlock = formatFrequentCharactersForPrompt(ranked, { maxChars: 3600 })
+        freqCandidatesBlock = formatFrequentCharactersForPrompt(ranked, { maxChars: 9000 })
       }
-    }
-
-    const voiceSchemaHint = toScript === 'simp'
-      ? '角色名 | 语气=10~25字说话节奏/性格 | 口头禅=词1,词2 | 绝不说=具体禁用口语词1,禁用口语词2(填2~6字原话，勿写抽象类别)'
-      : '角色名 | 語氣=10~25字說話節奏/性格 | 口頭禪=詞1,詞2 | 絕不說=具體禁用口語詞1,禁用口語詞2(填2~6字原話，勿寫抽象類別)'
-    const sceneTagsExample = toScript === 'simp'
-      ? '[对白交锋]、[动作紧张]、[心理张力]、[日常过场]'
-      : '[對白交鋒]、[動作緊張]、[心理張力]、[日常過場]'
-
-    const sysSections = [
-      wantVoices
-        ? '你是小說文體與人物語氣分析專家。請綜合「客觀語言統計指紋」、「全書高頻出場角色排行」與「小說範文」，一次萃取以下指定區塊內容，並嚴格使用區塊標記輸出：'
-        : '你是跨題材小說文體分析專家。請綜合「客觀語言統計指紋」與「小說範文」，精準萃取出可移植的純文風（嚴禁帶入原作人名、地名與世界觀設定），並嚴格使用以下區塊標記輸出：',
-      scriptHint,
-      '',
-      '===STYLE_CARD===',
-      '輸出 130～260 字的「正面文風指南（Style Card）」，必須包含：',
-      '1) 第一行寫「【量化節奏基準】」直接轉錄客觀語言指紋中的短句(<=15字)佔比、段均句數、破折號/省略號/括號千字密度（方便輕量模型精準執行）；',
-      '2) 後續緊接句長與段落節奏、對話接話密度與留白方式、動作與感官顆粒度、情緒表達特徵。',
-      '嚴格禁止在 ===STYLE_CARD=== 中出現原作人名、地名、書名或組織，也不要寫「不准/禁止/不要」負面清單。',
-      !wantVoices
-        ? '此文風卡將跨題材套用於其他原創故事，必須徹底抽離所有原作人名、地名、朝代／組織名稱與特定設定詞彙，僅保留可遷移的純筆法與敘事節奏。'
-        : '',
-    ].filter(Boolean)
-
-    if (resolvedAnchorMode === 'anonymized') {
-      sysSections.push(
-        '',
-        '===STYLE_ANCHORS===',
-        `請依據範文筆法改寫／創作 **3～4 段完全脫敏的「純筆法示範短段」**，每段 70～160 字，段與段之間以獨立一行 \`---\` 分隔。`,
-        `每段開頭標註一個場景標籤（擇一：${sceneTagsExample}），精準還原範文的句長節奏、對話接話密度、感官顆粒度與情緒留白；`,
-        '【最高脫敏紅線】嚴禁出現原作任何真實人名、地名、朝代、宗門、組織或專屬設定名詞，一律改用「他」「她」「對方」「來人」「桌上那盞茶」等匿名代稱與通用日常物件，確保套用到全新原創世界時零串戲。'
-      )
-    }
-    if (wantVoices) {
-      sysSections.push(
-        '',
-        '===CHARACTER_VOICES===',
-        `若提供了「全書高頻出場角色排行與代表對白」或範文中有明確具名角色的對白，請**嚴格依全書出場頻率由高到低優先順序**列出最多 **14 位**主要／高頻常駐角色（優先覆蓋前 10～14 位有明確說話特徵的常駐主角與重要配角，**嚴禁把只在單一段落客串的一閃而過龍套充數，更切勿虛構書中不存在的角色**；若書中具名有對白角色不足 14 位則有幾位寫幾位）。每行 1 位，嚴格使用格式：${voiceSchemaHint}（某一欄位空白可省略該小項）；若範文完全無人名對白或無法分辨角色，請只輸出 NONE。`
-      )
-    }
-
-    const system = sysSections.join('\n')
-    const userPrompt = [
-      fileName ? `【檔案參考】${String(fileName).slice(0, 80)}` : '',
-      statsBlock && !analyzed.excerpt.startsWith('【客觀語言指紋') ? statsBlock : '',
-      freqCandidatesBlock,
-      `【範文樣本】\n${analyzed.excerpt}`,
-    ].filter(Boolean).join('\n\n')
-    try {
-      const out = await callHostModel({
-        llm,
-        provider: bgModel.provider,
-        model: bgModel.model,
-        reasoningEffort: bgModel.reasoningEffort,
-        system,
-        user: userPrompt,
-        sessionId: gameId,
-        timeoutMs: 120000,
-      })
-      const { styleRaw, anchorRaw, voiceRaw } = splitExtractStyleSections(out)
-      let cleaned = cleanModelText(styleRaw).slice(0, 1200)
-      if (cleaned) {
-        cleaned = applyCharFixes(cleaned, { enablePhrases: true, toScript }).text
-        cleaned = normalizeQuotes(cleaned, toScript === 'simp' ? 'simp_curly' : 'trad_corner').text
-      }
-      if (!cleaned) {
-        emitLog({ evt: 'extract-style', gameId, fileName, toScript, inputChars: raw.length, ok: false, error: 'empty' })
-        return { ok: false, error: '模型回傳為空' }
-      }
-      let characterVoicesText = ''
-      let characterVoicesCount = 0
-      if (wantVoices && voiceRaw) {
-        const fixedVoiceRaw = applyCharFixes(voiceRaw, { enablePhrases: true, toScript }).text
-        const parsedVoices = parseCharacterVoices(fixedVoiceRaw)
-        let sortedVoices = parsedVoices
-        if (rankedOrder.length > 0 && parsedVoices.length > 1) {
-          const rankMap = new Map()
-          rankedOrder.forEach((n, idx) => {
-            const k = String(n || '').trim().toLowerCase()
-            if (k && !rankMap.has(k)) rankMap.set(k, idx)
-          })
-          sortedVoices = parsedVoices
-            .map((vp, origIdx) => {
-              const key = String(vp?.name || '').trim().toLowerCase()
-              const rIdx = rankMap.has(key) ? rankMap.get(key) : 9999
-              return { vp, rIdx, origIdx }
-            })
-            .sort((a, b) => a.rIdx - b.rIdx || a.origIdx - b.origIdx)
-            .map((x) => x.vp)
+      // 確保卡片已知人名在排序比較時亦享有高優先權
+      if (knownCardNames.length) {
+        const existingLower = new Set(rankedOrder.map((n) => n.toLowerCase()))
+        for (const kn of knownCardNames) {
+          if (!existingLower.has(kn.toLowerCase())) {
+            rankedOrder.push(kn)
+            existingLower.add(kn.toLowerCase())
+          }
         }
-        characterVoicesText = serializeCharacterVoices(sortedVoices, toScript, 16)
+      }
+    }
+
+    const callStage = (system, user) => callHostModel({
+      llm,
+      provider: bgModel.provider,
+      model: bgModel.model,
+      reasoningEffort: bgModel.reasoningEffort,
+      system,
+      user,
+      sessionId: gameId,
+      timeoutMs: 180000,
+    })
+
+    const sceneTagsAll = toScript === 'simp'
+      ? '[对白交锋]、[动作紧张]、[心理张力]、[情感亲密]、[环境氛围]、[日常过场]、[冲突对峙]、[独白转场]'
+      : '[對白交鋒]、[動作緊張]、[心理張力]、[情感親密]、[環境氛圍]、[日常過場]、[衝突對峙]、[獨白轉場]'
+    const voiceSchemaHint = toScript === 'simp'
+      ? '角色名 | 别名=可选 | 语气=15~30字说话节奏与性格 | 关系口吻=仅对象反差明显时填(可选) | 口头禅=词1,词2 | 绝不说=具体2~6字原话1,原话2 | 例句=「原话1」／「原话2」／「原话3」'
+      : '角色名 | 別名=可選 | 語氣=15~30字說話節奏與性格 | 關係口吻=僅對象反差明顯時填(可選) | 口頭禪=詞1,詞2 | 絕不說=具體2~6字原話1,原話2 | 例句=「原話1」／「原話2」／「原話3」'
+
+    const normalizeTagPrefix = (item) => {
+      let clean = applyCharFixes(String(item || ''), { enablePhrases: true, toScript }).text
+      clean = normalizeQuotes(clean, quoteStyle).text.trim()
+      if (clean.replace(/\s+/g, '').length < 20) return ''
+      const tagM = clean.match(/^\[([^\]]{2,10})\]\s*/)
+      if (tagM) {
+        const key = classifyAnchorScene(clean)
+        const knownTags = new Set(Object.values(SCENE_TAG_MAP))
+        if (knownTags.has(tagM[1])) return clean
+        if (tagM[1] === '動作戰鬥' || tagM[1] === '动作战斗') return `[${SCENE_TAG_MAP.action}] ${clean.slice(tagM[0].length).trim()}`
+        if (tagM[1] === '心理暗湧' || tagM[1] === '心理暗涌') return `[${SCENE_TAG_MAP.tension}] ${clean.slice(tagM[0].length).trim()}`
+        if (tagM[1] === '獨白／敘事轉場' || tagM[1] === '独白／叙事转场') return `[${SCENE_TAG_MAP.monologue}] ${clean.slice(tagM[0].length).trim()}`
+        return `[${SCENE_TAG_MAP[key] || '日常過場'}] ${clean.slice(tagM[0].length).trim()}`
+      }
+      const scene = classifyAnchorScene(clean)
+      return `[${SCENE_TAG_MAP[scene] || '日常過場'}] ${clean}`
+    }
+
+    // 準備階段 ② 的原作候選池
+    let anchorPool = []
+    if (resolvedAnchorMode === 'raw') {
+      if (Array.isArray(preExtractedAnchorPool) && preExtractedAnchorPool.length > 0) {
+        anchorPool = preExtractedAnchorPool
+          .map((item, idx) => {
+            const rawText = typeof item === 'string' ? item : String(item?.text || '')
+            const norm = normalizeTagPrefix(rawText)
+            if (!norm) return null
+            const scene = (typeof item === 'object' && item?.scene && SCENE_TAG_MAP[item.scene])
+              ? item.scene
+              : classifyAnchorScene(norm)
+            return {
+              id: (typeof item === 'object' && item?.id) ? String(item.id) : `A${String(idx + 1).padStart(2, '0')}`,
+              scene,
+              tag: SCENE_TAG_MAP[scene] || '日常過場',
+              text: norm,
+            }
+          })
+          .filter(Boolean)
+          .slice(0, 80)
+      } else if (Array.isArray(preExtractedAnchors) && preExtractedAnchors.length > 0) {
+        anchorPool = preExtractedAnchors
+          .map((item, idx) => {
+            const norm = normalizeTagPrefix(item)
+            if (!norm) return null
+            const scene = classifyAnchorScene(norm)
+            return { id: `A${String(idx + 1).padStart(2, '0')}`, scene, tag: SCENE_TAG_MAP[scene] || '日常過場', text: norm }
+          })
+          .filter(Boolean)
+          .slice(0, 80)
+      } else {
+        anchorPool = collectSceneAnchorPool(raw, { perScene: 10, maxTotal: 80, tagScene: true })
+          .map((item) => ({ ...item, text: normalizeTagPrefix(item.text) }))
+          .filter((item) => item.text)
+      }
+    }
+
+    let cleanedStyleCard = ''
+    let anchorsList = []
+    let sortedVoices = []
+    let characterVoicesText = ''
+    let characterVoicesCount = 0
+    let firstFatalErr = null
+
+    try {
+      const stageTasks = []
+
+      // 階段 ①：文風卡深度分析（獨立呼叫，12,000 字採樣）
+      if (wantStyleCard) {
+        stageTasks.push((async () => {
+          const t0 = Date.now()
+          updateStage('styleCard', { status: 'running' })
+          try {
+            const s1System = [
+              !wantVoices
+                ? '你是跨題材小說文體分析專家。請綜合「客觀語言統計指紋」與「小說範文」，深度萃取出可移植的純文風（嚴禁帶入原作人名、地名與世界觀設定）。'
+                : '你是小說文體分析專家。請綜合「客觀語言統計指紋」與「小說範文」，深度萃取這部作品的筆法節奏與敘事質感。',
+              scriptHint,
+              '',
+              '===STYLE_CARD===',
+              '輸出 180～340 字的「正面文風指南（Style Card）」，必須包含：',
+              '1) 第一行寫「【量化節奏基準】」直接轉錄客觀語言指紋中的短句(<=15字)佔比、段均句數、破折號/省略號/括號千字密度；',
+              '2) 句長起伏、段落換行呼吸與敘事視角距離；',
+              '3) 對話接話密度、留白方式與動作／感官顆粒度；',
+              '4) 情緒表達特徵與標點習慣。',
+              '嚴格禁止在 ===STYLE_CARD=== 中出現原作人名、地名、書名或組織，也不要寫「不准/禁止/不要」負面清單。',
+              !wantVoices
+                ? '此文風卡將跨題材套用於其他原創故事，必須徹底抽離所有原作人名、地名、朝代／組織名稱與特定設定詞彙，僅保留可遷移的純筆法。'
+                : '',
+            ].filter(Boolean).join('\n')
+            const s1User = [
+              fileName ? `【檔案參考】${String(fileName).slice(0, 80)}` : '',
+              statsBlock && !analyzed.excerpt.startsWith('【客觀語言指紋') ? statsBlock : '',
+              `【範文樣本】\n${analyzed.excerpt}`,
+            ].filter(Boolean).join('\n\n')
+            const out = await callStage(s1System, s1User)
+            const { styleRaw } = splitExtractStyleSections(out)
+            let cleaned = cleanModelText(styleRaw).slice(0, 1400)
+            if (cleaned) {
+              cleaned = applyCharFixes(cleaned, { enablePhrases: true, toScript }).text
+              cleaned = normalizeQuotes(cleaned, quoteStyle).text
+            }
+            if (!cleaned) throw new Error('模型回傳文風卡為空')
+            cleanedStyleCard = cleaned
+            updateStage('styleCard', { status: 'done', ms: Date.now() - t0 })
+          } catch (err) {
+            const errInfo = err?.autoproofError || classifyModelFailure(err)
+            if (!firstFatalErr) firstFatalErr = errInfo
+            updateStage('styleCard', { status: 'error', ms: Date.now() - t0, error: errInfo.message })
+          }
+        })())
+      }
+
+      // 階段 ②：8 大場景寫作範例精選（raw）或 4+4 兩批並行脫敏（anonymized）
+      if (wantAnchors) {
+        stageTasks.push((async () => {
+          const t0 = Date.now()
+          updateStage('anchors', { status: 'running' })
+          try {
+            if (resolvedAnchorMode === 'raw') {
+              const targetTotal = Math.min(32, perScene * 8)
+              if (anchorPool.length > 0) {
+                let pickedItems = []
+                try {
+                  const poolLines = anchorPool.map((p) => `${p.id} ${p.text.slice(0, 260)}`).join('\n---\n')
+                  const s2System = [
+                    '你是小說寫作範本主編。請從下方帶編號的 8 大場景候選池中，為每個場景精選出最傳神、上下文完整、無殘缺標題且筆法最具代表性的範例。',
+                    `請依場景盡量均勻挑選（每類 ${perScene} 段，總上限 ${targetTotal} 段；某類候選不足時有多少選多少）。`,
+                    '===STYLE_ANCHORS===',
+                    '只輸出你選中的編號（每行一個編號或以逗號分隔，如 A01, A04, A12），不要改寫或複述正文，也不要輸出解釋。',
+                  ].join('\n')
+                  const s2Out = await callStage(s2System, `【8 大場景候選池（共 ${anchorPool.length} 段）】\n${poolLines}`)
+                  const idMatches = [...new Set(String(s2Out || '').toUpperCase().match(/\bA\d{2,3}\b/g) || [])]
+                  const byId = new Map(anchorPool.map((p) => [p.id.toUpperCase(), p]))
+                  pickedItems = idMatches.map((id) => byId.get(id)?.text).filter(Boolean)
+                } catch {
+                  // AI 精選失敗時無縫降級回本地 8 場景均衡高分候選
+                  pickedItems = []
+                }
+                if (pickedItems.length === 0) {
+                  // 本地 8 場景均衡挑出前 perScene 段
+                  const byScene = new Map()
+                  for (const item of anchorPool) {
+                    if (!byScene.has(item.scene)) byScene.set(item.scene, [])
+                    byScene.get(item.scene).push(item.text)
+                  }
+                  for (let r = 0; r < perScene; r++) {
+                    for (const arr of byScene.values()) {
+                      if (arr[r]) pickedItems.push(arr[r])
+                    }
+                  }
+                  updateStage('anchors', { status: 'fallback', ms: Date.now() - t0, count: Math.min(targetTotal, pickedItems.length) })
+                } else {
+                  updateStage('anchors', { status: 'done', ms: Date.now() - t0, count: Math.min(targetTotal, pickedItems.length) })
+                }
+                anchorsList = [...new Set(pickedItems)].slice(0, targetTotal)
+              } else {
+                const fallbackList = extractStyleAnchorsFromText(raw, { maxAnchors: targetTotal, tagScene: true })
+                  .map(normalizeTagPrefix)
+                  .filter(Boolean)
+                anchorsList = [...new Set(fallbackList)].slice(0, targetTotal)
+                updateStage('anchors', { status: 'fallback', ms: Date.now() - t0, count: anchorsList.length })
+              }
+            } else {
+              // 脫敏模式：拆 4+4 場景兩批並行，徹底避開單次輸出截斷
+              const batchGroups = toScript === 'simp'
+                ? [
+                    '[对白交锋]、[动作紧张]、[心理张力]、[冲突对峙]',
+                    '[情感亲密]、[环境氛围]、[日常过场]、[独白转场]',
+                  ]
+                : [
+                    '[對白交鋒]、[動作緊張]、[心理張力]、[衝突對峙]',
+                    '[情感親密]、[環境氛圍]、[日常過場]、[獨白轉場]',
+                  ]
+              const batchPromises = batchGroups.map((groupTags) => {
+                const bSystem = [
+                  !wantVoices
+                    ? '你是跨題材小說文體分析專家。請依據範文筆法，創作完全脫敏的「純筆法示範短段」。'
+                    : '你是小說文體示範編寫專家。請依據範文筆法，創作完全脫敏的「純筆法示範短段」。',
+                  scriptHint,
+                  '===STYLE_ANCHORS===',
+                  `請只針對以下 4 個場景標籤各創作 **${perScene} 段**（共 ${perScene * 4} 段），每段 70～170 字，段與段之間以獨立一行 \`---\` 分隔：${groupTags}。`,
+                  `每段開頭必須標註對應場景標籤（可用全部 8 標籤參考：${sceneTagsAll}），精準還原範文的句長節奏、對話接話密度、感官顆粒度與情緒留白。`,
+                  '【最高脫敏紅線】嚴禁出現原作任何真實人名、地名、朝代、宗門、組織或專屬設定名詞，一律改用「他」「她」「對方」「來人」「桌上那盞茶」等匿名代稱與通用日常物件。',
+                ].join('\n')
+                const bUser = [
+                  statsBlock && !analyzed.excerpt.startsWith('【客觀語言指紋') ? statsBlock : '',
+                  `【範文樣本】\n${analyzed.excerpt}`,
+                ].filter(Boolean).join('\n\n')
+                return callStage(bSystem, bUser)
+              })
+              const settled = await Promise.allSettled(batchPromises)
+              const collected = []
+              let okBatches = 0
+              for (const res of settled) {
+                if (res.status !== 'fulfilled') continue
+                okBatches += 1
+                const { anchorRaw } = splitExtractStyleSections(res.value)
+                const sourceText = anchorRaw || res.value
+                let fixedAnchorRaw = applyCharFixes(sourceText, { enablePhrases: true, toScript }).text
+                fixedAnchorRaw = normalizeQuotes(fixedAnchorRaw, quoteStyle).text
+                collected.push(...parseAnonymizedStyleAnchors(fixedAnchorRaw, { maxAnchors: perScene * 4, tagScene: true }))
+              }
+              anchorsList = [...new Set(collected)].slice(0, 32)
+              if (okBatches === 0) throw new Error('脫敏範例兩批呼叫皆失敗')
+              updateStage('anchors', { status: okBatches === 2 ? 'done' : 'fallback', ms: Date.now() - t0, count: anchorsList.length })
+            }
+          } catch (err) {
+            const errInfo = err?.autoproofError || classifyModelFailure(err)
+            if (!firstFatalErr) firstFatalErr = errInfo
+            updateStage('anchors', { status: 'error', ms: Date.now() - t0, error: errInfo.message })
+          }
+        })())
+      }
+
+      // 階段 ③：核心角色重要度審核與聲線深挖（獨立呼叫，含 2～3 句真實台詞範例與選填關係口吻）
+      if (wantVoices) {
+        stageTasks.push((async () => {
+          const t0 = Date.now()
+          updateStage('voices', { status: 'running' })
+          try {
+            const s3System = [
+              '你是長篇小說人物聲線總監。請根據「全書高頻出場角色排行與代表原話」與「範文樣本」，嚴格篩選出最重要的核心角色並建立語言基因卡。',
+              scriptHint,
+              '',
+              '===CHARACTER_VOICES===',
+              `請優先覆蓋 **10～${voiceCap} 位**主要／常駐核心角色（最多 ${voiceCap} 位，標記 [卡片角色] 者與跨多區段常駐主角／核心反派／重要配角優先）。`,
+              '【嚴格過濾路人 NPC】剔除只在單一章節出現的路人、店員／守衛／司機／老師等泛稱職位，以及無鮮明口吻特徵的龍套；若書中具名重要角色不足 10 位，則有多少寫多少，切勿虛構角色。',
+              `每行 1 位，嚴格使用格式：${voiceSchemaHint}（某一空白可選欄位可省略該小項）。`,
+              '【台詞範例規範】`例句=` 請挑選 2～3 句該角色最具代表性的真實原話（優先直接取自下方【原話】清單，以 `／` 分隔，嚴禁自行編造假台詞）。`關係口吻=` 僅在該角色對不同對象說話反差明顯時填寫。',
+              '若文本完全無人名對白或無法分辨角色，請只輸出 NONE。',
+            ].join('\n')
+            const s3User = [
+              fileName ? `【檔案參考】${String(fileName).slice(0, 80)}` : '',
+              freqCandidatesBlock,
+              `【範文樣本】\n${analyzed.excerpt.slice(0, 6500)}`,
+            ].filter(Boolean).join('\n\n')
+            const out = await callStage(s3System, s3User)
+            const { voiceRaw } = splitExtractStyleSections(out)
+            if (voiceRaw) {
+              const fixedVoiceRaw = applyCharFixes(voiceRaw, { enablePhrases: true, toScript }).text
+              const parsedVoices = parseCharacterVoices(fixedVoiceRaw)
+              sortedVoices = parsedVoices
+              if (rankedOrder.length > 0 && parsedVoices.length > 1) {
+                const rankMap = new Map()
+                rankedOrder.forEach((n, idx) => {
+                  const k = String(n || '').trim().toLowerCase()
+                  if (k && !rankMap.has(k)) rankMap.set(k, idx)
+                })
+                sortedVoices = parsedVoices
+                  .map((vp, origIdx) => {
+                    const key = String(vp?.name || '').trim().toLowerCase()
+                    const rIdx = rankMap.has(key) ? rankMap.get(key) : 9999
+                    return { vp, rIdx, origIdx }
+                  })
+                  .sort((a, b) => a.rIdx - b.rIdx || a.origIdx - b.origIdx)
+                  .map((x) => x.vp)
+              }
+            }
+            updateStage('voices', { status: 'done', ms: Date.now() - t0, count: sortedVoices.length })
+          } catch (err) {
+            const errInfo = err?.autoproofError || classifyModelFailure(err)
+            if (!firstFatalErr) firstFatalErr = errInfo
+            updateStage('voices', { status: 'error', ms: Date.now() - t0, error: errInfo.message })
+          }
+        })())
+      }
+
+      await Promise.allSettled(stageTasks)
+
+      // 合併或覆蓋處理
+      if (wantAnchors && resolvedMergeMode === 'merge' && baseAnchorsText.trim()) {
+        anchorsList = mergeStyleAnchors(baseAnchorsText, anchorsList, { maxTotal: 32, maxPerScene: Math.max(perScene, 4) })
+      }
+      const anchorsText = anchorsList.join('\n---\n')
+      if (wantVoices) {
+        if (resolvedMergeMode === 'merge' && baseVoicesText.trim()) {
+          characterVoicesText = mergeCharacterVoices(baseVoicesText, sortedVoices, { maxCount: voiceCap, toScript })
+        } else {
+          characterVoicesText = serializeCharacterVoices(sortedVoices, toScript, voiceCap)
+        }
         characterVoicesCount = parseCharacterVoices(characterVoicesText).length
       }
 
-      let anchorsList = []
-      if (resolvedAnchorMode === 'anonymized') {
-        if (anchorRaw) {
-          let fixedAnchorRaw = applyCharFixes(anchorRaw, { enablePhrases: true, toScript }).text
-          fixedAnchorRaw = normalizeQuotes(fixedAnchorRaw, toScript === 'simp' ? 'simp_curly' : 'trad_corner').text
-          anchorsList = parseAnonymizedStyleAnchors(fixedAnchorRaw, { maxAnchors: 4, tagScene: true })
-        }
-      } else if (resolvedAnchorMode === 'raw') {
-        const quoteStyle = toScript === 'simp' ? 'simp_curly' : 'trad_corner'
-        const rawAnchorsInput = Array.isArray(preExtractedAnchors) && preExtractedAnchors.length > 0
-          ? preExtractedAnchors
-            .map((item) => {
-              let clean = applyCharFixes(String(item || ''), { enablePhrases: true, toScript }).text
-              clean = normalizeQuotes(clean, quoteStyle).text.trim()
-              if (clean.replace(/\s+/g, '').length < 25) return ''
-              if (!/^\[(?:對白交鋒|对白交锋|動作緊張|动作紧张|心理張力|心理张力|日常過場|日常过场)\]/.test(clean)) {
-                const scene = classifyAnchorScene(clean)
-                clean = `[${SCENE_TAG_MAP[scene] || '日常過場'}] ${clean}`
-              }
-              return clean
-            })
-            .filter(Boolean)
-          : extractStyleAnchorsFromText(raw, { maxAnchors: 6, tagScene: true }).map((item) => {
-            const fixed = applyCharFixes(String(item || ''), { enablePhrases: true, toScript }).text
-            return normalizeQuotes(fixed, quoteStyle).text.trim()
-          })
-        anchorsList = [...new Set(rawAnchorsInput)].slice(0, 6)
+      const anySuccess = Boolean(cleanedStyleCard || anchorsList.length || characterVoicesCount)
+      if (!anySuccess) {
+        const errMsg = firstFatalErr?.message || '模型回傳為空'
+        const errCode = firstFatalErr?.code || 'EMPTY'
+        emitLog({ evt: 'extract-style', gameId, fileName, toScript, inputChars: raw.length, ok: false, error: errMsg, errorCode: errCode })
+        return { ok: false, error: errMsg, errorCode: errCode, stages: progress.stages }
       }
-      const anchorsText = anchorsList.join('\n---\n')
+
+      const sceneCoverage = countAnchorsByScene(anchorsText)
+      const extractedParts = []
+      if (wantStyleCard && cleanedStyleCard) extractedParts.push('styleCard')
+      if (wantAnchors && anchorsList.length) extractedParts.push('anchors')
+      if (wantVoices && characterVoicesCount) extractedParts.push('voices')
 
       emitLog({
         evt: 'extract-style',
@@ -5905,25 +6568,35 @@ export function apply(ctx) {
         fileName,
         toScript,
         inputChars: raw.length,
-        styleCardChars: cleaned.length,
+        styleCardChars: cleanedStyleCard.length,
         anchorsCount: anchorsList.length,
         anchorMode: resolvedAnchorMode,
+        extractStyleCard: wantStyleCard,
         extractVoices: wantVoices,
         characterVoicesCount,
+        targetVoiceCount: voiceCap,
+        mergeMode: resolvedMergeMode,
         rankedCandidatesCount: rankedOrder.length,
+        stages: progress.stages,
         ok: true,
       })
       return {
         ok: true,
-        styleCard: cleaned,
+        styleCard: cleanedStyleCard,
         anchorsText,
         anchorsCount: anchorsList.length,
         anchorMode: resolvedAnchorMode,
+        sceneCoverage,
         characterVoicesText,
         characterVoicesCount,
+        targetVoiceCount: voiceCap,
+        extractStyleCard: wantStyleCard,
         extractVoices: wantVoices,
         extractAnchors: wantAnchors,
-        rankedCharacters: rankedOrder.slice(0, 16),
+        mergeMode: resolvedMergeMode,
+        extractedParts,
+        stages: progress.stages,
+        rankedCharacters: rankedOrder.slice(0, voiceCap),
         statsSummary: statsBlock,
         toScript,
       }
@@ -5931,7 +6604,18 @@ export function apply(ctx) {
       const errInfo = e?.autoproofError || classifyModelFailure(e)
       const errMsg = errInfo.message
       emitLog({ evt: 'extract-style', gameId, fileName, toScript, inputChars: raw.length, ok: false, error: errMsg, errorCode: errInfo.code })
-      return { ok: false, error: errMsg, errorCode: errInfo.code }
+      return { ok: false, error: errMsg, errorCode: errInfo.code, stages: progress.stages }
+    } finally {
+      progress.active = false
+      progress.updatedAt = Date.now()
+      extractProgressByGame.set(progressKey, {
+        ...progress,
+        stages: {
+          styleCard: { ...progress.stages.styleCard },
+          anchors: { ...progress.stages.anchors },
+          voices: { ...progress.stages.voices },
+        },
+      })
     }
   }))
 
@@ -5968,6 +6652,7 @@ export function apply(ctx) {
     revertedTurns.clear()
     globalSettings = null
     globalHostBaseline = null
+    for (const k of Object.keys(decisionSecrets)) delete decisionSecrets[k]
     pluginDataReady = false
     pluginDataLoadPromise = null
   }
@@ -6043,12 +6728,17 @@ export const __test = Object.freeze({
   maskWhitelistSpans,
   extractDynamicImagery,
   extractStyleAnchorsFromText,
+  collectSceneAnchorPool,
+  countAnchorsByScene,
+  mergeStyleAnchors,
   rotateSampleAnchors,
   parseCharacterVoices,
   clauseHits,
   checkVoiceConsistency,
   formatVoiceInjectionBlock,
+  formatTier2SpeakerVoiceHint,
   serializeCharacterVoices,
+  mergeCharacterVoices,
   splitExtractStyleSections,
   parseAnonymizedStyleAnchors,
   findSpeechObjDefects,
@@ -6121,4 +6811,8 @@ export const __test = Object.freeze({
   stripCardScopedSettings,
   hasCardScopedAssets,
   hasGroupBubbleMarkers,
+  DECISION_PROVIDERS,
+  resolveDecisionEndpoint,
+  parseDecisionKeyInput,
+  maskDecisionSecret,
 })

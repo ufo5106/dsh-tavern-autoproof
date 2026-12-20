@@ -1,6 +1,6 @@
 # AGENTS.md — `dsh-tavern-autoproof` Technical & AI Reference
 
-This document contains the engineering architecture, pipeline stages, scheduler/thermostat algorithms, guardrails, module map, config keys, and diagnostic commands for **LucidProse · AutoProof (`dsh-tavern-autoproof`, v1.50.3)**, intended for AI agents and maintainers.
+This document contains the engineering architecture, pipeline stages, scheduler/thermostat algorithms, guardrails, module map, config keys, and diagnostic commands for **LucidProse · AutoProof (`dsh-tavern-autoproof`, v1.51.0)**, intended for AI agents and maintainers.
 
 For end-user installation and plain-language usage, see [README.md](./README.md) (繁體中文), [README.zh-CN.md](./README.zh-CN.md) (简体中文), or [CHANGELOG.md](./CHANGELOG.md).
 
@@ -30,6 +30,7 @@ flowchart LR
 - `lib/multi-turn-thermostat.mjs`: EWMA drift vector (`α = 0.45`, `parseStyleCardTargets`, `extractTurnStylometry`, `computeStyleDriftVector`), `extractHabitMirrorSnippets()`, `evaluateInterventionEfficacy()`, `classifyTurnOpening()`, `classifyTurnEnding()`, `extractTurnBurstPhrases()`, `extractTurn2CharTics()`, `computeCrossTurnBurstCooldown()` (6-turn window + 3-char anchor overlap clustering + 2-char narrator tic promotion), `harvestGoldenAnchor()`, `isValidGoldenAnchorText()`, `computePacingThermostat()`, `extractTurnNoveltyTokens()`, `shouldBypassTier2ByCleanStreak()`, `buildVerbalizedSamplingBlock()`, `buildTurnConstraintHintWithMeta()`.
 - `lib/tier2-scheduler.mjs`: Adaptive batching (`thinking` / `balanced` / `fast` profiles by `reasoningEffort` and EMA latency), Chinese-character LPT load-balanced batching, `bestOfN: 'smart_2'` complexity bucketing, global concurrency gate (`tier2Concurrency`, default `4`, configurable `1–6`), gentle 429 AIMD backoff + `learnedCap`, mid-stream per-segment early dispatch, `> 2.5×` runaway expansion / non-quoted refusal abort, `<<<KEEP>>>` weak-candidate zero-copy pass-through (blocked if abused on P0 segments), `[N]` and `<<<SEG_N>>>` dual delimiters, single-segment fallback (`runSingleSegment` with `_fallbackHint`), fatal error short-circuit (`REASONING_ONLY`, `CONTENT_FILTERED`, quota/key/model offline), and `tool_then_text` short-term circuit breaker.
 - `lib/llm-client.mjs`: `callHostModel()` wrapper supporting `submit_proofread` tool channel (`tool` / `tool_then_text` / `text`), `TTFT` / thinking / decode timing telemetry.
+- `lib/decision-judge.mjs`: Dual-track lightweight decision model client (`runDecisionJudge`, `callCustomDecisionEndpoint`, `resolveDecisionEndpoint`, `desensitizeForDecision`, `maskDecisionSecret`) reusing host `tavern.judgeDecision` or connecting directly to NanoGPT / OpenAI / Gemini / Typesafe JEV Decisions with isolated secret storage and 3 semantic tasks (`judgePreGenRoute`, `judgePostTurnFlavor`, `judgeRewriteFidelity`).
 - `lib/html-protect.mjs`: `NON_NARRATIVE_PROTECTED_TAGS` (`<acg_think>`, `<izumiedit>`, `<memory_edit>`, `<mvu>`, etc. as immutable `meta` blocks), `splitPluginMarkers()` for `[[group_reply:...]]` / `[[char:...]]` as `marker` blocks, `diffProtected()`, `rebuildKeepingProtected()`.
 - `lib/char-fixes.mjs`: Traditional/Simplified orthography, contextual phrase conversions (including v1.49.0 additions like `以后→以後`, `里头→裡頭`, `发觉→發覺`, `发声→發聲`, `发问→發問`), and `CONFUSABLE_CHARS`.
 
@@ -40,7 +41,8 @@ flowchart LR
 ### 3.1 Pre-Gen Thermostat & Behavioral Adaptation (`v1.45`–`v1.49`)
 - **Behavioral Mode (`modelFamilyAdapt: 'behavioral'`)**: Because DSH `backgroundModel` does not expose the foreground writer model, tracks recent 2–3 turns via `analyzeTurnBehavioralMetrics()` (`dashPer1k`, `frontLoadChars`, `directSpeechRatio`, `embodiedHits`, `openingMonotony`) and injects balanced deltas; `detectModelFamily()` covers `qwen`, `grok`, `glm`, `minimax`, `doubao`, `deepseek`, `claude`, `gpt`, `gemini`, `kimi`.
 - **Conflict Arbitration Priority**: `Plot Facts > Card Style Baseline / Character DNA > Confirmed P0 Flaws > General Habit Hints`. `deriveStyleDnaOverrides()` relaxes `dashLimit` or exempts `telegraph_short_paras` when matching the target style baseline.
-- **Budget & Layering (`buildTurnConstraintHintWithMeta`)**: `2,200`-char ceiling on `turnSection` injection, layered as Stable Prefix (`Style Card` + `characterVoices`) → Adaptive Exemplars (4-scene quota rotation `[對白交鋒]`/`[動作緊張]`/`[心理張力]`/`[日常過場]`) → Dynamic Delta (`Verbalized Sampling` 2-line sampling + EWMA/habit mirror deltas). Outputs `injectedItems` for the collapsible `🧭 恆溫器歸因回執` drawer.
+- **Budget & Layering (`buildTurnConstraintHintWithMeta`)**: `3,400`-char ceiling on `turnSection` injection, layered as Stable Prefix (`Style Card` + `characterVoices` for 10–20 core cast with `例句=`/`關係口吻=` and `presentOnly` tiered injection) → Adaptive Exemplars (8-scene quota rotation `[對白交鋒]`/`[動作緊張]`/`[心理張力]`/`[情感親密]`/`[環境氛圍]`/`[日常過場]`/`[衝突對峙]`/`[獨白轉場]`, player-input-first dual prediction) → Dynamic Delta (`Verbalized Sampling` 2-line sampling + EWMA/habit mirror deltas). Outputs `injectedItems` for the collapsible `🧭 恆溫器歸因回執` drawer.
+- **Dual-Track Decision Model (`v1.51.0`)**: Optionally runs `judgePreGenRoute` in `turnSection` (logged as `decision-pre` and attached to `lastGenHooks.decisionRoute` + `thermostatReceipt.injectedItems`), `judgePostTurnFlavor` in `proofTurn` (background `>= 4.5s` timeout floor; vetoes clean-streak bypass on high hidden AI smell or triggers `decision-soft-skip` when clean without hard P0), and `judgeRewriteFidelity` on heavy edits (`bigramJaccard < 0.55`). Always populates `report.features.decisionJudge` (including timeout/fallback telemetry) and renders the responsive 3-stage diagnostic card in `client.js`.
 - **Perspectra-Inspired Guards (`v1.48.0`)**:
   - **Active Cast TTL**: `computeActiveCastState()` tracks present cast across turns (default `TTL = 4`, decremented early on explicit exit phrasing), pinning voices even under pronoun-only turns.
   - **`povLeakGuard`**: `detectOmniscientPovLeak()` catches 3rd-person mind-reading narration (exempting 1st-person & dialogue) and steers toward 6 observable cues (expression, gaze, posture, gesture, vocal tone, appearance).
@@ -67,7 +69,7 @@ flowchart LR
 
 | Tab | Key Settings |
 |---|---|
-| **總控與安全分流** | `enabled`, `nsfwRouting` (`bypass_local` \| `local_only` \| `send_all`), `mode`, `script`, `metaLeakGuard` (`clean`), `customModelId`, `reasoningEffort` |
+| **總控與安全分流** | `enabled`, `nsfwRouting` (`bypass_local` \| `local_only` \| `send_all`), `mode`, `script`, `metaLeakGuard` (`clean`), `customModelId`, `reasoningEffort`, `decisionMode`, `decisionSource`, `decisionProvider`, `decisionBaseUrl`, `decisionModel`, `decisionTimeoutMs`, `decisionDesensitize`, `decisionPreRoute`, `decisionPostGate`, `decisionFidelityGuard` |
 | **純本地淨化 🟢** | `entityLockMode`, `styleWhitelist` (plain / `regex:/.../`), `preCleanFillers`, `englishPolicy` (`preserve_proper` \| `keep_all` \| `strict`), `utteranceGate` (`adaptive`), `povLeakGuard`, `stagnationNudge`, `cooldownPool` (`inject`), `narrativeSteering` |
 | **線上改寫與保護 🟡** | `tier2`, `tier2BatchMode` (`batch` \| `single`), `tier2Concurrency` (`1–6`, default `4`), `protectDialogue` (`smart`), `modelFamilyAdapt` (`behavioral`), `hallucinationGuard` (`strict`), `tier2Route` (`text` \| `tool` \| `tool_then_text`), `bestOfN` (`1` \| `smart_2`) |
 | **正面文風 ✨** | `styleCardText`, `sampleAnchorsText`, `characterVoices` (`角色名 \| 語氣=... \| 口頭禪=... \| 絕不說=... \| 別名=...`, max 20), `verbalizedSampling` |
@@ -76,10 +78,10 @@ flowchart LR
 
 ## 5. Verification, Logs & Research References
 
-Run syntax checks, the 47-test suite (`tests/autoproof.test.mjs` + `tests/tier2-speed.test.mjs`), and the 4-profile × 8-scenario Tier 2 benchmark from `dsh-tavern-autoproof-repo/`:
+Run syntax checks, the 74-test suite (`tests/autoproof.test.mjs` + `tests/tier2-speed.test.mjs`), and the 4-profile × 8-scenario Tier 2 benchmark from `dsh-tavern-autoproof-repo/`:
 
 ```bash
-node --check index.mjs client.js lib/local-rules.mjs lib/multi-turn-thermostat.mjs lib/llm-client.mjs lib/tier2-scheduler.mjs
+node --check index.mjs client.js lib/local-rules.mjs lib/multi-turn-thermostat.mjs lib/llm-client.mjs lib/tier2-scheduler.mjs lib/decision-judge.mjs
 npm test
 node tests/tier2-bench.mjs
 ```

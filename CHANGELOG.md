@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.51.0
+
+### Major Feature：深度文風萃取引擎（8 場景範本池 ＋ 10–20 核心角色台詞基因）與雙軌輕量決策模型 ＋ 報告視覺診斷
+- **深度文風萃取引擎 (`lib/local-rules.mjs` / `index.mjs` / `client.js`)**：
+  - **8 大場景高覆蓋率範例池**：擴充為 `對白交鋒`、`動作緊張`、`心理張力`、`情感親密`、`環境氛圍`、`日常過場`、`衝突對峙`、`獨白轉場` 8 大分類（相容舊版別名），每場景採樣 3–4 段、共 24–32 段候選池，支援相近場景回退與覆蓋率統計。
+  - **核心角色三重篩選與台詞基因升級**：鎖定 10–20 位跨章節常駐主角（卡片專名加權、單章路人 NPC 降權過濾），角色基因新增 `例句=`（跨章原話台詞樣本）與 `關係口吻=`，支援動態分級注入（`presentOnly`）與 Tier 2 說話人聲線提示。
+  - **三階段並行 `extract-style` 與進度追蹤**：支援脫敏 4+4 並行萃取、`extract-progress` 即時進度條、分項重抽（文風卡 / 8 場景範例 / 核心角色基因）與合併補缺模式；`turnSection` 注入預算擴容至 `3,400` 字並強化玩家輸入優先的雙源場景預測。
+- **雙軌輕量決策模型 (`lib/decision-judge.mjs` / `index.mjs` / `client.js`)**：
+  - 支援 **復用 DSH Tavern 宿主決策連線**（`tavern.judgeDecision`）與 **本插件獨立直連**（NanoGPT `/decisions`、OpenAI / Gemini / Typesafe JEV Decisions；預設推薦 `perplexity-ai/pplx-decider-v1.3` / `nvidia/nemotron-3.5-decision-8b`）。API Key 獨立隔離儲存（支援環境變數），絕不寫入一般設定匯出或日誌。
+  - 內建本地 **R18 分級脫敏**（僅處理發往決策模型的臨時評估副本，主寫作模型與正文永不觸碰）。
+  - **三大語意判定任務**：① 生成前 8 場景＋焦點角色預測路由、② 後台隱性 AI 味與對白 OOC 門控（高機率否決連勝免審；極低機率且無硬性 P0 觸發 `decision-soft-skip` 省 100% Tier 2 Token）、③ 大改段（Bigram Jaccard `< 0.55`）語意保真裁判；未配置或逾時靜默回退純本地規則。
+- **校對報告視覺診斷與完整遙測 (`index.mjs` / `client.js` / `tests/autoproof.test.mjs`)**：
+  - 報告頁 KPI 下方新增 **「決策模型介入診斷」** 三欄卡片（支援手機版與 `dsh-pocket` 單欄堆疊），含狀態膠囊、雙機率條（隱性 AI 味／對白 OOC）、抽檢／攔截計數、Hero 狀態膠囊與恆溫器歸因回執「決策模型語意路由」條目。
+  - 補齊 `evt: 'decision-pre'`、`evt: 'proof'` 全套 `decision*` 結構化日誌及 `evt: 'save-settings'` 非機敏決策欄位；修復 `decision-soft-skip` 被 `low-signal-filtered` 覆蓋的問題，並為非阻塞後台門控／保真裁判套用 `4.5s` 逾時下限；順手修正報告頁舊預算顯示 `2200` → `3400`。
+
 ## 1.50.3
 
 ### Feature & Fix：借鑒 `blader/humanizer` 編修守門強化 — 改後新病灶回退、冷卻詞懲罰、資料／範例隔離與旁白虛空立靶偵測

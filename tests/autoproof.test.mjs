@@ -824,7 +824,7 @@ test('v1.36 移植強化：白名單掩碼、寫作範例輪轉、動態意象�
   assert.ok(proofRpt.features)
   assert.ok(proofRpt.features.whitelistMaskedChars > 0)
   assert.ok(proofRpt.features.voiceTabooHits.length >= 1)
-  assert.equal(proofRpt.features.sampleAnchorsGenUsed, 2)
+  assert.equal(proofRpt.features.sampleAnchorsGenUsed, 3)
 })
 
 test('v1.37 深化借鑑：同構句拍、翻譯腔與廢話無損預清理、AI 味濃度抵銷、模型家族適配與承諾/防退化/跨段去重護欄', async () => {
@@ -2224,7 +2224,7 @@ test('v1.41.0 獨立校對模型/推理強度、結構化錯誤與純思考偵�
   assert.equal(reasRes.efforts.length, 2)
 
   // 4b. save-settings 設定專用模型 + 在緊張容量下自動修剪 cold styleHistory 保存成功
-  diskLimitsMaxBytes = 2800
+  diskLimitsMaxBytes = 3400
   const saveOk = await handlers.get('dsh-tavern-autoproof/save-settings')({
     gameId: 'g-v1410',
     scope: 'game',
@@ -2237,7 +2237,7 @@ test('v1.41.0 獨立校對模型/推理強度、結構化錯誤與純思考偵�
     },
   })
   assert.equal(saveOk.ok, true)
-  assert.ok(saveOk.storage && saveOk.storage.maxBytes === 2800)
+  assert.ok(saveOk.storage && saveOk.storage.maxBytes === 3400)
   assert.ok(!diskData.styleHistory['cold-session'] || diskData.styleHistory['cold-session'].length < 15)
 
   // 4c. 真正超限時回絕並回滾記憶體（不覆蓋先前有效儲存）
@@ -2579,12 +2579,12 @@ test('v1.42.0 模組拆分、版本號單一來源、統一 Tier 1 管線與 tur
   const gs = await handlers.get('dsh-tavern-autoproof/get-settings')({ gameId: 'g-1420' })
   assert.equal(gs.pluginVersion, pkg.version)
   const injectedText = await turnSectionProvider.text({ gameId: 'g-1420' })
-  assert.ok(injectedText.length > 0 && injectedText.length <= 2200)
+  assert.ok(injectedText.length > 0 && injectedText.length <= 3400)
   await settledHandler({ gameId: 'g-1420', turn: 1, textVersion: 'v1', text: curText })
   const rpt = await handlers.get('dsh-tavern-autoproof/report')({ gameId: 'g-1420', turn: 1 })
   assert.equal(rpt.pluginVersion, pkg.version)
   assert.equal(rpt.features.turnSectionChars, injectedText.length)
-  assert.equal(rpt.features.turnSectionBudget, 2200)
+  assert.equal(rpt.features.turnSectionBudget, 3400)
   dispose()
 })
 
@@ -2871,10 +2871,10 @@ test('v1.44.0 全書高頻角色排行與多角色語言基因擴容（優先常
   assert.ok(blockLines[1].includes('角色12'))
   assert.ok(blockLines[2].includes('角色1'))
 
-  // 4. 端到端 extract-style：注入高頻排行提示、請求最多 14 位、並依頻率重新排序回傳全部 12 位（不截斷為 6 位）
+  // 4. 端到端 extract-style：三階段並行、注入高頻排行提示、請求最多 16 位、並依頻率重新排序回傳全部 12 位（不截斷為 6 位）
   const handlers = new Map()
-  let seenSystem = ''
-  let seenUser = ''
+  const seenSystems = []
+  const seenUsers = []
   const dispose = apply({
     _disableLog: true,
     llm: {
@@ -2882,18 +2882,21 @@ test('v1.44.0 全書高頻角色排行與多角色語言基因擴容（優先常
         return {
           config: {},
           async *stream(req) {
-            seenSystem = req.system || ''
-            seenUser = req.messages?.[0]?.content?.[0]?.text || ''
-            // 故意以「倒序」回傳 12 位角色，驗證後端會依全書高頻順序重排並完整保留 12 位
-            const reversedVoices = [...recurringNames].reverse().map((nm) => `${nm} | 語氣=克制簡練 | 口頭禪=嗯`).join('\n')
-            yield {
-              type: 'text-delta',
-              text: [
-                '===STYLE_CARD===',
-                '【量化節奏基準】短句(<=15字)佔比35%，段均1.8句，破折號0.2/千字，省略號0.5/千字，括號0/千字。敘事簡練俐落。',
-                '===CHARACTER_VOICES===',
-                reversedVoices,
-              ].join('\n'),
+            const sys = req.system || ''
+            const usr = req.messages?.[0]?.content?.[0]?.text || ''
+            seenSystems.push(sys)
+            seenUsers.push(usr)
+            if (sys.includes('===CHARACTER_VOICES===')) {
+              // 故意以「倒序」回傳 12 位角色，驗證後端會依全書高頻順序重排並完整保留 12 位
+              const reversedVoices = [...recurringNames].reverse().map((nm) => `${nm} | 語氣=克制簡練 | 口頭禪=嗯`).join('\n')
+              yield { type: 'text-delta', text: `===CHARACTER_VOICES===\n${reversedVoices}` }
+            } else if (sys.includes('===STYLE_ANCHORS===')) {
+              yield { type: 'text-delta', text: '===STYLE_ANCHORS===\nA01, A02' }
+            } else {
+              yield {
+                type: 'text-delta',
+                text: '===STYLE_CARD===\n【量化節奏基準】短句(<=15字)佔比35%，段均1.8句，破折號0.2/千字，省略號0.5/千字，括號0/千字。敘事簡練俐落。',
+              }
             }
           },
         }
@@ -2922,8 +2925,8 @@ test('v1.44.0 全書高頻角色排行與多角色語言基因擴容（優先常
     sampleText: novelText,
   })
   assert.equal(ext.ok, true)
-  assert.ok(seenSystem.includes('14 位'))
-  assert.ok(seenUser.includes('【全書高頻出場角色排行與代表對白'))
+  assert.ok(seenSystems.some((s) => /10～16 位|16 位/.test(s)))
+  assert.ok(seenUsers.some((u) => u.includes('【全書高頻出場角色排行與代表對白')))
   assert.equal(ext.characterVoicesCount, 12)
   const outVoiceNames = parseCharacterVoices(ext.characterVoicesText).map((v) => v.name)
   assert.equal(outVoiceNames.length, 12)
@@ -3074,6 +3077,7 @@ test('v1.45.0 通用原創卡純文風萃取＋脫敏寫作範例（可選跳過
   })
 
   // (3) 僅借文風 + 脫敏範例（extractVoices: false, extractAnchors: true, anchorMode: 'anonymized'）
+  const beforeAnon = seenReqs.length
   const resStyleAnon = await handlers.get('dsh-tavern-autoproof/extract-style')({
     gameId: 'g-v1450-anon',
     sampleText: sampleRefNovel,
@@ -3081,16 +3085,17 @@ test('v1.45.0 通用原創卡純文風萃取＋脫敏寫作範例（可選跳過
     extractAnchors: true,
     anchorMode: 'anonymized',
   })
+  const anonReqs = seenReqs.slice(beforeAnon)
   assert.equal(resStyleAnon.ok, true)
   assert.equal(resStyleAnon.anchorMode, 'anonymized')
   assert.equal(resStyleAnon.anchorsCount, 3)
   assert.equal(resStyleAnon.characterVoicesText, '')
   assert.equal(resStyleAnon.characterVoicesCount, 0)
   assert.ok(!resStyleAnon.anchorsText.includes('林清遠') && !resStyleAnon.anchorsText.includes('蘇禾'))
-  assert.ok(seenReqs[0].sys.includes('===STYLE_ANCHORS==='))
-  assert.ok(seenReqs[0].sys.includes('跨題材'))
-  assert.ok(!seenReqs[0].sys.includes('===CHARACTER_VOICES==='))
-  assert.ok(!seenReqs[0].usr.includes('【全書高頻出場角色排行與代表對白'))
+  assert.ok(anonReqs.some((r) => r.sys.includes('===STYLE_ANCHORS===')))
+  assert.ok(anonReqs.some((r) => r.sys.includes('跨題材')))
+  assert.ok(!anonReqs.some((r) => r.sys.includes('===CHARACTER_VOICES===')))
+  assert.ok(!anonReqs.some((r) => r.usr.includes('【全書高頻出場角色排行與代表對白')))
 
   // (4) 純文風卡（extractVoices: false, extractAnchors: false）
   const resPureStyle = await handlers.get('dsh-tavern-autoproof/extract-style')({
@@ -3107,17 +3112,19 @@ test('v1.45.0 通用原創卡純文風萃取＋脫敏寫作範例（可選跳過
   assert.equal(resPureStyle.characterVoicesCount, 0)
 
   // (5) 向下相容：不傳新參數時預設 extractVoices=true, extractAnchors=true, anchorMode='raw'
+  const beforeCompat = seenReqs.length
   const resCompat = await handlers.get('dsh-tavern-autoproof/extract-style')({
     gameId: 'g-v1450-compat',
     sampleText: sampleRefNovel,
   })
+  const compatReqs = seenReqs.slice(beforeCompat)
   assert.equal(resCompat.ok, true)
   assert.equal(resCompat.anchorMode, 'raw')
   assert.equal(resCompat.extractVoices, true)
   assert.equal(resCompat.extractAnchors, true)
   assert.equal(resCompat.characterVoicesCount, 2)
-  assert.ok(seenReqs[2].sys.includes('===CHARACTER_VOICES==='))
-  assert.ok(seenReqs[2].usr.includes('【全書高頻出場角色排行與代表對白'))
+  assert.ok(compatReqs.some((r) => r.sys.includes('===CHARACTER_VOICES===')))
+  assert.ok(compatReqs.some((r) => r.usr.includes('【全書高頻出場角色排行與代表對白')))
 
   dispose()
 })
@@ -5223,4 +5230,667 @@ test('v1.50.3 反誤傷回歸集（Preserve-the-Writer）：真實對舉、自�
   const cleanAction = '他把鑰匙扔在桌上，順手帶上了門。'
   assert.equal(detectIntroducedP0Tell(cleanAction, cleanAction).introduced, false)
   assert.equal(validateTier2Rewrite(cleanAction, '他將鑰匙擱在桌上，順手掩上了門。', 'strict').ok, true)
+})
+
+test('深度文風升級 A：8 大場景分類、別名相容、候選池、覆蓋率統計、合併補缺與相近場景回退', async () => {
+  const {
+    SCENE_TAG_MAP,
+    classifyAnchorScene,
+    collectSceneAnchorPool,
+    countAnchorsByScene,
+    mergeStyleAnchors,
+    rotateSampleAnchors,
+    parseAnonymizedStyleAnchors,
+  } = await import('../lib/local-rules.mjs')
+
+  assert.equal(Object.keys(SCENE_TAG_MAP).length, 8)
+  assert.equal(classifyAnchorScene('月色落在青石長廊上，薄霧混著潮氣從窗欞縫隙漫進屋裡，遠處暮色沉靜。'), 'atmosphere')
+  assert.equal(classifyAnchorScene('他靠在肩頭低聲哄著，掌心溫熱貼近耳畔，她臉紅得耳根發燙，呼吸微亂。'), 'intimate')
+  assert.equal(classifyAnchorScene('「你到底想隱瞞什麼？」她冷斥打斷，語氣針鋒相對，「別再試圖逼問我！」'), 'conflict')
+  assert.equal(classifyAnchorScene('他獨自坐著良久，回想起過往歲月裡的往事，思緒在記憶裡沉思不停。'), 'monologue')
+
+  const parsedAlias = parseAnonymizedStyleAnchors('[動作戰鬥] 他拔出短刃搶先逼近半步，腳尖踩碎地面積水。\n---\n[心理暗湧] 燈影晃動，她壓抑不安，警覺盯著暗處。', { maxAnchors: 8, tagScene: true })
+  assert.ok(parsedAlias[0].startsWith('[動作緊張]'))
+  assert.ok(parsedAlias[1].startsWith('[心理張力]'))
+
+  const longSample = [
+    '月色落在青石長廊上，薄霧混著潮氣漫進院子，斜陽早已隱去，只剩窗欞燈影斑駁。風聲拂過落葉，遠處傳來低沉鐘聲，空氣裡浮著微涼的雨霧氣味。',
+    '他靠在肩頭輕撫她的髮梢，掌心溫熱貼近耳畔，呼吸彼此交錯，她耳根發燙微微臉紅，指尖輕輕握住他的手心，心底一陣悸動。',
+    '「你憑什麼在這裡質問我？」他拍案冷斥，雙目逼視對方。\n「別以為我會怕你威脅！」對方針鋒相對反駁道。',
+    '他獨自坐在簷下良久，回想起往事與記憶裡的那些年，心裡明白有些過往終究難以放下，思緒在沉思中慢慢沉澱下來。',
+  ].join('\n\n')
+  const pool = collectSceneAnchorPool(longSample, { perScene: 4, maxTotal: 32 })
+  assert.ok(pool.length >= 4)
+  assert.ok(pool.every((p) => /^A\d{2,}$/.test(p.id)))
+
+  const existing = '[對白交鋒] 「你今天晚了。」他抬頭看了一眼，「路上塞車。」對方答道。'
+  const merged = mergeStyleAnchors(existing, [
+    '[對白交鋒] 「你今天晚了。」他抬頭看了一眼，「路上塞車。」對方答道。',
+    '[環境氛圍] 月色落在青石長廊上，薄霧混著潮氣漫進院子，窗欞燈影斑駁。',
+    '[情感親密] 他靠在肩頭低聲哄著，掌心溫熱貼近耳畔，她臉紅耳根發燙。',
+  ], { maxTotal: 32, maxPerScene: 4 })
+  assert.equal(merged.length, 3)
+  const cov = countAnchorsByScene(merged.join('\n---\n'))
+  assert.equal(cov.total, 3)
+  assert.equal(cov.counts.dialogue, 1)
+  assert.equal(cov.counts.atmosphere, 1)
+  assert.equal(cov.counts.intimate, 1)
+
+  const rotFallback = rotateSampleAnchors(
+    [
+      '[日常過場] 他坐在窗邊泡茶，翻開手邊舊書慢吞吞看了一頁又一頁，窗外風聲很輕。',
+      '[心理張力] 燈光暗下去的瞬間，屋裡陷入沉默，他警覺地盯著門縫外的陰影遲疑不決。',
+      '[環境氛圍] 月色落在青石長廊上，薄霧混著潮氣漫進屋內，簷下燈影輕輕晃動。',
+    ].join('\n---\n'),
+    { offset: 0, limit: 2, sceneHint: 'monologue' }
+  )
+  assert.equal(rotFallback.selected.length, 2)
+  assert.ok(rotFallback.selected.some((x) => x.startsWith('[心理張力]')))
+})
+
+test('深度文風升級 B：核心角色三重篩選（跨章節高加權、卡片專名加權、單章 NPC 降權過濾、4-6 句跨章原話）', async () => {
+  const { rankFrequentDialogueCharacters, formatFrequentCharactersForPrompt } = await import('../lib/local-rules.mjs')
+  const filler = '窗外雨聲淅瀝，長街空曠寂靜，石階上積了一層薄水，行人匆匆走過簷下。\n'.repeat(65)
+  const chs = []
+  for (let i = 0; i < 8; i++) {
+    chs.push(
+      `第${i + 1}章 測試\n${filler}` +
+      `林清遠說道：「第${i + 1}回查訪線索已經有了眉目，先去北門匯合吧。」\n` +
+      `蘇禾微笑道：「我早備好了乾糧與地圖，這回絕不空手回來。」\n` +
+      (i === 3
+        ? Array.from({ length: 6 }, (_, k) => `過路掌櫃說道：「客官還要添點酒菜嗎，這是本店招牌菜第${k + 1}道！」`).join('\n') + '\n'
+        : '') +
+      (i === 0 ? '葉知秋低聲道：「記住北巷那把舊鑰匙，關鍵時刻別交給外人。」\n' : '')
+    )
+  }
+  const book = chs.join('\n')
+  assert.ok(book.length > 15000)
+  const ranked = rankFrequentDialogueCharacters(book, {
+    maxCharacters: 20,
+    maxSamples: 6,
+    knownNames: ['葉知秋'],
+  })
+  const names = ranked.map((r) => r.name)
+  assert.ok(names.includes('林清遠') && names.includes('蘇禾'))
+  assert.ok(names.includes('葉知秋'), '卡片已知重要角即使對話少也應保留')
+  assert.ok(!names.includes('過路掌櫃') || names.indexOf('過路掌櫃') > names.indexOf('葉知秋'))
+  const lin = ranked.find((r) => r.name === '林清遠')
+  assert.ok(lin.samples.length >= 4, `應抽出至少 4 句跨章原話，實得 ${lin.samples.length}`)
+  const promptBlock = formatFrequentCharactersForPrompt(ranked)
+  assert.ok(promptBlock.includes('[卡片角色] 葉知秋'))
+})
+
+test('深度文風升級 C：角色基因例句與關係口吻往返、合併追加與動態分級注入（presentOnly）', async () => {
+  const {
+    parseCharacterVoices,
+    serializeCharacterVoices,
+    mergeCharacterVoices,
+    formatVoiceInjectionBlock,
+    formatTier2SpeakerVoiceHint,
+  } = await import('../lib/local-rules.mjs')
+
+  const rawVoices = [
+    '林清遠 | 別名=清遠 | 語氣=短句克制 | 關係口吻=對熟人柔和、對外人冷淡 | 口頭禪=算了 | 絕不說=親愛的 | 例句=「先看證據，別急。」／「算了，這事我來處理。」',
+    '蘇禾 | 語氣=俐落直率 | 口頭禪=早看過了 | 絕不說=別無選擇 | 例句=「走吧，再晚天就黑了。」／「早看過了，那邊沒人。」',
+    '顧長安 | 語氣=慢條斯理 | 口頭禪=有趣 | 例句=「不妨先坐下喝杯茶。」',
+  ].join('\n')
+  const parsed = parseCharacterVoices(rawVoices)
+  assert.equal(parsed.length, 3)
+  assert.equal(parsed[0].relationTone, '對熟人柔和、對外人冷淡')
+  assert.equal(parsed[0].samples.length, 2)
+
+  const ser = serializeCharacterVoices(parsed, 'trad', 20)
+  assert.ok(ser.includes('關係口吻=對熟人柔和、對外人冷淡'))
+  assert.ok(ser.includes('例句=「先看證據，別急。」／「算了，這事我來處理。」'))
+
+  const mergedText = mergeCharacterVoices(rawVoices, [
+    { name: '林清遠', aliases: ['阿遠'], tone: '短句克制不廢話', tics: ['先等等'], taboo: [], samples: ['「這回沒退路了。」'] },
+    { name: '沈無塵', aliases: [], tone: '冷冽簡短', relationTone: '', tics: ['無妨'], taboo: [], samples: ['「無妨，交給我。」'] },
+  ], { maxCount: 20, toScript: 'trad' })
+  const mergedProfiles = parseCharacterVoices(mergedText)
+  assert.equal(mergedProfiles.length, 4)
+  assert.equal(mergedProfiles[0].samples.length, 3)
+  assert.ok(mergedProfiles[0].aliases.includes('阿遠'))
+
+  // presentOnly: 僅注入在場角色並附代表台詞
+  const activeBlock = formatVoiceInjectionBlock(mergedProfiles, {
+    presentOnly: true,
+    maxActive: 6,
+    fallbackCoreCount: 2,
+    activeText: '林清遠推門走了進來。',
+  })
+  assert.ok(activeBlock.includes('林清遠'))
+  assert.ok(activeBlock.includes('代表台詞：'))
+  assert.ok(!activeBlock.includes('顧長安'))
+  assert.ok(!activeBlock.includes('沈無塵'))
+
+  // 冷啟動無人登場時補前 2 位核心主角精簡版（不帶長台詞）
+  const coldBlock = formatVoiceInjectionBlock(mergedProfiles, {
+    presentOnly: true,
+    fallbackCoreCount: 2,
+    activeText: '天色漸暗，街巷安靜下來。',
+  })
+  assert.ok(coldBlock.includes('林清遠'))
+  assert.ok(coldBlock.includes('蘇禾'))
+  assert.ok(!coldBlock.includes('顧長安'))
+  assert.ok(!coldBlock.includes('代表台詞：'))
+
+  const t2Hint = formatTier2SpeakerVoiceHint('蘇禾笑道：「走快點啦。」', mergedProfiles)
+  assert.ok(t2Hint.includes('蘇禾'))
+  assert.ok(t2Hint.includes('台詞參考：'))
+})
+
+test('深度文風升級 D：三階段 extract-style（脫敏 4+4 並行、分項重抽、合併模式與局部降級）', async () => {
+  const handlers = new Map()
+  let stageAnchorCalls = 0
+  let failAnchors = false
+  const dispose = apply({
+    _disableLog: true,
+    llm: {
+      async prepareCall() {
+        return {
+          config: {},
+          async *stream(req) {
+            const sys = req.system || ''
+            if (sys.includes('===STYLE_ANCHORS===')) {
+              stageAnchorCalls += 1
+              if (failAnchors) throw new Error('anchor-stage-timeout')
+              if (sys.includes('[情感親密]、[環境氛圍]、[日常過場]、[獨白轉場]。')) {
+                yield { type: 'text-delta', text: '===STYLE_ANCHORS===\n[情感親密] 他輕撫對方肩頭低聲安慰，呼吸交錯間彼此都不再開口。\n---\n[環境氛圍] 月色落在青石長廊上，薄霧混著潮氣漫過簷下。' }
+              } else {
+                yield { type: 'text-delta', text: '===STYLE_ANCHORS===\n[對白交鋒] 「話已至此，何必多言。」對方只是靜靜抬眼。\n---\n[衝突對峙] 「這不是商量，是通知！」他拍案冷斥。' }
+              }
+            } else if (sys.includes('===CHARACTER_VOICES===')) {
+              yield {
+                type: 'text-delta',
+                text: '===CHARACTER_VOICES===\n蘇禾 | 語氣=俐落直爽 | 關係口吻=對林清遠愛鬥嘴 | 口頭禪=行吧 | 例句=「行吧，走著瞧。」／「早說過會下雨。」',
+              }
+            } else {
+              yield {
+                type: 'text-delta',
+                text: '===STYLE_CARD===\n【量化節奏基準】短句(<=15字)佔比40%，段均1.7句，破折號0/千字。筆觸克制俐落。',
+              }
+            }
+          },
+        }
+      },
+    },
+    tavern: {
+      apiVersion: 11,
+      gameSettings() {},
+      turnSection() {},
+      onTurnSettled() {},
+      onTimelineChanged() {},
+      onGameRemoved() {},
+      handle(name, fn) { handlers.set(name, fn) },
+      async backgroundModel() { return { provider: 'mock', model: 'glm-5.3-flash' } },
+      async getGameSettings() { return { enabled: true, script: 'trad' } },
+      async getCard() { return { name: '三階段卡', description: '繁體。' } },
+      async getTurnState() { return { turn: 1 } },
+      async getTurn() { return { turn: 1, textVersion: 'v1', rawText: '' } },
+      async readTurnData() { return null },
+      async saveTurnData() {},
+    },
+  })
+
+  const sampleTxt = '林清遠說道：「這場雨恐怕一時半會停不了，先把窗戶掩上。」\n蘇禾接話道：「早說過會下雨，偏不帶傘。」\n屋裡安靜下來，只剩窗外雨聲細碎。'
+
+  // 1. 脫敏模式：確認拆為 4+4 兩批並行並合併去重
+  const anonRes = await handlers.get('dsh-tavern-autoproof/extract-style')({
+    gameId: 'g-3stage',
+    sampleText: sampleTxt,
+    extractStyleCard: true,
+    extractAnchors: true,
+    anchorMode: 'anonymized',
+    extractVoices: true,
+    targetVoiceCount: 18,
+  })
+  assert.equal(anonRes.ok, true)
+  assert.equal(stageAnchorCalls, 2)
+  assert.equal(anonRes.anchorsCount, 4)
+  assert.equal(anonRes.sceneCoverage.total, 4)
+  assert.equal(anonRes.sceneCoverage.counts.intimate, 1)
+  assert.equal(anonRes.sceneCoverage.counts.atmosphere, 1)
+  assert.equal(anonRes.targetVoiceCount, 18)
+
+  const prog = await handlers.get('dsh-tavern-autoproof/extract-progress')({ gameId: 'g-3stage' })
+  assert.equal(prog.ok, true)
+  assert.equal(prog.progress.active, false)
+  assert.equal(prog.progress.stages.styleCard.status, 'done')
+
+  // 2. 分項重抽 + 合併模式：僅重抽角色並保留既有角色
+  const mergeVoiceRes = await handlers.get('dsh-tavern-autoproof/extract-style')({
+    gameId: 'g-3stage',
+    sampleText: sampleTxt,
+    extractStyleCard: false,
+    extractAnchors: false,
+    extractVoices: true,
+    mergeMode: 'merge',
+    existingVoicesText: '林清遠 | 語氣=克制簡短 | 例句=「先等等。」',
+  })
+  assert.equal(mergeVoiceRes.ok, true)
+  assert.equal(mergeVoiceRes.styleCard, '')
+  assert.equal(mergeVoiceRes.characterVoicesCount, 2)
+  assert.ok(mergeVoiceRes.characterVoicesText.includes('林清遠'))
+  assert.ok(mergeVoiceRes.characterVoicesText.includes('蘇禾'))
+
+  // 3. 局部階段失敗降級：範例階段拋錯，文風卡仍成功回傳
+  failAnchors = true
+  const partialRes = await handlers.get('dsh-tavern-autoproof/extract-style')({
+    gameId: 'g-3stage-fail',
+    sampleText: sampleTxt,
+    extractStyleCard: true,
+    extractAnchors: true,
+    anchorMode: 'anonymized',
+    extractVoices: false,
+  })
+  assert.equal(partialRes.ok, true)
+  assert.ok(partialRes.styleCard.includes('【量化節奏基準】'))
+  assert.equal(partialRes.stages.anchors.status, 'error')
+  dispose()
+})
+
+test('深度文風升級 E：雙源場景預測（玩家輸入優先）、3400 字預算範例保底與 Tier 2 聲線感知', async () => {
+  const { buildTurnConstraintHintWithMeta } = __test
+  // 1. 預算緊張時仍優先保底至少 1～2 段寫作範例
+  const tightMeta = buildTurnConstraintHintWithMeta(['paired_reversal', 'ledger_metaphor', 'action_inflation'], 'standard', {
+    maxTotalChars: 750,
+    styleCardText: '【量化節奏基準】短句40%。敘事簡練。',
+    sampleAnchors: [
+      '[動作緊張] 他翻身躲過迎面砸來的鐵棍，順勢抽出袖口短刃逼近半步，腳尖踩碎地面積水濺出泥點。',
+      '[對白交鋒] 「你晚了。」他抬頭看了一眼，「路上堵車。」對方只輕輕點頭，把傘收在門邊。',
+      '[日常過場] 壺裡水汽輕響了一陣，窗外雨絲斜斜落到青石板上，誰也沒有再開口打破這段安靜。',
+    ],
+    voiceBlock: [
+      '【多角色語言基因錨定（僅注入在場／本輪提及角色 · 嚴防千人一腔）】',
+      '- 林清遠｜語氣節奏：短句克制｜習慣口癖：算了｜代表台詞：' + '「' + '這句是很長很長的台詞示範'.repeat(4) + '」',
+      '- 蘇禾｜語氣節奏：俐落直率｜習慣口癖：走吧｜代表台詞：' + '「' + '另一句也很長的台詞示範'.repeat(4) + '」',
+      '- 顧長安｜語氣節奏：慢條斯理｜習慣口癖：有趣｜代表台詞：' + '「' + '第三位角色也很長的台詞'.repeat(4) + '」',
+      '- 沈無塵｜語氣節奏：冷淡簡短｜習慣口癖：嗯｜代表台詞：' + '「' + '第四位角色也很長的台詞'.repeat(4) + '」',
+    ].join('\n'),
+    protectedVoiceLines: 4,
+  })
+  assert.ok(tightMeta.chars <= 750)
+  assert.ok(tightMeta.text.includes('【寫作範例輪轉'), '預算緊張時仍應保底保留寫作範例')
+
+  // 2. 雙源場景預測：玩家輸入為親密互動時優先切換 [情感親密]；Tier 2 prompt 附帶說話角色台詞參考
+  const handlersE = new Map()
+  let turnSectionProvider = null
+  let seenTier2User = ''
+  const sampleTurnE = '蘇禾不是不想幫他，而是早已看穿了他的盤算，她笑著說：「那就算了，你自己看著辦吧。」'
+  const dispose = apply({
+    _disableLog: true,
+    llm: {
+      async prepareCall() {
+        return {
+          config: {},
+          async *stream(req) {
+            seenTier2User = req.messages?.[0]?.content?.[0]?.text || ''
+            yield { type: 'text-delta', text: '蘇禾早已看穿了他的盤算，笑著說：「那就算了，你自己看著辦吧。」' }
+          },
+        }
+      },
+    },
+    tavern: {
+      apiVersion: 11,
+      gameSettings() {},
+      turnSection(spec) { turnSectionProvider = spec },
+      onTurnSettled() {},
+      onTimelineChanged() {},
+      onGameRemoved() {},
+      handle(name, fn) { handlersE.set(name, fn) },
+      async backgroundModel() { return { provider: 'mock', model: 'glm-5.3-flash' } },
+      async getGameSettings() {
+        return {
+          enabled: true,
+          script: 'trad',
+          tier2: true,
+          mode: 'standard',
+          protectDialogue: 'smart',
+          sampleAnchorsEnabled: true,
+          sampleAnchorsText: [
+            '[日常過場] 他泡了一壺熱茶放在木桌上，靜靜翻看舊書，窗外陽光柔和地灑在地板上。',
+            '[情感親密] 他靠在肩頭低聲哄著，掌心溫熱貼近耳畔，她臉紅得耳根發燙，呼吸輕輕交疊。',
+            '[動作緊張] 他猛地踹開木門衝進雨巷，反手扣住那人肩胛往牆上狠狠壓制，傘骨徹底掀翻。',
+          ].join('\n---\n'),
+          characterVoices: '蘇禾 | 語氣=俐落直爽 | 口頭禪=早看過了 | 例句=「早看過了，走吧。」／「別在那兒磨蹭。」',
+        }
+      },
+      async getCard() { return { name: '雙源預測卡', description: '繁體。' } },
+      async getTurnState() { return { turn: 1 } },
+      async getTurn() { return { turn: 1, textVersion: 'v1', rawText: sampleTurnE } },
+      async editTurn() { return { textVersion: 'v2', text: sampleTurnE } },
+      async readTurnData() { return null },
+      async saveTurnData() {},
+    },
+  })
+
+  const injected = await turnSectionProvider.text({
+    gameId: 'g-dual-scene',
+    input: '我輕輕抱住她，貼近耳畔低聲哄著，掌心傳來溫熱的體溫與呼吸。',
+  })
+  assert.ok(injected.includes('[情感親密]'), `應依玩家輸入預測情感親密場景：${injected}`)
+  await handlersE.get('dsh-tavern-autoproof/proof')({ gameId: 'g-dual-scene', turn: 1 })
+  assert.ok(seenTier2User.includes('【本段角色聲線參考'), `Tier 2 prompt 應注入說話角色聲線參考：${seenTier2User}`)
+  assert.ok(seenTier2User.includes('早看過了，走吧。'))
+  dispose()
+})
+
+test('決策模型雙軌單元測試：端點正規化、金鑰遮罩、R18 脫敏、NanoGPT 請求解析與 auto/host/custom 路由', async () => {
+  const {
+    resolveDecisionEndpoint,
+    parseDecisionKeyInput,
+    maskDecisionSecret,
+    desensitizeForDecision,
+    callCustomDecisionEndpoint,
+    runDecisionJudge,
+  } = await import('../lib/decision-judge.mjs')
+
+  // 1. 端點正規化
+  assert.equal(resolveDecisionEndpoint('openai-compatible', 'https://nano-gpt.com/api/v1'), 'https://nano-gpt.com/api/v1/decisions')
+  assert.equal(resolveDecisionEndpoint('openai-compatible', 'https://nano-gpt.com/api/v1/decisions'), 'https://nano-gpt.com/api/v1/decisions')
+  assert.equal(resolveDecisionEndpoint('gemini', ''), 'https://generativelanguage.googleapis.com/v1beta/decisions')
+  assert.equal(resolveDecisionEndpoint('jev-compatible', 'http://localhost:8080'), 'http://localhost:8080/v1/systemone')
+  assert.equal(resolveDecisionEndpoint('openai-compatible', '127.0.0.1:9000/v1'), 'http://127.0.0.1:9000/v1/decisions')
+
+  // 2. 金鑰解析與遮罩
+  const envRec = parseDecisionKeyInput('NANOGPT_API_KEY')
+  assert.deepEqual(envRec, { mode: 'env', envName: 'NANOGPT_API_KEY' })
+  assert.equal(maskDecisionSecret(envRec, { NANOGPT_API_KEY: 'sk-test' }).configured, true)
+  assert.equal(maskDecisionSecret(envRec, {}).configured, false)
+  const storedRec = parseDecisionKeyInput('sk-nano-secret-12345')
+  assert.deepEqual(storedRec, { mode: 'stored', value: 'sk-nano-secret-12345' })
+  assert.deepEqual(maskDecisionSecret(storedRec), { configured: true, source: 'stored', keyName: '' })
+  assert.equal(parseDecisionKeyInput(''), null)
+  assert.throws(() => parseDecisionKeyInput('含有中文金鑰'), /ASCII/)
+
+  // 3. R18 脫敏僅替換敏感詞
+  const desens = desensitizeForDecision('兩人在房裡赤裸擁抱，伴隨喘息聲與親吻。')
+  assert.ok(!desens.includes('赤裸'))
+  assert.ok(desens.includes('[親密身體接觸]'))
+
+  // 4. callCustomDecisionEndpoint 驗證 NanoGPT /api/v1/decisions 請求與回應格式
+  let capturedUrl = ''
+  let capturedAuth = ''
+  let capturedBody = null
+  const mockFetch = async (url, init) => {
+    capturedUrl = url
+    capturedAuth = init.headers.Authorization
+    capturedBody = JSON.parse(init.body)
+    return {
+      ok: true,
+      async json() {
+        return {
+          answers: {
+            scene_kind: { choice: 'intimate' },
+            hidden_ai_smell: { probability: 0.84 },
+          },
+        }
+      },
+    }
+  }
+  const cRes = await callCustomDecisionEndpoint({
+    provider: 'openai-compatible',
+    baseUrl: 'https://nano-gpt.com/api/v1',
+    model: 'perplexity-ai/pplx-decider-v1.3',
+    apiKey: 'sk-nano-demo',
+    input: '兩人赤裸依偎著。',
+    questions: [
+      { id: 'scene_kind', type: 'choice', instructions: '分類', criteria: { intimate: '親密', daily: '日常' } },
+      { id: 'hidden_ai_smell', type: 'noul', instructions: 'AI 味？' },
+    ],
+    desensitize: true,
+    fetchImpl: mockFetch,
+  })
+  assert.equal(cRes.ok, true)
+  assert.equal(capturedUrl, 'https://nano-gpt.com/api/v1/decisions')
+  assert.equal(capturedAuth, 'Bearer sk-nano-demo')
+  assert.equal(capturedBody.model, 'perplexity-ai/pplx-decider-v1.3')
+  assert.ok(!capturedBody.state.includes('赤裸'))
+  assert.equal(cRes.answers.scene_kind.choice, 'intimate')
+  assert.equal(cRes.answers.hidden_ai_smell.probability, 0.84)
+
+  // 5. runDecisionJudge: auto 優先宿主，宿主不可用則退回本插件自訂
+  const rHostFallback = await runDecisionJudge({
+    tavern: {
+      capabilities: { decisionJudge: true },
+      async decisionJudgeStatus() { return { available: false } },
+    },
+    cfg: { decisionSource: 'auto', decisionProvider: 'openai-compatible', decisionBaseUrl: 'https://nano-gpt.com/api/v1', decisionModel: 'perplexity-ai/pplx-decider-v1.3' },
+    secretRecord: storedRec,
+    input: '測試',
+    questions: [{ id: 'hidden_ai_smell', type: 'noul', instructions: 'AI 味？' }],
+    fetchImpl: mockFetch,
+  })
+  assert.equal(rHostFallback.ok, true)
+  assert.equal(rHostFallback.source, 'custom')
+})
+
+test('決策模型 E2E 整合：金鑰安全隔離、test-decision、生成前 8 場景＋角色路由、後台門控與大改段語意保真裁判', async () => {
+  const handlers = new Map()
+  let turnSec = null
+  let savedBlob = null
+  let judgeCalls = 0
+  let mockHiddenAiProb = 0.12
+  let mockDriftProb = 0.88
+  let curText = '林清遠不是不想回答，而是早已算清楚了這一切，他把信推回桌上。「隨你便。」'
+  const origFetch = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body)
+    const keys = Object.keys(body.questions || {})
+    const answers = {}
+    if (keys.includes('ping')) answers.ping = { probability: 0.92 }
+    return { ok: true, async json() { return { answers } } }
+  }
+  try {
+    const dispose = apply({
+      _disableLog: true,
+      llm: {
+        async prepareCall() {
+          return {
+            config: {},
+            async *stream() {
+              // 輸出可通過本地守門但語意立場翻轉（0.18 <= bigram Jaccard < 0.55）的改寫版，驗證語意保真裁判接管
+              yield { type: 'text-delta', text: '林清遠早已明白這一切，微笑著把信推回桌上，誠摯道謝。「謝謝你！」' }
+            },
+          }
+        },
+      },
+      tavern: {
+        apiVersion: 11,
+        capabilities: { decisionJudge: true },
+        async decisionJudgeStatus() { return { available: true, provider: 'host-mock', model: 'pplx-decider-v1.3', capabilities: { choice: true, noul: true } } },
+        async judgeDecision({ questions }) {
+          judgeCalls += 1
+          const answers = {}
+          for (const q of questions) {
+            if (q.id === 'scene_kind') answers.scene_kind = { choice: 'intimate' }
+            if (q.id === 'focus_char') answers.focus_char = { choice: 'char_1' }
+            if (q.id === 'hidden_ai_smell') answers.hidden_ai_smell = { probability: mockHiddenAiProb }
+            if (q.id === 'voice_ooc') answers.voice_ooc = { probability: 0.1 }
+            if (q.id === 'meaning_drifted') answers.meaning_drifted = { probability: mockDriftProb }
+            if (q.id === 'ping') answers.ping = { probability: 0.95 }
+          }
+          return { provider: 'host-mock', model: 'pplx-decider-v1.3', answers }
+        },
+        gameSettings() {},
+        turnSection(spec) { turnSec = spec },
+        onTurnSettled() {},
+        onTimelineChanged() {},
+        onGameRemoved() {},
+        handle(name, fn) { handlers.set(name, fn) },
+        async backgroundModel() { return { provider: 'mock', model: 'glm-5.3-flash' } },
+        async getGameSettings() {
+          return {
+            enabled: true,
+            script: 'trad',
+            tier2: true,
+            mode: 'standard',
+            decisionMode: 'auto',
+            decisionSource: 'auto',
+            sampleAnchorsEnabled: true,
+            sampleAnchorsText: [
+              '[日常過場] 他泡了壺熱茶坐在桌邊安靜翻書，窗外陽光斜照進來。',
+              '[情感親密] 他靠在肩頭低聲哄著，掌心溫熱貼近耳畔，她臉紅耳根發燙。',
+            ].join('\n---\n'),
+            characterVoices: [
+              '林清遠 | 語氣=短句克制 | 例句=「先等等。」',
+              '蘇禾 | 語氣=俐落直率 | 例句=「早看過了，走吧。」',
+            ].join('\n'),
+          }
+        },
+        async getCard() { return { name: '決策模型卡', description: '繁體。' } },
+        async getTurnState() { return { turn: 1 } },
+        async getTurn() { return { turn: 1, textVersion: 'v1', rawText: curText } },
+        async editTurn({ text }) { curText = text; return { textVersion: 'v2', text } },
+        async readTurnData() { return savedBlob },
+        async saveTurnData(data) { savedBlob = data },
+      },
+    })
+
+    // 1. set-decision-key 不會在 get-settings 回傳明文金鑰
+    const sk = await handlers.get('dsh-tavern-autoproof/set-decision-key')({
+      provider: 'openai-compatible',
+      value: 'sk-super-secret-xyz',
+    })
+    assert.equal(sk.ok, true)
+    assert.equal(sk.keyStatus.configured, true)
+    assert.equal(sk.keyStatus.source, 'stored')
+    const gs = await handlers.get('dsh-tavern-autoproof/get-settings')({ gameId: 'g-dec' })
+    assert.equal(gs.hostDecisionStatus.available, true)
+    assert.equal(gs.decisionKeyStatus['openai-compatible'].configured, true)
+    assert.ok(!JSON.stringify(gs).includes('sk-super-secret-xyz'), 'get-settings 絕不可洩漏明文 API Key')
+
+    // 2. test-decision：auto 走宿主、custom 走自訂 fetch
+    const tHost = await handlers.get('dsh-tavern-autoproof/test-decision')({ gameId: 'g-dec', config: { decisionSource: 'auto' } })
+    assert.equal(tHost.ok, true)
+    assert.equal(tHost.source, 'host')
+    const tCustom = await handlers.get('dsh-tavern-autoproof/test-decision')({ gameId: 'g-dec', config: { decisionSource: 'custom' } })
+    assert.equal(tCustom.ok, true)
+    assert.equal(tCustom.source, 'custom')
+
+    // 3. Task 1：含蓄代詞輸入仍透過決策模型命中 [情感親密] 與焦點角色蘇禾
+    const injected = await turnSec.text({ gameId: 'g-dec', input: '我沒說話，只是輕輕推了推她手邊的東西。' })
+    assert.ok(injected.includes('[情感親密]'), `應由決策模型切到情感親密場景：${injected}`)
+    assert.ok(injected.includes('蘇禾') && injected.includes('早看過了，走吧。'), `應帶入決策模型預測的蘇禾台詞：${injected}`)
+
+    // 4. Task 2 & Task 3：後台 AI 味判定寫入報告 + 大改段被語意保真裁判退回
+    mockHiddenAiProb = 0.86
+    mockDriftProb = 0.88
+    const rpt = await handlers.get('dsh-tavern-autoproof/proof')({ gameId: 'g-dec', turn: 1 })
+    assert.ok(judgeCalls >= 3)
+    assert.equal(rpt.features.decisionRoute.ok, true)
+    assert.equal(rpt.features.decisionRoute.sceneKind, 'intimate')
+    assert.equal(rpt.features.decisionRoute.focusChar, '蘇禾')
+    assert.equal(rpt.features.decisionRoute.source, 'host')
+    assert.equal(rpt.features.decisionRoute.model, 'pplx-decider-v1.3')
+    assert.ok(
+      (rpt.features.thermostatReceipt?.injectedItems || []).some((it) => String(it?.tag || '').includes('決策模型語意路由')),
+      '恆溫器歸因回執應包含決策模型語意路由條目'
+    )
+    assert.equal(rpt.features.decisionJudge.ok, true)
+    assert.equal(rpt.features.decisionJudge.hiddenAiProb, 0.86)
+    assert.ok((rpt.features.decisionJudge.fidelityChecked || 0) >= 1, '應記錄保真抽檢段數')
+    assert.ok((rpt.features.decisionJudge.fidelityRejected || 0) >= 1, '應記錄保真攔截段數')
+    assert.ok((rpt.tier2.decisionFidelityRejected || 0) >= 1, '大改段立場翻轉應被語意保真裁判攔截')
+    assert.ok(curText.includes('林清遠'), '語意偏移的改寫不得覆蓋原文')
+
+    // 清除金鑰驗證
+    const clr = await handlers.get('dsh-tavern-autoproof/set-decision-key')({ provider: 'openai-compatible', value: '' })
+    assert.equal(clr.keyStatus.configured, false)
+    dispose()
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
+
+test('決策模型軟放行 skipReason 不被覆蓋，且後台逾時仍記錄診斷與保真抽檢', async () => {
+  const handlers = new Map()
+  let onSettledFn = null
+  let postShouldFail = false
+  let postAiProb = 0.1
+  let postOocProb = 0.1
+  let driftProb = 0.9
+  let curText = '林清遠唇角微微上揚，眼底閃過一絲不易察覺的情緒，他轉過身走進雨夜裡，把信放進抽屜。'
+  let savedBlob = null
+  const dispose = apply({
+    _disableLog: true,
+    llm: {
+      async prepareCall() {
+        return {
+          config: {},
+          async *stream() {
+            yield { type: 'text-delta', text: '林清遠早已明白這一切，微笑著把信推回桌上，誠摯道謝。「謝謝你！」' }
+          },
+        }
+      },
+    },
+    tavern: {
+      apiVersion: 11,
+      capabilities: { decisionJudge: true },
+      async decisionJudgeStatus() { return { available: true, provider: 'host-mock', model: 'pplx-decider-v1.3', capabilities: { choice: true, noul: true } } },
+      async judgeDecision({ questions }) {
+        if (questions.some((q) => q.id === 'hidden_ai_smell') && postShouldFail) {
+          throw new Error('決策模型逾時（2500ms）')
+        }
+        const answers = {}
+        for (const q of questions) {
+          if (q.id === 'hidden_ai_smell') answers.hidden_ai_smell = { probability: postAiProb }
+          if (q.id === 'voice_ooc') answers.voice_ooc = { probability: postOocProb }
+          if (q.id === 'meaning_drifted') answers.meaning_drifted = { probability: driftProb }
+        }
+        return { provider: 'host-mock', model: 'pplx-decider-v1.3', answers }
+      },
+      gameSettings() {},
+      turnSection() {},
+      onTurnSettled(fn) { onSettledFn = fn },
+      onTimelineChanged() {},
+      onGameRemoved() {},
+      handle(name, fn) { handlers.set(name, fn) },
+      async backgroundModel() { return { provider: 'mock', model: 'glm-5.3-flash' } },
+      async getGameSettings() {
+        return {
+          enabled: true,
+          script: 'trad',
+          tier2: true,
+          mode: 'standard',
+          decisionMode: 'post_only',
+          decisionSource: 'host',
+        }
+      },
+      async getCard() { return { name: '決策遙測測試卡', description: '繁體。' } },
+      async getTurnState() { return { turn: 1 } },
+      async getTurn() { return { turn: 1, textVersion: 'v1', rawText: curText } },
+      async editTurn({ text }) { curText = text; return { textVersion: 'v2', text } },
+      async readTurnData() { return savedBlob },
+      async saveTurnData(data) { savedBlob = data },
+    },
+  })
+
+  // Case A：自動結算（force: false）無硬性 P0 且機率低 -> decision-soft-skip 不應被 low-signal-filtered 覆蓋
+  await onSettledFn({ gameId: 'g-dec-soft', turn: 1, textVersion: 'v1', rawText: curText })
+  const rptSoft = savedBlob?.data?.report
+  assert.ok(rptSoft, '自動結算後應儲存報告')
+  assert.equal(rptSoft.tier2.decisionSoftSkipped, true)
+  assert.equal(rptSoft.tier2.skipReason, 'decision-soft-skip')
+  assert.equal(rptSoft.features.decisionJudge.softSkip, true)
+  assert.equal(rptSoft.features.decisionJudge.ok, true)
+
+  // Case B：後台門控逾時仍寫入錯誤診斷，且大改段保真抽檢依然正確統計
+  postShouldFail = true
+  curText = '林清遠不是不想回答，而是早已算清楚了這一切，他把信推回桌上。「隨你便。」'
+  const rptFail = await handlers.get('dsh-tavern-autoproof/proof')({ gameId: 'g-dec-fail', turn: 1, force: true })
+  assert.equal(rptFail.features.decisionJudge.attempted, true)
+  assert.equal(rptFail.features.decisionJudge.ok, false)
+  assert.ok(String(rptFail.features.decisionJudge.error || '').includes('逾時'))
+  assert.ok((rptFail.features.decisionJudge.fidelityChecked || 0) >= 1, '門控逾時時仍應獨立記錄保真抽檢次數')
+  assert.ok((rptFail.features.decisionJudge.fidelityRejected || 0) >= 1, '門控逾時時仍應獨立記錄保真攔截次數')
+
+  // Case C：client.js 包含決策模型介入診斷卡片與 Prism 版號保護
+  const clientSrc = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  assert.ok(clientSrc.includes('決策模型介入診斷'), 'client.js 應渲染決策模型介入診斷面板')
+  assert.ok(clientSrc.includes('apf-dec-grid'), 'client.js 應包含三階段診斷網格樣式')
+  assert.ok(clientSrc.includes("const STYLE_VER = '1.50.2-prism'"), 'client.js STYLE_VER 應維持 1.50.2-prism')
+
+  dispose()
 })

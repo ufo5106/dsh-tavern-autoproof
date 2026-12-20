@@ -587,6 +587,93 @@ window.__ModuleLoader__.load({
         .apf-kpi-k { font-size: 10.5px; font-weight: 650; color: var(--ap-muted); }
         .apf-kpi-v { margin-top: 1px; font-size: 16px; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--ap-ink); }
         .apf-kpi-s { margin-top: 1px; font-size: 10.5px; color: var(--ap-muted); }
+        .apf-modal .apf-dec-card {
+          margin-bottom: 10px;
+          padding: 11px 13px;
+          border-radius: var(--ap-radius-md);
+          background: var(--ap-surface);
+          border: 1px solid var(--ap-border);
+          border-left: 3px solid var(--ap-accent);
+        }
+        .apf-dec-head {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          flex-wrap: wrap;
+          gap: 6px;
+          margin-bottom: 8px;
+        }
+        .apf-dec-title {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          font-size: 12.5px;
+          font-weight: 750;
+          color: var(--ap-ink);
+        }
+        .apf-dec-meta {
+          font-size: 11px;
+          color: var(--ap-muted);
+          margin-top: 2px;
+          word-break: break-all;
+        }
+        .apf-dec-grid {
+          display: grid;
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+          gap: 8px;
+        }
+        .apf-dec-stage {
+          padding: 8px 10px;
+          border-radius: var(--ap-radius-sm);
+          background: var(--ap-panel-soft);
+          border: 1px solid var(--ap-border);
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+          min-width: 0;
+        }
+        .apf-dec-stage-k {
+          font-size: 10.5px;
+          font-weight: 700;
+          color: var(--ap-muted);
+          letter-spacing: 0.02em;
+        }
+        .apf-dec-stage-v {
+          font-size: 12px;
+          font-weight: 650;
+          color: var(--ap-ink);
+          line-height: 1.45;
+          word-break: break-word;
+        }
+        .apf-dec-stage-s {
+          font-size: 11px;
+          color: var(--ap-muted);
+          line-height: 1.4;
+          word-break: break-word;
+        }
+        .apf-dec-meter {
+          display: flex;
+          flex-direction: column;
+          gap: 3px;
+          margin-top: 2px;
+        }
+        .apf-dec-meter-row {
+          display: flex;
+          justify-content: space-between;
+          font-size: 11px;
+          font-variant-numeric: tabular-nums;
+        }
+        .apf-dec-bar {
+          height: 5px;
+          border-radius: 999px;
+          background: var(--ap-border);
+          overflow: hidden;
+        }
+        .apf-dec-bar-fill {
+          height: 100%;
+          border-radius: 999px;
+          transition: width 0.35s ease;
+        }
         .apf-modal .apf-sec {
           margin: 14px 0 4px;
           padding-bottom: 4px;
@@ -729,6 +816,8 @@ window.__ModuleLoader__.load({
           .apf-modal .apf-tab { flex: 0 0 auto; padding: 7px 11px; min-height: 34px; font-size: 11.5px; }
           .apf-fields { grid-template-columns: 1fr; gap: 8px; }
           .apf-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+          .apf-dec-grid { grid-template-columns: 1fr; gap: 6px; }
+          .apf-dec-card { padding: 10px 11px; }
           .apf-diff-cols { grid-template-columns: 1fr; }
           .apf-diff-before { border-right: none; border-bottom: 1px solid var(--ap-border); }
           .apf-diff-list { max-height: none; overflow-y: visible; padding: 8px; }
@@ -766,6 +855,8 @@ window.__ModuleLoader__.load({
         body[data-dsh-pocket-layout="mobile"] .apf-modal .apf-tab { flex: 0 0 auto; padding: 7px 11px; min-height: 34px; font-size: 11.5px; }
         body[data-dsh-pocket-layout="mobile"] .apf-fields { grid-template-columns: 1fr; gap: 8px; }
         body[data-dsh-pocket-layout="mobile"] .apf-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+        body[data-dsh-pocket-layout="mobile"] .apf-dec-grid { grid-template-columns: 1fr; gap: 6px; }
+        body[data-dsh-pocket-layout="mobile"] .apf-dec-card { padding: 10px 11px; }
         body[data-dsh-pocket-layout="mobile"] .apf-diff-cols { grid-template-columns: 1fr; }
         body[data-dsh-pocket-layout="mobile"] .apf-diff-before { border-right: none; border-bottom: 1px solid var(--ap-border); }
         body[data-dsh-pocket-layout="mobile"] .apf-diff-list { max-height: none; overflow-y: visible; padding: 8px; }
@@ -1578,8 +1669,14 @@ window.__ModuleLoader__.load({
       return { text, title, chapterCount: extractedChapters || readableChapters.length }
     }
 
-    function rankFrequentCharactersInBrowser(src) {
+    function rankFrequentCharactersInBrowser(src, options = {}) {
       if (!src) return { block: '', count: 0 }
+      const maxCandidates = Math.max(1, Math.min(40, Number(options.maxCandidates) || 36))
+      const knownMap = new Map()
+      for (const kn of Array.isArray(options.knownNames) ? options.knownNames : []) {
+        const clean = String(kn || '').trim()
+        if (clean.length >= 2) knownMap.set(clean.toLowerCase(), clean)
+      }
       const NON_NAMES = new Set([
         '眾人', '众人', '大家', '旁人', '來人', '来人', '對方', '对方', '兩人', '两人', '二人', '三人', '四人', '五人', '幾人', '几人', '數人', '数人',
         '聲音', '声音', '語氣', '语气', '神色', '表情', '眼神', '目光', '心裡', '心里', '心中', '心頭', '心头', '內心', '内心',
@@ -1607,6 +1704,9 @@ window.__ModuleLoader__.load({
         '長老', '长老', '宗主', '家主', '門主', '门主', '當家', '当家', '師父', '师父', '師尊', '师尊', '老師', '老师', '同學', '同学', '教授', '博士', '醫師', '医生',
         '會長', '会长', '副會', '委員', '委员', '部長', '部长', '隊長', '队长', '教練', '教练', '記者', '记者', '解說', '解说', '主持人', '少佐', '中佐', '大佐', '將軍', '将军', '司令', '警官',
         '敵人', '敌人', '對手', '对手', '同伴', '夥伴', '伙伴', '朋友', '將來', '将来', '將近', '将近', '將要', '将要',
+        '店員', '店员', '服務生', '服务生', '服務員', '服务员', '老闆', '老板', '老闆娘', '老板娘', '司機', '司机', '守衛', '守卫', '保鑣', '保镖',
+        '警衛', '警卫', '護士', '护士', '班長', '班长', '男聲', '男声', '女聲', '女声', '陌生人', '中年人', '年輕人', '年轻人', '老頭', '老头',
+        '大叔', '大媽', '大妈', '小二', '店小二', '車夫', '车夫', '門衛', '门卫', '侍從', '侍从', '女僕', '女仆', '雜役', '杂役', '長官', '长官',
         '自己', '本身', '彼此', '互相', '雙方', '双方', '他們', '他们', '她們', '她们', '我們', '我们', '你們', '你们',
       ])
       const EN_STOP = new Set([
@@ -1621,6 +1721,8 @@ window.__ModuleLoader__.load({
       const isValid = (raw) => {
         const w = String(raw || '').trim()
         if (!w || w.length < 2) return ''
+        const knownHit = knownMap.get(w.toLowerCase())
+        if (knownHit) return knownHit
         if (/^[A-Za-z]/.test(w)) {
           if (!/^[A-Z][a-zA-Z'-]{1,18}$/.test(w)) return ''
           return EN_STOP.has(w.toUpperCase()) ? '' : w
@@ -1665,17 +1767,26 @@ window.__ModuleLoader__.load({
       const crossPostRe = new RegExp(`([「『“"][^」』”"\\n]{2,140}[」』”"])\\n+[ \\t]*${crossNamePat}(?:${crossCues})(?![^\\n]*[「“"])`, 'g')
       const crossPreRe = new RegExp(`(?:^|\\n)[ \\t]*${crossNamePat}(?:${crossCues})[^。！？「“"\\n]{0,28}[。：:，,]?\\n+[ \\t]*([「『“"][^」』”"\\n]{2,140}[」』”"])`, 'g')
       const stats = new Map()
+      const isInfoQuote = (q) => {
+        const core = String(q || '').replace(/[\s「」『』“”"…—，、；：。！？,.!?]/g, '')
+        return core.length >= 8 && core.length <= 85
+      }
       const hit = (rawName, quote, segIdx) => {
         const name = isValid(rawName)
         if (!name) return
-        if (!stats.has(name)) stats.set(name, { name, dialogueCount: 0, segs: new Set(), samples: [], sampleSegs: new Set() })
+        if (!stats.has(name)) stats.set(name, { name, dialogueCount: 0, segs: new Set(), samples: [], shortSamples: [], sampleSegs: new Set() })
         const e = stats.get(name)
         e.dialogueCount += 1
         e.segs.add(segIdx)
-        const q = String(quote || '').replace(/\s+/g, ' ').trim().slice(0, 120)
-        if (q && e.samples.length < 2 && (e.samples.length === 0 || (!e.sampleSegs.has(segIdx) && e.samples[0] !== q))) {
-          e.samples.push(q)
-          e.sampleSegs.add(segIdx)
+        const q = String(quote || '').replace(/\s+/g, ' ').trim().slice(0, 100)
+        if (!q) return
+        if (isInfoQuote(q)) {
+          if (e.samples.length < 6 && !e.samples.includes(q) && (e.samples.length === 0 || !e.sampleSegs.has(segIdx))) {
+            e.samples.push(q)
+            e.sampleSegs.add(segIdx)
+          }
+        } else if (e.shortSamples.length < 2 && !e.shortSamples.includes(q)) {
+          e.shortSamples.push(q)
         }
       }
       for (const ch of chunks) {
@@ -1691,13 +1802,31 @@ window.__ModuleLoader__.load({
         crossPreRe.lastIndex = 0
         while ((m = crossPreRe.exec(ch.text)) !== null) hit(m[1], m[2], ch.segIdx)
       }
+      for (const ch of chunks) {
+        for (const [re, ni, qi] of [[preRe, 1, 2], [postRe, 2, 1], [crossPostRe, 2, 1], [crossPreRe, 1, 2]]) {
+          re.lastIndex = 0
+          let m
+          while ((m = re.exec(ch.text)) !== null) {
+            const nm = isValid(m[ni])
+            if (!nm) continue
+            const ent = stats.get(nm)
+            if (!ent || ent.samples.length >= 6) continue
+            const q = String(m[qi] || '').replace(/\s+/g, ' ').trim().slice(0, 100)
+            if (q && isInfoQuote(q) && !ent.samples.includes(q)) ent.samples.push(q)
+          }
+        }
+      }
+      const mergeSmps = (target, donor) => {
+        for (const smp of donor.samples) if (target.samples.length < 6 && !target.samples.includes(smp)) target.samples.push(smp)
+        for (const smp of donor.shortSamples) if (target.shortSamples.length < 2 && !target.shortSamples.includes(smp)) target.shortSamples.push(smp)
+      }
       for (const [nm, ent] of Array.from(stats.entries())) {
         if (!/^[\u4e00-\u9fff]{3,5}$/.test(nm) || !/[也則则卻却]$/.test(nm)) continue
         const base = stats.get(nm.slice(0, -1))
         if (!base) continue
         base.dialogueCount += ent.dialogueCount
         for (const s of ent.segs) base.segs.add(s)
-        for (const smp of ent.samples) if (base.samples.length < 2 && !base.samples.includes(smp)) base.samples.push(smp)
+        mergeSmps(base, ent)
         stats.delete(nm)
       }
       const cjkLong = Array.from(stats.values()).filter((e) => /^[\u4e00-\u9fff]{3,5}$/.test(e.name)).sort((a, b) => b.name.length - a.name.length || b.dialogueCount - a.dialogueCount)
@@ -1707,11 +1836,16 @@ window.__ModuleLoader__.load({
         if (!parent) continue
         parent.dialogueCount += sh.dialogueCount
         for (const s of sh.segs) parent.segs.add(s)
-        for (const smp of sh.samples) if (parent.samples.length < 2 && !parent.samples.includes(smp)) parent.samples.push(smp)
+        mergeSmps(parent, sh)
         stats.delete(sh.name)
       }
-      const prelim = Array.from(stats.values()).sort((a, b) => b.dialogueCount - a.dialogueCount || b.segs.size - a.segs.size).slice(0, 48)
+      const prelimAll = Array.from(stats.values()).sort((a, b) => b.segs.size - a.segs.size || b.dialogueCount - a.dialogueCount)
+      const prelim = prelimAll.slice(0, 64)
+      for (const item of prelimAll.slice(64)) {
+        if (knownMap.has(item.name.toLowerCase()) && item.dialogueCount >= 1) prelim.push(item)
+      }
       const isLong = src.length >= 6000
+      const isVeryLong = src.length >= 15000
       const ranked = []
       for (const item of prelim) {
         const esc = item.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -1726,33 +1860,85 @@ window.__ModuleLoader__.load({
           }
         }
         const spreadCount = spreadSegs.size
-        if (isLong && !(item.dialogueCount >= 2 || (item.dialogueCount >= 1 && mentionCount >= 6 && spreadCount >= 2))) continue
-        const score = item.dialogueCount * 3 + Math.min(mentionCount, item.dialogueCount * 5 + 40) + spreadCount * 12
-        ranked.push({ name: item.name, dialogueCount: item.dialogueCount, mentionCount, spreadCount, score, samples: item.samples })
+        const isCardKnown = knownMap.has(item.name.toLowerCase())
+        if (isLong && !isCardKnown && !(item.dialogueCount >= 2 || (item.dialogueCount >= 1 && mentionCount >= 6 && spreadCount >= 2))) continue
+        if (isVeryLong && !isCardKnown && spreadCount <= 1 && item.dialogueCount < 8) continue
+        const singlePenalty = (isVeryLong && spreadCount <= 1 && !isCardKnown) ? 0.35 : 1.0
+        const spreadBonus = spreadCount >= 3 ? spreadCount * 22 : spreadCount * 10
+        const cardBonus = isCardKnown ? 120 : 0
+        const score = Math.round((item.dialogueCount * 3 + Math.min(mentionCount, item.dialogueCount * 5 + 45) + spreadBonus) * singlePenalty + cardBonus)
+        const finalSamples = item.samples.length > 0 ? item.samples.slice(0, 6) : item.shortSamples.slice(0, 2)
+        ranked.push({ name: item.name, dialogueCount: item.dialogueCount, mentionCount, spreadCount, isCardKnown, score, samples: finalSamples })
       }
-      ranked.sort((a, b) => b.score - a.score || b.dialogueCount - a.dialogueCount || b.mentionCount - a.mentionCount)
-      const top = ranked.slice(0, 16)
+      ranked.sort((a, b) => b.score - a.score || b.spreadCount - a.spreadCount || b.dialogueCount - a.dialogueCount || b.mentionCount - a.mentionCount)
+      const top = ranked.slice(0, maxCandidates)
       if (!top.length) return { block: '', count: 0 }
-      const lines = ['【全書高頻出場角色排行與代表對白（依全書出場頻率由高到低排序，請優先萃取下列高頻人物）】']
+      const lines = ['【全書高頻出場角色排行與代表對白（依跨章節重要度＋卡片專名加權排序，請優先萃取核心角色並剔除路人 NPC）】']
       let len = lines[0].length
       for (let i = 0; i < top.length; i++) {
         const r = top[i]
-        const sp = r.samples.length ? `｜例句：${r.samples.join('／')}` : ''
-        const line = `${i + 1}. ${r.name}（對話 ${r.dialogueCount} 次｜提及 ${r.mentionCount} 次｜跨 ${r.spreadCount}/12 區段）${sp}`
-        if (len + line.length + 1 > 3400 && lines.length > 1) break
+        const badge = r.isCardKnown ? '[卡片角色] ' : ''
+        const sp = r.samples.length ? `｜原話：${r.samples.slice(0, 6).join('／')}` : ''
+        const line = `${i + 1}. ${badge}${r.name}（對話 ${r.dialogueCount} 次｜提及 ${r.mentionCount} 次｜跨 ${r.spreadCount}/12 區段）${sp}`
+        if (len + line.length + 1 > 8800 && lines.length > 1) break
         lines.push(line)
         len += line.length + 1
       }
       return { block: lines.length > 1 ? lines.join('\n') : '', count: top.length }
     }
 
-    function extractStyleAnchorsInBrowser(rawText, maxAnchors = 6) {
+    const SCENE_META_8 = [
+      { key: 'dialogue', tag: '對白交鋒' },
+      { key: 'action', tag: '動作緊張' },
+      { key: 'tension', tag: '心理張力' },
+      { key: 'intimate', tag: '情感親密' },
+      { key: 'atmosphere', tag: '環境氛圍' },
+      { key: 'daily', tag: '日常過場' },
+      { key: 'conflict', tag: '衝突對峙' },
+      { key: 'monologue', tag: '獨白轉場' },
+    ]
+    const SCENE_TAG_ALIAS_MAP = {
+      對白交鋒: 'dialogue', 对白交锋: 'dialogue',
+      動作緊張: 'action', 动作紧张: 'action', 動作戰鬥: 'action', 动作战斗: 'action',
+      心理張力: 'tension', 心理张力: 'tension', 心理暗湧: 'tension', 心理暗涌: 'tension',
+      情感親密: 'intimate', 情感亲密: 'intimate', 情感互動: 'intimate', 情感互动: 'intimate',
+      環境氛圍: 'atmosphere', 环境氛围: 'atmosphere', 環境描寫: 'atmosphere', 环境描写: 'atmosphere',
+      日常過場: 'daily', 日常过场: 'daily',
+      衝突對峙: 'conflict', 冲突对峙: 'conflict',
+      獨白轉場: 'monologue', 独白转场: 'monologue', '獨白／敘事轉場': 'monologue', '独白／叙事转场': 'monologue', 敘事轉場: 'monologue', 叙事转场: 'monologue',
+    }
+    const countClientAnchorsByScene = (rawAnchorsText = '') => {
+      const counts = Object.fromEntries(SCENE_META_8.map((x) => [x.key, 0]))
+      const blocks = String(rawAnchorsText || '').split(/\n\s*---\s*\n|\n\s*===\s*\n/).map((b) => b.trim()).filter((b) => b.length >= 20)
+      for (const b of blocks) {
+        const m = b.match(/^\[([^\]]{2,10})\]/)
+        const k = (m && SCENE_TAG_ALIAS_MAP[m[1]]) || 'daily'
+        counts[k] = (counts[k] || 0) + 1
+      }
+      return { total: blocks.length, counts }
+    }
+    const countClientVoicesStats = (rawVoicesText = '') => {
+      const lines = String(rawVoicesText || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#') && !l.startsWith('//'))
+      let withSamples = 0
+      for (const l of lines) {
+        if (/(?:例句|台詞|台词|samples?)\s*[=：:]/i.test(l)) withSamples += 1
+      }
+      return { total: lines.length, withSamples }
+    }
+
+    function extractStyleAnchorsInBrowser(rawText, optOrMax = 6) {
       const src = String(rawText || '').replace(/\r\n?/g, '\n').trim()
       if (!src) return []
-      const limit = Math.max(1, Math.min(8, Number(maxAnchors) || 6))
-      const SCENE_TAG = { dialogue: '對白交鋒', action: '動作緊張', tension: '心理張力', daily: '日常過場' }
+      const asPool = optOrMax && typeof optOrMax === 'object'
+      const perScene = asPool ? Math.max(2, Math.min(12, Number(optOrMax.perScene) || 8)) : 4
+      const limit = asPool ? Math.max(8, Math.min(80, Number(optOrMax.maxTotal) || 64)) : Math.max(1, Math.min(32, Number(optOrMax) || 6))
+      const SCENE_TAG = Object.fromEntries(SCENE_META_8.map((x) => [x.key, x.tag]))
       const ACT_RE = /撲|扑|踹|撞|閃避|闪避|揮|挥|砸|扣住|抽出|衝|冲|抓起|逼近|翻身|甩開|甩开|刺|劈|截住|壓制|压制|掀翻|搶先|抢先|升空|發動|发动|啟動|启动|釋放|释放|展開|展开|射出|斬|斩|擊|击|擋|挡|格擋|格挡|防禦|防御|反擊|反击|突進|突进|加速|急停|躍起|跃起|翻滾|翻滚|爆裂|轟|轰|震盪|震荡|凍結|冻结|燃燒|燃烧|分解|瞄準|瞄准|扣下|扳機|扳机|拔出|疾馳|疾驰|飛射|飞射|衝擊|冲击|彈開|弹开|劈開|劈开|擊碎|击碎|逼退|切斷|切断|襲來|袭来/g
       const TEN_RE = /冷笑|沉默|對峙|对峙|心頭|心头|不安|壓抑|压抑|暗處|暗处|陰影|阴影|僵住|試探|试探|威脅|威胁|警覺|警觉|凝重|遲疑|迟疑|寒意|屏息|盯著|盯着|思緒|思绪|合理化|動搖|动摇|戒備|戒备|警戒|殺意|杀意|敵意|敌意|緊張|紧张|焦躁|緊繃|紧绷|心悸|窒息|僵硬|凝視|凝视|審視|审视|猜忌|懷疑|怀疑|疑慮|疑虑|隱瞞|隐瞒|破綻|破绽|危機|危机|陷阱|算計|算计|陰謀|阴谋|暗流|沉重|寂靜|寂静|心跳|眉頭緊鎖|眉头紧锁/g
+      const INT_RE = /擁抱|拥抱|抱住|抱緊|抱紧|貼近|贴近|體溫|体温|耳畔|耳邊|耳边|輕撫|轻抚|親吻|亲吻|吻住|臉紅|脸红|泛紅|泛红|耳根|發燙|发烫|悸動|悸动|依偎|掌心相貼|牽手|牵手|握住手|十指|低聲哄|低声哄|溫柔|温柔|靠在肩|懷裡|怀里|曖昧|暧昧|羞澀|羞涩/g
+      const ATM_RE = /月色|夜色|雨霧|雨雾|細雨|细雨|微風|微风|斜陽|斜阳|夕陽|夕阳|暮色|晨曦|黎明|燭火|烛火|燈影|灯影|青石|長廊|长廊|樹影|树影|氣味|气味|潮氣|潮气|薄霧|薄雾|落葉|落叶|星光|窗欞|窗棂|霓虹|巷口|煙雨|烟雨|寒風|寒风|雨聲|雨声|鐘聲|钟声|雪花|霓光|光斑|斑駁|斑驳|寂寥|簷下|檐下/g
+      const CON_RE = /質問|质问|冷斥|反駁|反驳|怒斥|撕破臉|撕破脸|逼問|逼问|威脅|威胁|對峙|对峙|針鋒相對|针锋相对|劍拔弩張|剑拔弩张|拍案|翻臉|翻脸|打斷|打断|斥責|斥责|揭穿|交涉|壓迫|压迫|討價還價|讨价还价|冷哼|厲聲|厉声|咬牙|怒意|爭執|争执|詰問|诘问|怒目|呵斥/g
+      const MON_RE = /回想起|想起|思忖|暗想|自語|自语|心裡明白|心里明白|這才想起|这才想起|恍惚間|恍惚间|記憶裡|记忆里|歲月|岁月|往事|思緒|思绪|獨自|独自|良久|怔怔|沉思|過往|过往|那些年|曾經|曾经|盤算|盘算|暗自|獨處|独处|久久|恍神|思索/g
       const CHAP_RE = /^(?:第[一二三四五六七八九十百千萬\d]+[章回節卷部集篇]|Chapter\s+\d+|序章|楔子|尾聲|後記|番外|===|簡介|角色介紹)[^\n]{0,40}$/i
       const isDial = (l) => /^[「『“"‘']/.test(l) || /[」』”"]\s*$/.test(l)
       const classify = (txt) => {
@@ -1760,9 +1946,23 @@ window.__ModuleLoader__.load({
         const dialLines = lines.filter(isDial).length
         const spokenSegments = (txt.match(/[「“"][^」”"\n]{5,}[」”"]|^[『][^』\n]{5,}[』]/gm) || []).length
         const hanzi = (txt.match(/[\u4e00-\u9fff]/g) || []).length
-        if ((lines.length && (dialLines / lines.length) >= 0.45) || (spokenSegments >= 2 && hanzi <= 260)) return 'dialogue'
-        if (new Set(txt.match(ACT_RE) || []).size >= 2) return 'action'
-        if (new Set(txt.match(TEN_RE) || []).size >= 2) return 'tension'
+        const aH = new Set(txt.match(ACT_RE) || []).size
+        const tH = new Set(txt.match(TEN_RE) || []).size
+        const iH = new Set(txt.match(INT_RE) || []).size
+        const atmH = new Set(txt.match(ATM_RE) || []).size
+        const cH = new Set(txt.match(CON_RE) || []).size
+        const mH = new Set(txt.match(MON_RE) || []).size
+        if ((lines.length && (dialLines / lines.length) >= 0.45) || (spokenSegments >= 2 && hanzi <= 260)) {
+          if (cH >= 2 || (cH >= 1 && tH >= 2)) return 'conflict'
+          if (iH >= 2) return 'intimate'
+          return 'dialogue'
+        }
+        if (aH >= 2) return 'action'
+        if (cH >= 2) return 'conflict'
+        if (iH >= 2) return 'intimate'
+        if (tH >= 2) return 'tension'
+        if (atmH >= 3) return 'atmosphere'
+        if (mH >= 2) return 'monologue'
         return 'daily'
       }
       const isBal = (t) => (t.match(/「/g) || []).length === (t.match(/」/g) || []).length
@@ -1770,14 +1970,25 @@ window.__ModuleLoader__.load({
         && (t.match(/“/g) || []).length === (t.match(/”/g) || []).length
       const chunks = []
       if (src.length > 120000) {
-        for (let i = 0; i < 24; i++) {
-          let start = Math.max(0, Math.min(src.length - 18000, Math.floor(src.length * (0.02 + (0.96 / 23) * i))))
+        const winCount = src.length > 400000 ? 32 : 24
+        for (let i = 0; i < winCount; i++) {
+          let start = Math.max(0, Math.min(src.length - 18000, Math.floor(src.length * (0.02 + (0.96 / (winCount - 1)) * i))))
           const nl = src.indexOf('\n', start)
           if (nl >= 0 && nl - start < 400) start = nl + 1
           chunks.push({ segIdx: i, text: src.slice(start, start + 18000) })
         }
       } else {
         chunks.push({ segIdx: 0, text: src })
+      }
+      const strengthOf = (p, scene, q) => {
+        if (scene === 'action') return new Set(p.match(ACT_RE) || []).size
+        if (scene === 'conflict') return new Set(p.match(CON_RE) || []).size * 2 + new Set(p.match(TEN_RE) || []).size
+        if (scene === 'intimate') return new Set(p.match(INT_RE) || []).size * 2
+        if (scene === 'atmosphere') return new Set(p.match(ATM_RE) || []).size
+        if (scene === 'monologue') return new Set(p.match(MON_RE) || []).size * 2
+        if (scene === 'tension') return new Set(p.match(TEN_RE) || []).size
+        if (scene === 'dialogue') return q
+        return 0
       }
       const collect = (minLen, maxLen) => {
         const out = []
@@ -1791,8 +2002,7 @@ window.__ModuleLoader__.load({
             if (len < minLen || len > maxLen || /^[^「『“"]*[」』”"]/.test(p)) continue
             const scene = classify(p)
             const q = (p.match(/[「“"][^」”"\n]{5,}[」”"]/g) || []).length
-            const strength = scene === 'action' ? new Set(p.match(ACT_RE) || []).size : (scene === 'tension' ? new Set(p.match(TEN_RE) || []).size : (scene === 'dialogue' ? q : 0))
-            out.push({ scene, segIdx: ch.segIdx, text: p, score: strength * 30 - Math.abs(len - 135) })
+            out.push({ scene, segIdx: ch.segIdx, text: p, score: strengthOf(p, scene, q) * 30 - Math.abs(len - 135) })
           }
           for (let i = 0; i < paras.length; i++) {
             const first = paras[i]
@@ -1801,43 +2011,85 @@ window.__ModuleLoader__.load({
             let len = first.replace(/\s+/g, '').length
             let dCount = 1
             let j = i + 1
-            while (j < paras.length && buf.length < 5 && len < 220) {
+            while (j < paras.length && buf.length < 6 && len < 240) {
               const nxt = paras[j]
               const nLen = nxt.replace(/\s+/g, '').length
-              if (len + nLen > 240) break
+              if (len + nLen > 270) break
               const isD = isDial(nxt)
-              if (!isD && nLen > 75) break
+              if (!isD && (dCount >= 2 || nLen > 75)) break
               buf.push(nxt)
               len += nLen
               if (isD) dCount += 1
               j += 1
-              if (dCount >= 2 && len >= 85 && len <= 220 && isD && /[」』”"]$/.test(nxt)) break
+              if (dCount >= 2 && len >= 85 && len <= 240 && isD && /[」』”"]$/.test(nxt)) break
             }
-            if (dCount >= 2 && len >= Math.max(45, minLen) && len <= 240 && /[」』”"。！？…]$/.test(buf[buf.length - 1])) {
+            if (dCount >= 2 && len >= Math.max(45, minLen) && len <= 270 && /[」』”"。！？…]$/.test(buf[buf.length - 1])) {
               const joined = buf.join('\n')
-              if (isBal(joined)) out.push({ scene: 'dialogue', segIdx: ch.segIdx, text: joined, score: 90 + dCount * 25 - Math.abs(len - 140) })
+              if (!isBal(joined)) continue
+              const sc = classify(joined)
+              const resolved = (sc === 'conflict' || sc === 'intimate') ? sc : 'dialogue'
+              out.push({ scene: resolved, segIdx: ch.segIdx, text: joined, score: 90 + dCount * 25 + (resolved !== 'dialogue' ? 20 : 0) - Math.abs(len - 145) })
             }
           }
         }
         return out
       }
-      let cands = collect(55, 260)
-      if (cands.length < 2) cands = collect(35, 280)
+      let cands = collect(55, 280)
+      if (cands.length < 4) cands = collect(35, 300)
       if (!cands.length) return []
-      const buckets = { dialogue: [], action: [], tension: [], daily: [] }
+      const buckets = Object.fromEntries(SCENE_META_8.map((x) => [x.key, []]))
       for (const c of cands) (buckets[c.scene] || buckets.daily).push(c)
       for (const k of Object.keys(buckets)) buckets[k].sort((a, b) => b.score - a.score)
+
+      if (asPool) {
+        const seenNorm = new Set()
+        const pool = []
+        for (const meta of SCENE_META_8) {
+          const usedSegs = new Set()
+          let cnt = 0
+          for (const item of buckets[meta.key]) {
+            if (cnt >= perScene) break
+            const norm = item.text.replace(/\s+/g, '')
+            if (seenNorm.has(norm) || (usedSegs.has(item.segIdx) && buckets[meta.key].length > perScene)) continue
+            seenNorm.add(norm)
+            usedSegs.add(item.segIdx)
+            pool.push(item)
+            cnt += 1
+          }
+          if (cnt < perScene) {
+            for (const item of buckets[meta.key]) {
+              if (cnt >= perScene) break
+              const norm = item.text.replace(/\s+/g, '')
+              if (seenNorm.has(norm)) continue
+              seenNorm.add(norm)
+              pool.push(item)
+              cnt += 1
+            }
+          }
+        }
+        return pool.slice(0, limit).map((x, idx) => ({
+          id: `A${String(idx + 1).padStart(2, '0')}`,
+          scene: x.scene,
+          tag: SCENE_TAG[x.scene] || '日常過場',
+          text: `[${SCENE_TAG[x.scene] || '日常過場'}] ${x.text}`,
+        }))
+      }
+
       const picked = []
       const seen = new Set()
       const usedSegs = new Set()
-      for (const targetScene of ['dialogue', 'action', 'tension', 'daily', 'dialogue', 'tension', 'action', 'daily']) {
-        if (picked.length >= limit) break
-        const pool = buckets[targetScene] || []
-        const chosen = pool.find((x) => !seen.has(x.text) && !usedSegs.has(x.segIdx)) || pool.find((x) => !seen.has(x.text))
-        if (!chosen) continue
-        seen.add(chosen.text)
-        usedSegs.add(chosen.segIdx)
-        picked.push(chosen)
+      const order = ['dialogue', 'action', 'tension', 'daily', 'conflict', 'intimate', 'atmosphere', 'monologue']
+      const rounds = Math.ceil(limit / order.length) + 1
+      for (let r = 0; r < rounds && picked.length < limit; r++) {
+        for (const targetScene of order) {
+          if (picked.length >= limit) break
+          const pool = buckets[targetScene] || []
+          const chosen = pool.find((x) => !seen.has(x.text) && !usedSegs.has(x.segIdx)) || pool.find((x) => !seen.has(x.text))
+          if (!chosen) continue
+          seen.add(chosen.text)
+          usedSegs.add(chosen.segIdx)
+          picked.push(chosen)
+        }
       }
       if (picked.length < limit) {
         for (const item of cands.slice().sort((a, b) => b.score - a.score)) {
@@ -1853,7 +2105,7 @@ window.__ModuleLoader__.load({
     function sampleNovelInBrowser(rawText, options = {}) {
       const CHAPTER_RE = /^(?:第[一二三四五六七八九十百千萬\d]+[章回節卷部集篇]|Chapter\s+\d+|序章|楔子|尾聲|後記|番外)[^\n]{0,40}$/i
       const src = String(rawText || '').replace(/\r\n?/g, '\n').trim()
-      if (!src) return { totalChars: 0, statsSummary: '', previewText: '', characterCandidates: '', topCharacterCount: 0 }
+      if (!src) return { totalChars: 0, statsSummary: '', previewText: '', characterCandidates: '', topCharacterCount: 0, preExtractedAnchors: [], preExtractedAnchorPool: [] }
       const totalChars = src.replace(/\s+/g, '').length
       let scanText = src
       if (src.length > 120000) {
@@ -1873,22 +2125,12 @@ window.__ModuleLoader__.load({
         .map((s) => s.replace(/[\s「」『』“”"（）()《》…—，、；：,.]/g, '').length)
         .filter((n) => n >= 2)
       const sentCount = sentLens.length
-      const avgSentLen = sentCount
-        ? Math.round((sentLens.reduce((a, b) => a + b, 0) / sentCount) * 10) / 10
-        : 0
-      const shortSentRatio = sentCount
-        ? Math.round((sentLens.filter((n) => n <= 15).length / sentCount) * 100)
-        : 0
-      const longSentRatio = sentCount
-        ? Math.round((sentLens.filter((n) => n >= 50).length / sentCount) * 100)
-        : 0
+      const avgSentLen = sentCount ? Math.round((sentLens.reduce((a, b) => a + b, 0) / sentCount) * 10) / 10 : 0
+      const shortSentRatio = sentCount ? Math.round((sentLens.filter((n) => n <= 15).length / sentCount) * 100) : 0
+      const longSentRatio = sentCount ? Math.round((sentLens.filter((n) => n >= 50).length / sentCount) * 100) : 0
       const paraLens = bodyLines.map((l) => l.replace(/\s+/g, '').length).filter((n) => n > 0)
-      const avgParaLen = paraLens.length
-        ? Math.round(paraLens.reduce((a, b) => a + b, 0) / paraLens.length)
-        : 0
-      const avgParaSents = bodyLines.length
-        ? Math.round((sentCount / bodyLines.length) * 10) / 10
-        : 0
+      const avgParaLen = paraLens.length ? Math.round(paraLens.reduce((a, b) => a + b, 0) / paraLens.length) : 0
+      const avgParaSents = bodyLines.length ? Math.round((sentCount / bodyLines.length) * 10) / 10 : 0
       const scanChars = Math.max(1, scanText.replace(/\s+/g, '').length / 1000)
       const dashPer1k = Math.round((((scanText.match(/——|──/g) || []).length) / scanChars) * 10) / 10
       const ellipsisPer1k = Math.round((((scanText.match(/……|\.{3,}/g) || []).length) / scanChars) * 10) / 10
@@ -1896,9 +2138,14 @@ window.__ModuleLoader__.load({
       const wanLabel = totalChars >= 10000 ? `約 ${(totalChars / 10000).toFixed(1)} 萬字` : `${totalChars} 字`
       const statsSummary = `【客觀語言指紋（${wanLabel}）】對話行佔比 ${dialogueRatio}%｜平均句長 ${avgSentLen} 字｜短句(<=15字) ${shortSentRatio}%｜長句(>=50字) ${longSentRatio}%｜段均 ${avgParaSents} 句(${avgParaLen}字)｜破折號 ${dashPer1k}/千字｜省略號 ${ellipsisPer1k}/千字｜括號 ${parensPer1k}/千字`
 
-      const charRank = options?.skipCharacterRanking ? { block: '', count: 0 } : rankFrequentCharactersInBrowser(src)
-      const preExtractedAnchors = options?.skipRawAnchors ? [] : extractStyleAnchorsInBrowser(src, 6)
-      if (src.length <= 5400) {
+      const charRank = options?.skipCharacterRanking
+        ? { block: '', count: 0 }
+        : rankFrequentCharactersInBrowser(src, { maxCandidates: 36, knownNames: options?.knownNames || [] })
+      const preExtractedAnchorPool = options?.skipRawAnchors
+        ? []
+        : extractStyleAnchorsInBrowser(src, { perScene: 8, maxTotal: 64 })
+      const preExtractedAnchors = preExtractedAnchorPool.slice(0, 24).map((x) => x.text)
+      if (src.length <= 11800) {
         return {
           totalChars,
           statsSummary,
@@ -1906,11 +2153,12 @@ window.__ModuleLoader__.load({
           characterCandidates: charRank.block,
           topCharacterCount: charRank.count,
           preExtractedAnchors,
+          preExtractedAnchorPool,
         }
       }
-      const sliceCount = 6
-      const perSlice = 820
-      const anchors = Array.from({ length: sliceCount }, (_, i) => 0.08 + (0.8 / (sliceCount - 1)) * i)
+      const sliceCount = 8
+      const perSlice = 1400
+      const anchors = Array.from({ length: sliceCount }, (_, i) => 0.06 + (0.86 / (sliceCount - 1)) * i)
       const excerpts = []
       let prevEnd = 0
       for (let i = 0; i < anchors.length; i++) {
@@ -1936,7 +2184,7 @@ window.__ModuleLoader__.load({
           excerpts.push(`--- 採樣片段 ${excerpts.length + 1}（約 ${pct}% 處）---\n${chunkLines.join('\n')}`)
         }
       }
-      const previewText = `${statsSummary}\n\n${excerpts.join('\n\n') || src.slice(0, 5200)}`
+      const previewText = `${statsSummary}\n\n${excerpts.join('\n\n') || src.slice(0, 11400)}`
       return {
         totalChars,
         statsSummary,
@@ -1944,6 +2192,7 @@ window.__ModuleLoader__.load({
         characterCandidates: charRank.block,
         topCharacterCount: charRank.count,
         preExtractedAnchors,
+        preExtractedAnchorPool,
       }
     }
 
@@ -1968,7 +2217,13 @@ window.__ModuleLoader__.load({
       const [sampleText, setSampleText] = React.useState('')
       const [uploadedBookMeta, setUploadedBookMeta] = React.useState('')
       const [extracting, setExtracting] = React.useState(false)
+      const [extractProgress, setExtractProgress] = React.useState(null)
       const [hostBgModel, setHostBgModel] = React.useState('')
+      const [hostDecisionStatus, setHostDecisionStatus] = React.useState({ supported: false, available: false, provider: '', model: '' })
+      const [decisionKeyStatus, setDecisionKeyStatus] = React.useState({})
+      const [decisionKeyDraft, setDecisionKeyDraft] = React.useState('')
+      const [decisionBusy, setDecisionBusy] = React.useState(false)
+      const [decisionTestMsg, setDecisionTestMsg] = React.useState('')
       const [pluginVersion, setPluginVersion] = React.useState('')
       const [storageInfo, setStorageInfo] = React.useState(null)
       const [modelCatalog, setModelCatalog] = React.useState({ supported: true, loading: false, groups: [], error: '' })
@@ -1976,9 +2231,12 @@ window.__ModuleLoader__.load({
       const EXTRACT_PREFS_KEY = 'dsh-autoproof-extract-prefs'
       const DEFAULT_EXTRACT_PREFS = {
         mode: 'style_only',
+        extractStyleCard: true,
         extractAnchors: true,
         anchorMode: 'anonymized',
         extractVoices: false,
+        targetVoiceCount: 16,
+        mergeMode: 'replace',
       }
       const [extractPrefs, setExtractPrefs] = React.useState(() => {
         try {
@@ -1986,11 +2244,15 @@ window.__ModuleLoader__.load({
           if (!rawSaved) return DEFAULT_EXTRACT_PREFS
           const parsed = JSON.parse(rawSaved)
           if (!parsed || typeof parsed !== 'object') return DEFAULT_EXTRACT_PREFS
+          const vc = Number(parsed.targetVoiceCount)
           return {
             mode: parsed.mode === 'full_novel' ? 'full_novel' : 'style_only',
+            extractStyleCard: parsed.extractStyleCard !== false,
             extractAnchors: parsed.extractAnchors !== false,
             anchorMode: parsed.anchorMode === 'raw' ? 'raw' : 'anonymized',
             extractVoices: Boolean(parsed.extractVoices),
+            targetVoiceCount: Number.isFinite(vc) ? Math.max(10, Math.min(20, Math.round(vc))) : 16,
+            mergeMode: parsed.mergeMode === 'merge' ? 'merge' : 'replace',
           }
         } catch {
           return DEFAULT_EXTRACT_PREFS
@@ -1999,6 +2261,25 @@ window.__ModuleLoader__.load({
       const fileInputRef = React.useRef(null)
       const importJsonRef = React.useRef(null)
       const uploadedRawRef = React.useRef('')
+      const progressTimerRef = React.useRef(null)
+
+      const stopProgressPolling = () => {
+        if (progressTimerRef.current) {
+          clearInterval(progressTimerRef.current)
+          progressTimerRef.current = null
+        }
+      }
+      React.useEffect(() => () => stopProgressPolling(), [])
+
+      const startProgressPolling = () => {
+        stopProgressPolling()
+        progressTimerRef.current = setInterval(async () => {
+          try {
+            const pRes = await ui.callHost('dsh-tavern-autoproof/extract-progress', { gameId: gameId || '' })
+            if (pRes?.ok && pRes.progress) setExtractProgress(pRes.progress)
+          } catch {}
+        }, 800)
+      }
 
       const saveExtractPrefs = (updater) => {
         setExtractPrefs((prev) => {
@@ -2014,9 +2295,9 @@ window.__ModuleLoader__.load({
 
       const applyExtractMode = (mode) => {
         if (mode === 'full_novel') {
-          saveExtractPrefs({ mode: 'full_novel', extractAnchors: true, anchorMode: 'raw', extractVoices: true })
+          saveExtractPrefs((prev) => ({ ...prev, mode: 'full_novel', extractStyleCard: true, extractAnchors: true, anchorMode: 'raw', extractVoices: true }))
         } else {
-          saveExtractPrefs({ mode: 'style_only', extractAnchors: true, anchorMode: 'anonymized', extractVoices: false })
+          saveExtractPrefs((prev) => ({ ...prev, mode: 'style_only', extractStyleCard: true, extractAnchors: true, anchorMode: 'anonymized', extractVoices: false }))
         }
       }
 
@@ -2027,21 +2308,45 @@ window.__ModuleLoader__.load({
           return
         }
         const prefs = meta.prefsOverride || extractPrefs
+        const wantStyleCard = prefs.extractStyleCard !== false
+        const wantAnchors = prefs.extractAnchors !== false
+        const wantVoices = Boolean(prefs.extractVoices)
+        if (!wantStyleCard && !wantAnchors && !wantVoices) {
+          setStatusMsg('請至少勾選一項萃取目標（正面文風卡／寫作範例／多角色語言基因）')
+          return
+        }
         setExtracting(true)
-        setStatusMsg(meta.preMsg || '')
+        setExtractProgress({
+          active: true,
+          stages: {
+            styleCard: { status: wantStyleCard ? 'running' : 'skipped' },
+            anchors: { status: wantAnchors ? 'running' : 'skipped' },
+            voices: { status: wantVoices ? 'running' : 'skipped' },
+          },
+        })
+        setStatusMsg(meta.preMsg || '三階段深度萃取進行中，請稍候…')
+        startProgressPolling()
         try {
+          const existingVoicesNames = String(draft.characterVoices || '')
+            .split(/\r?\n/)
+            .map((l) => l.split('|')[0].trim())
+            .filter((n) => n && !n.startsWith('#') && !n.startsWith('//'))
           let charCands = ''
-          if (prefs.extractVoices) {
+          if (wantVoices) {
             charCands = meta.characterCandidates || ''
             if (!charCands && uploadedRawRef.current) {
-              charCands = rankFrequentCharactersInBrowser(uploadedRawRef.current).block
+              charCands = rankFrequentCharactersInBrowser(uploadedRawRef.current, { maxCandidates: 36, knownNames: existingVoicesNames }).block
             }
           }
           let preExtractedAnchors = []
-          if (prefs.extractAnchors && prefs.anchorMode === 'raw') {
+          let preExtractedAnchorPool = []
+          if (wantAnchors && prefs.anchorMode === 'raw') {
+            preExtractedAnchorPool = Array.isArray(meta.preExtractedAnchorPool) && meta.preExtractedAnchorPool.length
+              ? meta.preExtractedAnchorPool
+              : (uploadedRawRef.current ? extractStyleAnchorsInBrowser(uploadedRawRef.current, { perScene: 8, maxTotal: 64 }) : [])
             preExtractedAnchors = Array.isArray(meta.preExtractedAnchors) && meta.preExtractedAnchors.length
               ? meta.preExtractedAnchors
-              : (uploadedRawRef.current ? extractStyleAnchorsInBrowser(uploadedRawRef.current, 6) : [])
+              : preExtractedAnchorPool.slice(0, 24).map((x) => x.text)
           }
           const res = await ui.callHost('dsh-tavern-autoproof/extract-style', {
             gameId: gameId || '',
@@ -2050,34 +2355,48 @@ window.__ModuleLoader__.load({
             fileName: meta.fileName || '',
             characterCandidates: charCands,
             preExtractedAnchors,
-            extractAnchors: prefs.extractAnchors,
+            preExtractedAnchorPool,
+            extractStyleCard: wantStyleCard,
+            extractAnchors: wantAnchors,
             anchorMode: prefs.anchorMode,
-            extractVoices: prefs.extractVoices,
+            extractVoices: wantVoices,
+            targetVoiceCount: Math.max(10, Math.min(20, Number(prefs.targetVoiceCount) || 16)),
+            mergeMode: prefs.mergeMode === 'merge' ? 'merge' : 'replace',
+            existingAnchorsText: String(draft.sampleAnchorsText || ''),
+            existingVoicesText: String(draft.characterVoices || ''),
           })
-          if (res?.ok && res.styleCard) {
+          if (res?.stages) setExtractProgress({ active: false, stages: res.stages })
+          if (res?.ok) {
             setDraft((prev) => ({
               ...prev,
-              styleCardText: res.styleCard,
-              styleCardEnabled: true,
-              ...(prefs.extractAnchors && res.anchorsText ? { sampleAnchorsText: res.anchorsText, sampleAnchorsEnabled: true } : {}),
-              ...(prefs.extractVoices && res.characterVoicesText ? { characterVoices: res.characterVoicesText } : {}),
+              ...(wantStyleCard && res.styleCard ? { styleCardText: res.styleCard, styleCardEnabled: true } : {}),
+              ...(wantAnchors && res.anchorsText ? { sampleAnchorsText: res.anchorsText, sampleAnchorsEnabled: true } : {}),
+              ...(wantVoices && res.characterVoicesText ? { characterVoices: res.characterVoicesText } : {}),
             }))
             const extras = []
-            if (res.anchorsCount) {
-              extras.push(`${res.anchorsCount} 段${res.anchorMode === 'anonymized' ? '脫敏' : '輪轉'}寫作範例`)
+            if (wantStyleCard && res.styleCard) extras.push('正面文風卡')
+            if (wantAnchors && res.anchorsCount) {
+              extras.push(`${res.anchorsCount} 段${res.anchorMode === 'anonymized' ? '脫敏' : '輪轉'}範例`)
             }
-            if (res.characterVoicesCount) extras.push(`${res.characterVoicesCount} 位高頻角色語言基因`)
-            const extraNote = extras.length ? `（同時收錄 ${extras.join('、')}）` : ''
-            const keptVoiceNote = (!prefs.extractVoices && String(draft.characterVoices || '').trim())
+            if (wantVoices && res.characterVoicesCount) extras.push(`${res.characterVoicesCount} 位核心角色基因`)
+            const mergeNote = res.mergeMode === 'merge' ? '（已合併追加）' : ''
+            const warnStages = []
+            if (res.stages?.styleCard?.status === 'error') warnStages.push('文風卡失敗')
+            if (res.stages?.anchors?.status === 'error') warnStages.push('範例失敗')
+            else if (res.stages?.anchors?.status === 'fallback') warnStages.push('範例已降級本地均衡精選')
+            if (res.stages?.voices?.status === 'error') warnStages.push('角色失敗')
+            const warnNote = warnStages.length ? `｜部分提醒：${warnStages.join('、')}` : ''
+            const keptVoiceNote = (!wantVoices && String(draft.characterVoices || '').trim())
               ? '（保留既有角色基因未動）'
               : ''
-            setStatusMsg(`✓ 已萃取出正面文風卡${extraNote}${keptVoiceNote}，請記得點擊下方「儲存至本角色卡」`)
+            setStatusMsg(`✓ 萃取完成${mergeNote}：${extras.join('、') || '完成'}${keptVoiceNote}${warnNote}，請記得點擊「儲存至本角色卡」`)
           } else {
-            setStatusMsg(`萃取失敗：${res?.error || '未回傳有效文風卡'}`)
+            setStatusMsg(`萃取失敗：${res?.error || '未回傳有效結果'}`)
           }
         } catch (err) {
           setStatusMsg(`萃取失敗：${err?.message || String(err)}`)
         } finally {
+          stopProgressPolling()
           setExtracting(false)
         }
       }
@@ -2114,23 +2433,28 @@ window.__ModuleLoader__.load({
           }
           uploadedRawRef.current = decoded
           const skipVoices = !extractPrefs.extractVoices
-          const sampled = sampleNovelInBrowser(decoded, { skipCharacterRanking: skipVoices })
+          const existingVoicesNames = String(draft.characterVoices || '')
+            .split(/\r?\n/)
+            .map((l) => l.split('|')[0].trim())
+            .filter((n) => n && !n.startsWith('#') && !n.startsWith('//'))
+          const sampled = sampleNovelInBrowser(decoded, { skipCharacterRanking: skipVoices, knownNames: existingVoicesNames })
           if (sampled.totalChars < 60) {
             setExtracting(false)
             setStatusMsg('檔案內容過短或無法解碼（請確認為有效 .txt / .md / .epub 檔，且非掃描圖檔或 DRM 加密書）')
             return
           }
           setSampleText(sampled.previewText)
-          setUploadedBookMeta(`${file.name}${epubMeta}｜${sampled.statsSummary.replace(/^【客觀語言指紋（|）】/g, (m) => (m === '）】' ? '：' : ''))}${sampled.topCharacterCount ? `｜偵測高頻角色 ${sampled.topCharacterCount} 位` : ''}`)
+          setUploadedBookMeta(`${file.name}${epubMeta}｜${sampled.statsSummary.replace(/^【客觀語言指紋（|）】/g, (m) => (m === '）】' ? '：' : ''))}${sampled.topCharacterCount ? `｜偵測高頻角色 ${sampled.topCharacterCount} 位` : ''}${sampled.preExtractedAnchorPool?.length ? `｜候選範例 ${sampled.preExtractedAnchorPool.length} 段` : ''}`)
           const modeLabel = extractPrefs.extractVoices
-            ? '全書統計與高頻角色排行'
-            : (extractPrefs.extractAnchors && extractPrefs.anchorMode === 'anonymized' ? '純文風與脫敏範例採樣' : '純文風節奏採樣')
+            ? '全書統計、8 場景候選池與高頻角色排行'
+            : (extractPrefs.extractAnchors && extractPrefs.anchorMode === 'anonymized' ? '純文風與 8 場景脫敏採樣' : '純文風節奏採樣')
           await runExtractStyle(sampled.previewText, {
             fileName: file.name,
             statsSummary: sampled.statsSummary,
             characterCandidates: sampled.characterCandidates || '',
             preExtractedAnchors: sampled.preExtractedAnchors || [],
-            preMsg: `已讀取《${file.name}》完成${modeLabel}，正在調用後台模型萃取…`,
+            preExtractedAnchorPool: sampled.preExtractedAnchorPool || [],
+            preMsg: `已讀取《${file.name}》完成${modeLabel}，啟動三階段深度萃取…`,
           })
         } catch (err) {
           setExtracting(false)
@@ -2165,6 +2489,8 @@ window.__ModuleLoader__.load({
             setSchema(Array.isArray(res?.schema) ? res.schema : [])
             setDraft(res?.settings && typeof res.settings === 'object' ? res.settings : {})
             setHostBgModel(res?.hostBgModel || '')
+            if (res?.hostDecisionStatus) setHostDecisionStatus(res.hostDecisionStatus)
+            if (res?.decisionKeyStatus) setDecisionKeyStatus(res.decisionKeyStatus)
             setPluginVersion(res?.pluginVersion || '')
             setStorageInfo(res?.storage || null)
             if (modelRes) {
@@ -2334,7 +2660,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const tabFields = schema.filter((f) => !f.hidden && (f.group || 'core') === activeTab)
+      const tabFields = schema.filter((f) => !f.hidden && !f.customRender && (f.group || 'core') === activeTab)
       const primaryFields = tabFields.filter((f) => !ADVANCED_FIELD_KEYS.has(f.key))
       const advancedFields = tabFields.filter((f) => ADVANCED_FIELD_KEYS.has(f.key))
 
@@ -2392,21 +2718,65 @@ window.__ModuleLoader__.load({
           )
         }
         if (field.type === 'textarea') {
-          return h('textarea', {
-            className: 'apf-textarea',
-            value: String(val ?? ''),
-            rows: field.rows || 3,
-            placeholder: field.placeholder || '',
-            onChange: (e) => updateField(field.key, e.target.value),
-            style: {
-              width: '100%',
-              minHeight: '78px',
-              marginTop: '8px',
-              padding: '7px 9px',
-              lineHeight: 1.5,
-              resize: 'vertical',
-            },
-          })
+          const isAnchorsField = field.key === 'sampleAnchorsText'
+          const isVoicesField = field.key === 'characterVoices'
+          const anchorCov = isAnchorsField ? countClientAnchorsByScene(val) : null
+          const voiceStat = isVoicesField ? countClientVoicesStats(val) : null
+          return h(
+            React.Fragment,
+            null,
+            isAnchorsField
+              ? h(
+                  'div',
+                  { style: { display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '7px', alignItems: 'center' } },
+                  h('span', { style: { fontSize: '10.5px', color: 'var(--ap-muted)', marginRight: '2px' } }, `共 ${anchorCov.total} 段：`),
+                  ...SCENE_META_8.map((meta) => {
+                    const cnt = anchorCov.counts[meta.key] || 0
+                    const rich = cnt >= 3
+                    const empty = cnt === 0
+                    return h(
+                      'span',
+                      {
+                        key: meta.key,
+                        className: 'apf-pill',
+                        style: {
+                          padding: '1px 6px',
+                          fontSize: '10px',
+                          color: empty ? 'var(--ap-muted)' : (rich ? 'var(--ap-good)' : 'var(--ap-accent)'),
+                          background: empty ? 'transparent' : (rich ? 'rgba(16,185,129,0.12)' : 'var(--ap-accent-soft)'),
+                          borderColor: empty ? 'var(--ap-border)' : (rich ? 'rgba(16,185,129,0.35)' : 'var(--ap-accent-border)'),
+                          opacity: empty ? 0.65 : 1,
+                        },
+                      },
+                      `${meta.tag} ${cnt}`
+                    )
+                  })
+                )
+              : null,
+            isVoicesField
+              ? h(
+                  'div',
+                  { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '7px', fontSize: '10.5px', color: 'var(--ap-muted)' } },
+                  h('span', null, `已收錄 ${voiceStat.total}/20 位核心角色`),
+                  h('span', null, `｜附台詞範例 ${voiceStat.withSamples} 位`)
+                )
+              : null,
+            h('textarea', {
+              className: 'apf-textarea',
+              value: String(val ?? ''),
+              rows: isAnchorsField || isVoicesField ? 6 : (field.rows || 3),
+              placeholder: field.placeholder || '',
+              onChange: (e) => updateField(field.key, e.target.value),
+              style: {
+                width: '100%',
+                minHeight: isAnchorsField || isVoicesField ? '118px' : '78px',
+                marginTop: '6px',
+                padding: '7px 9px',
+                lineHeight: 1.5,
+                resize: 'vertical',
+              },
+            })
+          )
         }
         return null
       }
@@ -2670,8 +3040,16 @@ window.__ModuleLoader__.load({
                           { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '10px', fontSize: '11px', color: 'var(--ap-ink)' } },
                           h(
                             'label',
-                            { style: { display: 'inline-flex', alignItems: 'center', gap: '4px', opacity: 0.78 } },
-                            h('input', { type: 'checkbox', checked: true, disabled: true }),
+                            { style: { display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer' } },
+                            h('input', {
+                              type: 'checkbox',
+                              disabled: extracting,
+                              checked: extractPrefs.extractStyleCard !== false,
+                              onChange: (e) => {
+                                const checked = Boolean(e.target.checked)
+                                saveExtractPrefs((prev) => ({ ...prev, extractStyleCard: checked }))
+                              },
+                            }),
                             '正面文風卡'
                           ),
                           h(
@@ -2707,7 +3085,7 @@ window.__ModuleLoader__.load({
                                   style: { padding: '2px 6px', fontSize: '11px', cursor: 'pointer' },
                                 },
                                 h('option', { value: 'anonymized' }, '脫敏範例（防串戲）'),
-                                h('option', { value: 'raw' }, '原文摘錄（同人）')
+                                h('option', { value: 'raw' }, '原文精選（8 場景）')
                               )
                             : null,
                           h(
@@ -2727,9 +3105,117 @@ window.__ModuleLoader__.load({
                               },
                             }),
                             '多角色語言基因'
+                          ),
+                          extractPrefs.extractVoices
+                            ? h(
+                                'select',
+                                {
+                                  'aria-label': '核心角色上限',
+                                  className: 'apf-select',
+                                  disabled: extracting,
+                                  value: String(extractPrefs.targetVoiceCount || 16),
+                                  onChange: (e) => {
+                                    const n = Math.max(10, Math.min(20, Number(e.target.value) || 16))
+                                    saveExtractPrefs((prev) => ({ ...prev, targetVoiceCount: n }))
+                                  },
+                                  style: { padding: '2px 6px', fontSize: '11px', cursor: 'pointer' },
+                                },
+                                h('option', { value: '10' }, '上限 10 位'),
+                                h('option', { value: '12' }, '上限 12 位'),
+                                h('option', { value: '16' }, '上限 16 位（推薦）'),
+                                h('option', { value: '20' }, '上限 20 位')
+                              )
+                            : null,
+                          h(
+                            'select',
+                            {
+                              'aria-label': '寫入模式',
+                              className: 'apf-select',
+                              disabled: extracting,
+                              value: extractPrefs.mergeMode || 'replace',
+                              onChange: (e) => {
+                                const m = e.target.value === 'merge' ? 'merge' : 'replace'
+                                saveExtractPrefs((prev) => ({ ...prev, mergeMode: m }))
+                              },
+                              style: { padding: '2px 6px', fontSize: '11px', cursor: 'pointer' },
+                            },
+                            h('option', { value: 'replace' }, '覆蓋現有'),
+                            h('option', { value: 'merge' }, '合併追加（續集／補缺）')
+                          )
+                        ),
+                        h(
+                          'div',
+                          { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', width: '100%', paddingTop: '2px' } },
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              disabled: extracting,
+                              onClick: () => runExtractStyle(undefined, {
+                                prefsOverride: { ...extractPrefs, extractStyleCard: false, extractAnchors: true, extractVoices: false },
+                                preMsg: '正在單獨重抽 8 場景寫作範例…',
+                              }),
+                              className: 'apf-btn',
+                              style: { padding: '2px 8px', fontSize: '10.5px', border: '1px solid var(--ap-border)', background: 'transparent', color: 'var(--ap-ink)' },
+                            },
+                            '只重抽範例'
+                          ),
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              disabled: extracting,
+                              onClick: () => runExtractStyle(undefined, {
+                                prefsOverride: { ...extractPrefs, extractStyleCard: false, extractAnchors: false, extractVoices: true },
+                                preMsg: '正在單獨重抽核心角色語言基因與台詞…',
+                              }),
+                              className: 'apf-btn',
+                              style: { padding: '2px 8px', fontSize: '10.5px', border: '1px solid var(--ap-border)', background: 'transparent', color: 'var(--ap-ink)' },
+                            },
+                            '只重抽角色'
                           )
                         )
                       ),
+                      extractProgress?.stages
+                        ? h(
+                            'div',
+                            {
+                              style: {
+                                display: 'flex',
+                                flexWrap: 'wrap',
+                                gap: '6px',
+                                marginBottom: '8px',
+                                padding: '6px 8px',
+                                borderRadius: 'var(--ap-radius-sm)',
+                                background: 'var(--ap-panel-soft)',
+                                border: '1px solid var(--ap-border)',
+                                fontSize: '10.5px',
+                              },
+                            },
+                            ...[
+                              ['styleCard', '① 文風卡'],
+                              ['anchors', '② 8 場景範例'],
+                              ['voices', '③ 核心角色聲線'],
+                            ].map(([key, label]) => {
+                              const st = extractProgress.stages[key] || { status: 'skipped' }
+                              const txt = st.status === 'running' ? '萃取中…'
+                                : st.status === 'done' ? `✓ 完成${st.count ? ` (${st.count})` : ''}`
+                                : st.status === 'fallback' ? `△ 降級${st.count ? ` (${st.count})` : ''}`
+                                : st.status === 'error' ? '✕ 失敗'
+                                : st.status === 'skipped' ? '略過' : '待命'
+                              const col = st.status === 'done' ? 'var(--ap-good)'
+                                : st.status === 'running' ? 'var(--ap-accent)'
+                                : st.status === 'fallback' ? 'var(--ap-warn)'
+                                : st.status === 'error' ? 'var(--ap-bad, #f87171)'
+                                : 'var(--ap-muted)'
+                              return h(
+                                'span',
+                                { key, className: 'apf-pill', style: { padding: '1px 7px', fontSize: '10.5px', color: col, borderColor: 'var(--ap-border)' } },
+                                `${label}：${txt}`
+                              )
+                            })
+                          )
+                        : null,
                       h(
                         'div',
                         {
@@ -2914,6 +3400,278 @@ window.__ModuleLoader__.load({
                               : (tier2Inactive
                                 ? '目前設定為「全篇純本地」或已關閉 Tier 2：每輪自動校對 0 Token 不呼叫雲端模型，僅在「文風萃取」時使用此設定。'
                                 : '可為 Tier 2 局部改寫與文風萃取單獨指定無審查或關閉思考鏈的模型，不影響酒館其他功能。'))
+                        )
+                      )
+                    })()
+                  : null,
+                activeTab === 'core'
+                  ? (() => {
+                      const dProv = String(draft.decisionProvider || 'openai-compatible')
+                      const dMeta = {
+                        'openai-compatible': { base: 'https://nano-gpt.com/api/v1', model: 'perplexity-ai/pplx-decider-v1.3', customUrl: true },
+                        'jev-compatible': { base: 'https://nano-gpt.com/api/v1', model: 'jev-1.13.0', customUrl: true },
+                        'gemini-compatible': { base: '', model: 'gemini-decision-1', customUrl: true },
+                        openai: { base: 'https://api.openai.com/v1', model: 'gpt-6-luna', customUrl: false },
+                        jev: { base: 'https://api.typesafe.ai/v1', model: 'jev-1.13.0', customUrl: false },
+                        gemini: { base: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-decision-1', customUrl: false },
+                      }[dProv] || { base: 'https://nano-gpt.com/api/v1', model: 'perplexity-ai/pplx-decider-v1.3', customUrl: true }
+                      const dKeyInfo = decisionKeyStatus?.[dProv] || { configured: false, source: 'none', keyName: '' }
+                      const dKeyBadgeText = dKeyInfo.configured
+                        ? (dKeyInfo.source === 'stored' ? '本插件金鑰：已安全儲存' : `本插件金鑰：環境變數 ${dKeyInfo.keyName}`)
+                        : '本插件金鑰：未配置'
+                      const dHostBadgeText = hostDecisionStatus?.available
+                        ? `宿主決策：已就緒${hostDecisionStatus.model ? ` (${hostDecisionStatus.model})` : ''}`
+                        : (hostDecisionStatus?.supported ? '宿主決策：未配置' : '宿主不支援')
+                      const showCustomConn = (draft.decisionSource || 'auto') !== 'host'
+                      const saveDecisionKey = async (valToSave) => {
+                        setDecisionBusy(true)
+                        setDecisionTestMsg('')
+                        try {
+                          const r = await ui.callHost('dsh-tavern-autoproof/set-decision-key', { provider: dProv, value: valToSave })
+                          if (r?.ok) {
+                            if (r.decisionKeyStatus) setDecisionKeyStatus(r.decisionKeyStatus)
+                            setDecisionKeyDraft('')
+                            setDecisionTestMsg(valToSave ? '✓ 已更新決策模型金鑰（不會寫入設定 JSON 匯出）' : '✓ 已清除該提供方金鑰')
+                          } else {
+                            setDecisionTestMsg(`✕ 金鑰更新失敗：${r?.error || '未知錯誤'}`)
+                          }
+                        } catch (err) {
+                          setDecisionTestMsg(`✕ 金鑰更新失敗：${err?.message || String(err)}`)
+                        } finally {
+                          setDecisionBusy(false)
+                        }
+                      }
+                      const runDecisionTest = async () => {
+                        setDecisionBusy(true)
+                        setDecisionTestMsg('測試連線中…')
+                        try {
+                          const r = await ui.callHost('dsh-tavern-autoproof/test-decision', {
+                            gameId: gameId || '',
+                            config: {
+                              decisionSource: draft.decisionSource || 'auto',
+                              decisionProvider: dProv,
+                              decisionBaseUrl: draft.decisionBaseUrl ?? dMeta.base,
+                              decisionModel: draft.decisionModel ?? dMeta.model,
+                              decisionTimeoutMs: draft.decisionTimeoutMs ?? 2500,
+                              decisionDesensitize: draft.decisionDesensitize !== false,
+                            },
+                          })
+                          if (r?.ok) {
+                            setDecisionTestMsg(`✓ 連通｜${r.source === 'host' ? '宿主復用' : '本插件自訂'}｜${r.model}｜${r.ms} ms`)
+                          } else {
+                            setDecisionTestMsg(`✕ 連線失敗：${r?.error || '請檢查金鑰與接口地址'}`)
+                          }
+                        } catch (err) {
+                          setDecisionTestMsg(`✕ 連線失敗：${err?.message || String(err)}`)
+                        } finally {
+                          setDecisionBusy(false)
+                        }
+                      }
+                      return h(
+                        'div',
+                        { className: 'apf-field is-wide', style: { marginBottom: '10px' } },
+                        h(
+                          'div',
+                          { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' } },
+                          h('span', { style: { fontSize: '13px', fontWeight: 600, color: 'var(--ap-ink)' } }, '決策模型與語意路由（可選）'),
+                          h(
+                            'div',
+                            { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
+                            h('span', { className: 'apf-pill', style: { color: hostDecisionStatus?.available ? 'var(--ap-good)' : 'var(--ap-muted)', borderColor: 'var(--ap-border)' } }, dHostBadgeText),
+                            h('span', { className: 'apf-pill', style: { color: dKeyInfo.configured ? 'var(--ap-accent)' : 'var(--ap-muted)', borderColor: 'var(--ap-border)' } }, dKeyBadgeText)
+                          )
+                        ),
+                        h(
+                          'div',
+                          { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '8px' } },
+                          h(
+                            'select',
+                            {
+                              'aria-label': '決策模型啟用模式',
+                              className: 'apf-select',
+                              disabled: saving,
+                              value: draft.decisionMode || 'auto',
+                              onChange: (e) => updateField('decisionMode', e.target.value),
+                              style: { flex: '1 1 200px', minWidth: 0, padding: '5px 8px' },
+                            },
+                            h('option', { value: 'auto' }, '模式：自動（生成前＋後台＋保真）'),
+                            h('option', { value: 'pre_only' }, '模式：僅生成前（8 場景＋角色路由）'),
+                            h('option', { value: 'post_only' }, '模式：僅後台（AI 味門控＋保真）'),
+                            h('option', { value: 'off' }, '模式：關閉')
+                          ),
+                          h(
+                            'select',
+                            {
+                              'aria-label': '決策模型來源',
+                              className: 'apf-select',
+                              disabled: saving,
+                              value: draft.decisionSource || 'auto',
+                              onChange: (e) => updateField('decisionSource', e.target.value),
+                              style: { flex: '1 1 210px', minWidth: 0, padding: '5px 8px' },
+                            },
+                            h('option', { value: 'auto' }, '來源：優先復用宿主，否則本插件自訂'),
+                            h('option', { value: 'host' }, '來源：僅復用宿主（敘事阻尼器連線）'),
+                            h('option', { value: 'custom' }, '來源：優先本插件自訂連線')
+                          )
+                        ),
+                        h(
+                          'div',
+                          { style: { display: 'flex', flexWrap: 'wrap', gap: '12px', fontSize: '11.5px', color: 'var(--ap-ink)', marginBottom: showCustomConn ? '8px' : '6px' } },
+                          h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer' } },
+                            h('input', { type: 'checkbox', checked: draft.decisionPreRoute !== false, onChange: (e) => updateField('decisionPreRoute', Boolean(e.target.checked)) }),
+                            '8 場景＋角色預測'),
+                          h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer' } },
+                            h('input', { type: 'checkbox', checked: draft.decisionPostGate !== false, onChange: (e) => updateField('decisionPostGate', Boolean(e.target.checked)) }),
+                            '後台隱性 AI 味門控'),
+                          h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer' } },
+                            h('input', { type: 'checkbox', checked: draft.decisionFidelityGuard !== false, onChange: (e) => updateField('decisionFidelityGuard', Boolean(e.target.checked)) }),
+                            '大改段語意保真裁判')
+                        ),
+                        showCustomConn
+                          ? h(
+                              'div',
+                              { style: { display: 'flex', flexDirection: 'column', gap: '7px', padding: '8px', borderRadius: 'var(--ap-radius-sm)', background: 'var(--ap-panel-soft)', border: '1px solid var(--ap-border)', marginBottom: '8px' } },
+                              h(
+                                'div',
+                                { style: { display: 'flex', flexWrap: 'wrap', gap: '8px' } },
+                                h(
+                                  'select',
+                                  {
+                                    'aria-label': '決策模型協議提供方',
+                                    className: 'apf-select',
+                                    disabled: saving || decisionBusy,
+                                    value: dProv,
+                                    onChange: (e) => {
+                                      const nextP = e.target.value
+                                      const map = {
+                                        'openai-compatible': { base: 'https://nano-gpt.com/api/v1', model: 'perplexity-ai/pplx-decider-v1.3' },
+                                        'jev-compatible': { base: 'https://nano-gpt.com/api/v1', model: 'jev-1.13.0' },
+                                        'gemini-compatible': { base: '', model: 'gemini-decision-1' },
+                                        openai: { base: 'https://api.openai.com/v1', model: 'gpt-6-luna' },
+                                        jev: { base: 'https://api.typesafe.ai/v1', model: 'jev-1.13.0' },
+                                        gemini: { base: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-decision-1' },
+                                      }[nextP] || { base: '', model: '' }
+                                      setDraft((prev) => ({
+                                        ...prev,
+                                        decisionProvider: nextP,
+                                        decisionBaseUrl: map.base,
+                                        decisionModel: map.model,
+                                      }))
+                                      setDecisionTestMsg('')
+                                    },
+                                    style: { flex: '1 1 200px', minWidth: 0, padding: '5px 8px' },
+                                  },
+                                  h('option', { value: 'openai-compatible' }, 'OpenAI Decisions 兼容（推薦 NanoGPT）'),
+                                  h('option', { value: 'jev-compatible' }, 'Typesafe JEV 兼容接口'),
+                                  h('option', { value: 'gemini-compatible' }, 'Gemini Decisions 兼容接口'),
+                                  h('option', { value: 'openai' }, 'OpenAI Decisions 官方'),
+                                  h('option', { value: 'jev' }, 'Typesafe JEV 官方'),
+                                  h('option', { value: 'gemini' }, 'Google Gemini Decisions 官方')
+                                ),
+                                dMeta.customUrl
+                                  ? h('input', {
+                                      type: 'text',
+                                      'aria-label': '決策模型接口地址',
+                                      className: 'apf-input',
+                                      placeholder: 'https://nano-gpt.com/api/v1',
+                                      value: String(draft.decisionBaseUrl ?? dMeta.base),
+                                      onChange: (e) => updateField('decisionBaseUrl', e.target.value),
+                                      style: { flex: '2 1 210px', minWidth: 0, padding: '5px 8px' },
+                                    })
+                                  : null
+                              ),
+                              h(
+                                'div',
+                                { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' } },
+                                h('input', {
+                                  type: 'text',
+                                  'aria-label': '決策模型名稱',
+                                  className: 'apf-input',
+                                  placeholder: 'perplexity-ai/pplx-decider-v1.3',
+                                  value: String(draft.decisionModel ?? dMeta.model),
+                                  onChange: (e) => updateField('decisionModel', e.target.value),
+                                  style: { flex: '2 1 200px', minWidth: 0, padding: '5px 8px' },
+                                }),
+                                h('button', {
+                                  type: 'button',
+                                  className: 'apf-btn',
+                                  disabled: saving || decisionBusy,
+                                  onClick: () => setDraft((prev) => ({ ...prev, decisionProvider: 'openai-compatible', decisionBaseUrl: 'https://nano-gpt.com/api/v1', decisionModel: 'perplexity-ai/pplx-decider-v1.3' })),
+                                  style: { padding: '3px 7px', fontSize: '10.5px', border: '1px solid var(--ap-border)', background: 'transparent', color: 'var(--ap-accent)' },
+                                }, 'pplx-decider (推薦)'),
+                                h('button', {
+                                  type: 'button',
+                                  className: 'apf-btn',
+                                  disabled: saving || decisionBusy,
+                                  onClick: () => setDraft((prev) => ({ ...prev, decisionProvider: 'openai-compatible', decisionBaseUrl: 'https://nano-gpt.com/api/v1', decisionModel: 'nvidia/nemotron-3.5-decision-8b' })),
+                                  style: { padding: '3px 7px', fontSize: '10.5px', border: '1px solid var(--ap-border)', background: 'transparent', color: 'var(--ap-muted)' },
+                                }, 'nemotron-3.5-8b')
+                              ),
+                              h(
+                                'div',
+                                { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' } },
+                                h('input', {
+                                  type: 'password',
+                                  autoComplete: 'off',
+                                  'aria-label': '決策模型 API Key 或環境變數名',
+                                  className: 'apf-input',
+                                  placeholder: '輸入 API Key 或環境變數名（如 NANOGPT_API_KEY）',
+                                  value: decisionKeyDraft,
+                                  onChange: (e) => setDecisionKeyDraft(e.target.value),
+                                  style: { flex: '2 1 200px', minWidth: 0, padding: '5px 8px' },
+                                }),
+                                h('button', {
+                                  type: 'button',
+                                  className: 'apf-btn',
+                                  disabled: saving || decisionBusy || !decisionKeyDraft.trim(),
+                                  onClick: () => saveDecisionKey(decisionKeyDraft),
+                                  style: { padding: '4px 9px', fontSize: '11px', border: '1px solid var(--ap-accent)', background: 'var(--ap-accent-soft)', color: 'var(--ap-accent)' },
+                                }, '儲存金鑰'),
+                                dKeyInfo.configured
+                                  ? h('button', {
+                                      type: 'button',
+                                      className: 'apf-btn',
+                                      disabled: saving || decisionBusy,
+                                      onClick: () => saveDecisionKey(''),
+                                      style: { padding: '4px 8px', fontSize: '11px', border: '1px solid var(--ap-border)', background: 'transparent', color: 'var(--ap-muted)' },
+                                    }, '清除')
+                                  : null
+                              ),
+                              h(
+                                'div',
+                                { style: { display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'center', fontSize: '11px', color: 'var(--ap-muted)' } },
+                                h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px' } },
+                                  '逾時(ms)',
+                                  h('input', {
+                                    type: 'number',
+                                    min: 500,
+                                    max: 15000,
+                                    step: 100,
+                                    className: 'apf-input',
+                                    value: Number(draft.decisionTimeoutMs ?? 2500),
+                                    onChange: (e) => updateField('decisionTimeoutMs', Number(e.target.value) || 2500),
+                                    style: { width: '78px', padding: '3px 6px', fontSize: '11px' },
+                                  })
+                                ),
+                                h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer', color: 'var(--ap-ink)' } },
+                                  h('input', { type: 'checkbox', checked: draft.decisionDesensitize !== false, onChange: (e) => updateField('decisionDesensitize', Boolean(e.target.checked)) }),
+                                  'R18 送審脫敏（主模型保留原文）')
+                              )
+                            )
+                          : null,
+                        h(
+                          'div',
+                          { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', fontSize: '11px' } },
+                          h('button', {
+                            type: 'button',
+                            className: 'apf-btn',
+                            disabled: decisionBusy,
+                            onClick: runDecisionTest,
+                            style: { padding: '4px 10px', fontSize: '11.5px', border: '1px solid var(--ap-border)', background: 'var(--ap-panel-soft)', color: 'var(--ap-ink)' },
+                          }, decisionBusy ? '處理中…' : '測試決策連線'),
+                          decisionTestMsg
+                            ? h('span', { style: { color: decisionTestMsg.startsWith('✓') ? 'var(--ap-good)' : (decisionTestMsg.startsWith('✕') ? 'var(--ap-bad, #f87171)' : 'var(--ap-muted)'), wordBreak: 'break-word' } }, decisionTestMsg)
+                            : h('span', { style: { color: 'var(--ap-muted)' } }, '未配置或逾時時會靜默回退純本地規則，不影響寫作。')
                         )
                       )
                     })()
@@ -3523,7 +4281,7 @@ window.__ModuleLoader__.load({
           rows.push(
             item(
               '生成前注入字數（turnSection）',
-              `本輪實注 ${f.turnSectionChars} 字${layerTxt}（上限 ${f.turnSectionBudget || 2200} 字）${f.turnSectionTruncated ? ` · 已依優先序精簡：${(f.turnSectionDropped || []).join('、')}` : ''}`,
+              `本輪實注 ${f.turnSectionChars} 字${layerTxt}（上限 ${f.turnSectionBudget || 3400} 字）${f.turnSectionTruncated ? ` · 已依優先序精簡：${(f.turnSectionDropped || []).join('、')}` : ''}`,
               f.turnSectionTruncated ? 'var(--ap-warn)' : 'var(--ap-good)'
             )
           )
@@ -3554,7 +4312,16 @@ window.__ModuleLoader__.load({
         // 1b. 寫作範例確定性輪轉（含場景感知、反漂移與黃金段落自舉）
         let anchorVal = '未啟用'
         let anchorColor = 'var(--ap-muted)'
-        const sceneLabels = { dialogue: '對白交鋒', action: '動作緊張', tension: '心理張力', daily: '日常過場' }
+        const sceneLabels = {
+          dialogue: '對白交鋒',
+          action: '動作緊張',
+          tension: '心理張力',
+          intimate: '情感親密',
+          atmosphere: '環境氛圍',
+          daily: '日常過場',
+          conflict: '衝突對峙',
+          monologue: '獨白轉場',
+        }
         if (f.sampleAnchorsEnabled) {
           if ((f.sampleAnchorsTotal || 0) > 0 || (f.goldenAnchorsCount || 0) > 0) {
             const srcLabel = f.anchorSource === 'self_golden' ? '黃金段落自舉' : '範例庫'
@@ -3613,6 +4380,34 @@ window.__ModuleLoader__.load({
         )
 
         // 2. Verbalized Sampling
+        const drSummary = f.decisionRoute
+        const djSummary = f.decisionJudge
+        if (drSummary || djSummary || (f.decisionMode && f.decisionMode !== 'off')) {
+          const dParts = []
+          if (drSummary?.ok) {
+            dParts.push(`前路由：${sceneLabels[drSummary.sceneKind] || drSummary.sceneKind || '未指定'}${drSummary.focusChar ? `/${drSummary.focusChar}` : ''}`)
+          } else if (drSummary?.attempted) {
+            dParts.push('前路由回退本地')
+          }
+          if (djSummary?.ok) {
+            dParts.push(`後門控 AI 味 ${Math.round((djSummary.hiddenAiProb || 0) * 100)}%`)
+          } else if (djSummary?.attempted) {
+            dParts.push('後門控回退本地')
+          }
+          if ((djSummary?.fidelityChecked || 0) > 0) {
+            dParts.push(`保真抽檢 ${djSummary.fidelityChecked} 段（攔截 ${djSummary.fidelityRejected || 0} 段）`)
+          }
+          const dAnyOk = Boolean(drSummary?.ok || djSummary?.ok || (djSummary?.fidelityChecked || 0) > (djSummary?.fidelityErrors || 0))
+          const dAnyErr = Boolean((drSummary?.attempted && !drSummary?.ok) || (djSummary?.attempted && !djSummary?.ok) || (djSummary?.fidelityErrors || 0) > 0)
+          rows.push(
+            item(
+              '決策模型介入狀態',
+              dParts.length ? dParts.join(' · ') : '本輪待命（未觸發或無大改段）',
+              dAnyErr ? 'var(--ap-warn)' : (dAnyOk ? 'var(--ap-good)' : 'var(--ap-muted)')
+            )
+          )
+        }
+
         let vsVal = '未開啟（預設關閉）'
         let vsColor = 'var(--ap-muted)'
         if (f.verbalizedSampling) {
@@ -3932,6 +4727,7 @@ window.__ModuleLoader__.load({
           'local-only': '純本地模式（僅執行本地確定性微修）',
           'low-signal-filtered': `略過 ${report.tier2?.skippedLowSignal || 0} 段低訊號段（無確診病灶，節省 100% Tier 2 Token）`,
           'clean-streak-bypass': `多輪潔淨連勝免審（EWMA 綠區，節省 100% Tier 2 Token）`,
+          'decision-soft-skip': '決策模型判定潔淨，軟放行略過 Tier 2（省 100% 校對 Token）',
           'all-filtered': '全部命中段均受對話保護或留守本地，未送線上模型',
         }
         rows.push(item('第二層局部校對狀態', skipMap[report.tier2?.skipReason] || '本輪未啟動 Tier 2'))
@@ -3967,6 +4763,13 @@ window.__ModuleLoader__.load({
         if ((report.nsfwBypassedCount || 0) > 0) pills.push(`NSFW留本地 ${report.nsfwBypassedCount}段`)
         if ((report.tier2?.nsfwIsolated || 0) > 0) pills.push(`NSFW隔離單送 ${report.tier2.nsfwIsolated}段`)
         if ((f?.metaLeakRemovedCount || 0) > 0) pills.push(`清理殘留 ${f.metaLeakRemovedCount}`)
+        const heroDr = f?.decisionRoute
+        const heroDj = f?.decisionJudge
+        if (heroDj?.softSkip) pills.push('決策軟放行省流')
+        else if (heroDj?.vetoBypass) pills.push('決策否決免審')
+        else if ((heroDj?.fidelityRejected || 0) > 0) pills.push(`決策攔截偏移 ${heroDj.fidelityRejected}段`)
+        else if (heroDr?.ok || heroDj?.ok || (heroDj?.fidelityChecked || 0) > 0) pills.push('決策模型已介入')
+        else if (heroDr?.attempted || heroDj?.attempted) pills.push('決策回退本地')
         if (report.reverted) pills.push('已還原鎖定')
         else if (report.canUndo) pills.push(report.sessionOnlyUndo ? '僅本次會話可還原' : '可一鍵還原')
 
@@ -4071,6 +4874,173 @@ window.__ModuleLoader__.load({
         { k: '對舉句式', v: `${m.antithesisCount ?? 0} 處`, s: `${m.antithesisDensityPer500 ?? 0}/500字` },
       ]
 
+      const renderDecisionCard = () => {
+        if (!f || (!f.decisionRoute && !f.decisionJudge && (!f.decisionMode || f.decisionMode === 'off'))) return null
+        const decScenes = {
+          dialogue: '對白交鋒',
+          action: '動作緊張',
+          tension: '心理張力',
+          intimate: '情感親密',
+          atmosphere: '環境氛圍',
+          daily: '日常過場',
+          conflict: '衝突對峙',
+          monologue: '獨白轉場',
+        }
+        const dr = f.decisionRoute || null
+        const dj = f.decisionJudge || null
+        const anyOk = Boolean(dr?.ok || dj?.ok || (dj?.fidelityChecked || 0) > (dj?.fidelityErrors || 0))
+        const anyErr = Boolean((dr?.attempted && !dr?.ok) || (dj?.attempted && !dj?.ok) || (dj?.fidelityErrors || 0) > 0)
+        const statusText = (anyOk && !anyErr)
+          ? '已介入'
+          : (anyOk && anyErr)
+            ? '部分介入（含逾時回退）'
+            : (!anyOk && anyErr)
+              ? '逾時／異常回退本地'
+              : '本輪待命'
+        const statusColor = (anyOk && !anyErr)
+          ? 'var(--ap-good)'
+          : anyErr
+            ? 'var(--ap-warn)'
+            : 'var(--ap-muted)'
+        const statusBg = (anyOk && !anyErr)
+          ? 'var(--ap-good-soft)'
+          : anyErr
+            ? 'var(--ap-warn-soft)'
+            : 'var(--ap-panel)'
+        const statusBorder = (anyOk && !anyErr)
+          ? 'var(--ap-good-border)'
+          : anyErr
+            ? 'var(--ap-warn-border)'
+            : 'var(--ap-border)'
+        const activeSrc = (dj?.ok && dj?.source && dj.source !== 'none')
+          ? dj.source
+          : (dr?.ok && dr?.source && dr.source !== 'none')
+            ? dr.source
+            : (dj?.source && dj.source !== 'none')
+              ? dj.source
+              : (dr?.source && dr.source !== 'none')
+                ? dr.source
+                : f.decisionSourcePref || 'auto'
+        const srcLabel = activeSrc === 'host' ? '宿主復用' : activeSrc === 'custom' ? '本插件自訂' : '自動來源'
+        const modelLabel = dj?.model || dr?.model || ''
+        const totalDecisionMs = (Number(dr?.ms) || 0) + (Number(dj?.ms) || 0) + (Number(dj?.fidelityMs) || 0)
+        const metaParts = [srcLabel]
+        if (modelLabel) metaParts.push(modelLabel)
+        if (totalDecisionMs > 0) metaParts.push(`總耗時 ${totalDecisionMs}ms`)
+
+        const probColor = (p) => {
+          const pct = Math.round(Math.max(0, Math.min(1, Number(p) || 0)) * 100)
+          return pct >= 72 ? 'var(--ap-bad)' : pct >= 36 ? 'var(--ap-warn)' : 'var(--ap-good)'
+        }
+        const renderMeter = (label, prob) => {
+          const pct = Math.round(Math.max(0, Math.min(1, Number(prob) || 0)) * 100)
+          const c = probColor(prob)
+          return h(
+            'div',
+            { className: 'apf-dec-meter' },
+            h(
+              'div',
+              { className: 'apf-dec-meter-row' },
+              h('span', { style: { color: 'var(--ap-muted)' } }, label),
+              h('span', { style: { fontWeight: 700, color: c } }, `${pct}%`)
+            ),
+            h(
+              'div',
+              { className: 'apf-dec-bar' },
+              h('div', { className: 'apf-dec-bar-fill', style: { width: `${pct}%`, background: c } })
+            )
+          )
+        }
+
+        const preBody = dr?.ok
+          ? [
+              h('div', { className: 'apf-dec-stage-v', style: { color: 'var(--ap-good)' } }, `場景：${decScenes[dr.sceneKind] || dr.sceneKind || '未指定'}`),
+              h('div', { className: 'apf-dec-stage-s' }, `${dr.focusChar ? `預測焦點角色：${dr.focusChar} · ` : ''}${dr.ms || 0}ms`),
+            ]
+          : dr?.attempted
+            ? [
+                h('div', { className: 'apf-dec-stage-v', style: { color: 'var(--ap-warn)' } }, '已回退本地關鍵詞'),
+                h('div', { className: 'apf-dec-stage-s' }, dr.error || '逾時或未就緒'),
+              ]
+            : [
+                h('div', { className: 'apf-dec-stage-v', style: { color: 'var(--ap-muted)' } }, '本輪未觸發'),
+                h('div', { className: 'apf-dec-stage-s' }, '僅生成前且有範本／角色卡時啟用'),
+              ]
+
+        const postActionTxt = dj?.vetoBypass
+          ? '否決連勝免審，強制送校'
+          : dj?.softSkip
+            ? '判定潔淨，軟放行省 Token'
+            : '維持正常分流'
+        const postBody = dj?.ok
+          ? [
+              renderMeter('隱性 AI 味', dj.hiddenAiProb),
+              renderMeter('對白 OOC', dj.voiceOocProb),
+              h('div', { className: 'apf-dec-stage-s', style: { marginTop: '2px' } }, `${postActionTxt} · ${dj.ms || 0}ms`),
+            ]
+          : dj?.attempted
+            ? [
+                h('div', { className: 'apf-dec-stage-v', style: { color: 'var(--ap-warn)' } }, '已回退本地規則'),
+                h('div', { className: 'apf-dec-stage-s' }, dj.error || '逾時或未就緒'),
+              ]
+            : [
+                h('div', { className: 'apf-dec-stage-v', style: { color: 'var(--ap-muted)' } }, '本輪未觸發'),
+                h('div', { className: 'apf-dec-stage-s' }, '僅開啟 Tier 2 且需重寫時執行'),
+              ]
+
+        const fidChecked = Number(dj?.fidelityChecked) || 0
+        const fidRejected = Number(dj?.fidelityRejected) || 0
+        const fidPassed = Number(dj?.fidelityPassed) || 0
+        const fidErrors = Number(dj?.fidelityErrors) || 0
+        const fidBody = fidChecked > 0
+          ? [
+              h('div', { className: 'apf-dec-stage-v', style: { color: fidRejected > 0 ? 'var(--ap-warn)' : 'var(--ap-good)' } }, `抽檢 ${fidChecked} 段 · 攔截偏移 ${fidRejected} 段`),
+              h('div', { className: 'apf-dec-stage-s' }, `通過 ${fidPassed} 段${fidErrors ? ` · 異常 ${fidErrors} 次` : ''}${dj?.fidelityMs ? ` · ${dj.fidelityMs}ms` : ''}`),
+            ]
+          : (dj?.fidelityEnabled !== false && f.decisionMode !== 'pre_only')
+            ? [
+                h('div', { className: 'apf-dec-stage-v', style: { color: 'var(--ap-muted)' } }, '待命（免抽檢）'),
+                h('div', { className: 'apf-dec-stage-s' }, '本輪無大幅重寫段落需保真覆核'),
+              ]
+            : [
+                h('div', { className: 'apf-dec-stage-v', style: { color: 'var(--ap-muted)' } }, '未啟用'),
+                h('div', { className: 'apf-dec-stage-s' }, '僅在自動／僅後台模式生效'),
+              ]
+
+        return h(
+          'div',
+          {
+            className: 'apf-dec-card',
+            style: { borderLeftColor: anyErr ? 'var(--ap-warn)' : (anyOk ? 'var(--ap-good)' : 'var(--ap-accent)') },
+          },
+          h(
+            'div',
+            { className: 'apf-dec-head' },
+            h(
+              'div',
+              { style: { minWidth: 0 } },
+              h('div', { className: 'apf-dec-title' }, apIcon('spark', 13), h('span', null, '決策模型介入診斷')),
+              h('div', { className: 'apf-dec-meta' }, metaParts.join(' · '))
+            ),
+            h(
+              'span',
+              {
+                className: 'apf-pill',
+                style: { background: statusBg, color: statusColor, borderColor: statusBorder, whiteSpace: 'nowrap' },
+              },
+              statusText
+            )
+          ),
+          h(
+            'div',
+            { className: 'apf-dec-grid' },
+            h('div', { className: 'apf-dec-stage' }, h('div', { className: 'apf-dec-stage-k' }, '① 生成前語意路由'), ...preBody),
+            h('div', { className: 'apf-dec-stage' }, h('div', { className: 'apf-dec-stage-k' }, '② 後台隱性 AI 味門控'), ...postBody),
+            h('div', { className: 'apf-dec-stage' }, h('div', { className: 'apf-dec-stage-k' }, '③ 大改段語意保真裁判'), ...fidBody)
+          )
+        )
+      }
+
       return h(
         'div',
         shellProps('apf-modal-flex', { width: 'min(680px, calc(100vw - 24px))', maxWidth: '100%', margin: '16px auto', padding: '16px', maxHeight: 'min(88vh, calc(100dvh - 24px))' }),
@@ -4122,6 +5092,7 @@ window.__ModuleLoader__.load({
               )
             )
           ),
+          renderDecisionCard(),
           h('div', { className: 'apf-kv-list' }, ...rows),
 
         f?.thermostatReceipt && ((f.thermostatReceipt.injectedItems || []).length > 0 || (f.thermostatReceipt.droppedParts || []).length > 0)
@@ -4147,7 +5118,7 @@ window.__ModuleLoader__.load({
                     fontWeight: 600,
                   },
                 },
-                h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } }, apIcon('compass', 13), h('span', null, `恆溫器歸因回執（生成前注入 ${f.thermostatReceipt.chars || 0}/${f.thermostatReceipt.budget || 2200} 字：穩態 ${f.thermostatReceipt.stablePrefixChars || 0} / 動態 ${f.thermostatReceipt.dynamicDeltaChars || 0}）`))
+                h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } }, apIcon('compass', 13), h('span', null, `恆溫器歸因回執（生成前注入 ${f.thermostatReceipt.chars || 0}/${f.thermostatReceipt.budget || 3400} 字：穩態 ${f.thermostatReceipt.stablePrefixChars || 0} / 動態 ${f.thermostatReceipt.dynamicDeltaChars || 0}）`))
               ),
               h(
                 'div',
