@@ -4863,6 +4863,8 @@ test('v1.50.0 琉璃光學顯微艙（Prism UI）與繁／簡切換開關：字�
   assert.ok(/\.apf-modal\s+\.apf-diff\s*\{[^}]*flex:\s*none/.test(injectedCss), '.apf-diff 必須設 flex: none 防止在捲動容器內被壓扁')
   assert.ok(injectedCss.includes('@media (max-width: 640px)'), '應包含 <=640px 手機端響應式規則')
   assert.ok(injectedCss.includes('body[data-dsh-pocket-layout="mobile"]'), '應包含 dsh-pocket 手機版面規則')
+  assert.ok(injectedCss.includes('.apf-modal .apf-modal-inner'), '應包含 .apf-modal-inner 結構隔離容器樣式')
+  assert.ok(/\.apf-modal\.apf-modal-flex\s*\{[^}]*flex-direction:\s*column\s*!important/.test(injectedCss), '.apf-modal-flex 必須以 !important 鎖定直向排列')
 
   const hasClass = (node, cls) => {
     if (!node || typeof node !== 'object') return false
@@ -4871,14 +4873,28 @@ test('v1.50.0 琉璃光學顯微艙（Prism UI）與繁／簡切換開關：字�
     if (cn.split(/\s+/).includes(cls)) return true
     return (node.children || []).some((c) => hasClass(c, cls))
   }
+  const nonBgChildren = (node) => (node.children || []).filter((c) => {
+    if (!c || typeof c !== 'object') return false
+    if (typeof c.type === 'function') {
+      try { return !String(c.type(c.props || {})?.props?.className || '').includes('apf-bg') } catch { return true }
+    }
+    return !String(c.props?.className || '').includes('apf-bg')
+  })
   const settingsNode = api.SettingsOverlay({ ui: fakeUi, gameId: 'g1', close: () => {} })
   const reportNode = api.ReportOverlay({ ui: fakeUi, gameId: 'g1', turn: 5, initialReport: sampleReport, close: () => {} })
   const runnerNode = api.ProofRunner({ ui: fakeUi, gameId: 'g1', turn: 2, close: () => {} })
   assert.ok(String(settingsNode.props.className).includes('apf-modal-flex'), 'SettingsOverlay 應啟用 apf-modal-flex')
+  assert.equal(settingsNode.props.style?.flexDirection, 'column', 'SettingsOverlay 外框內聯樣式須鎖定 flexDirection: column')
+  assert.ok(hasClass(settingsNode, 'apf-modal-inner'), 'SettingsOverlay 應使用 apf-modal-inner')
+  assert.equal(nonBgChildren(settingsNode).length, 1, 'SettingsOverlay 外框下只能有一個非背景直屬容器，防止宿主橫排 flex 切裂')
   assert.ok(hasClass(settingsNode, 'apf-modal-scroll'), 'SettingsOverlay 應使用 apf-modal-scroll')
   assert.ok(String(reportNode.props.className).includes('apf-modal-flex'), 'ReportOverlay 應啟用 apf-modal-flex')
+  assert.equal(reportNode.props.style?.flexDirection, 'column', 'ReportOverlay 外框內聯樣式須鎖定 flexDirection: column')
+  assert.ok(hasClass(reportNode, 'apf-modal-inner'), 'ReportOverlay 應使用 apf-modal-inner')
+  assert.equal(nonBgChildren(reportNode).length, 1, 'ReportOverlay 外框下只能有一個非背景直屬容器，防止宿主橫排 flex 切裂')
   assert.ok(hasClass(reportNode, 'apf-modal-scroll'), 'ReportOverlay 應使用 apf-modal-scroll')
   assert.ok(String(runnerNode.props.className).includes('apf-modal'), 'ProofRunner 應使用 apf-modal')
+  assert.ok(hasClass(runnerNode, 'apf-modal-inner'), 'ProofRunner 應使用 apf-modal-inner')
 })
 
 test('v1.50.2 buildSegmentDiffs LCS 對齊：單段拆行不觸發 24 條假移位 Diff', async () => {

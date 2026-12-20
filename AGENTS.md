@@ -1,6 +1,6 @@
 # AGENTS.md — `dsh-tavern-autoproof` Technical & AI Reference
 
-This document contains the engineering architecture, pipeline stages, scheduler/thermostat algorithms, guardrails, module map, config keys, and diagnostic commands for **LucidProse · AutoProof (`dsh-tavern-autoproof`, v1.51.1)**, intended for AI agents and maintainers.
+This document contains the engineering architecture, pipeline stages, scheduler/thermostat algorithms, guardrails, module map, config keys, and diagnostic commands for **LucidProse · AutoProof (`dsh-tavern-autoproof`, v1.51.2)**, intended for AI agents and maintainers.
 
 For end-user installation and plain-language usage, see [README.md](./README.md) (繁體中文), [README.zh-CN.md](./README.zh-CN.md) (简体中文), or [CHANGELOG.md](./CHANGELOG.md).
 

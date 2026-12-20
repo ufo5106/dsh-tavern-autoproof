@@ -246,11 +246,30 @@ window.__ModuleLoader__.load({
           background: linear-gradient(90deg, transparent, var(--ap-accent), var(--ap-secondary), transparent);
         }
         .apf-modal > *:not(.apf-bg) { position: relative; z-index: 1; }
-        .apf-modal.apf-modal-flex { display: flex; flex-direction: column; }
+        .apf-modal.apf-modal-flex {
+          display: flex !important;
+          flex-direction: column !important;
+          align-items: stretch !important;
+          justify-content: flex-start !important;
+        }
+        .apf-modal .apf-modal-inner {
+          display: flex !important;
+          flex-direction: column !important;
+          align-items: stretch !important;
+          justify-content: flex-start !important;
+          width: 100% !important;
+          min-width: 0 !important;
+          min-height: 0 !important;
+          flex: 1 1 auto !important;
+          overflow: hidden;
+        }
         .apf-modal-scroll {
-          flex: 1 1 auto;
-          min-height: 0;
-          overflow-y: auto;
+          flex: 1 1 auto !important;
+          width: 100% !important;
+          min-width: 0 !important;
+          min-height: 0 !important;
+          overflow-y: auto !important;
+          overflow-x: hidden;
           padding-right: 2px;
           -webkit-overflow-scrolling: touch;
           overscroll-behavior: contain;
@@ -287,6 +306,9 @@ window.__ModuleLoader__.load({
         /* Header */
         .apf-head {
           display: flex;
+          flex: none !important;
+          width: 100% !important;
+          min-width: 0;
           align-items: center;
           justify-content: space-between;
           gap: 10px;
@@ -395,10 +417,13 @@ window.__ModuleLoader__.load({
         .apf-modal .apf-btn-primary:hover:not(:disabled)::after { animation: apf-sheen 0.65s ease; }
 
         /* Presets + tab dock */
-        .apf-presets { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+        .apf-presets { display: flex; flex: none !important; width: 100% !important; min-width: 0; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
         .apf-preset-lbl { font-size: 11px; font-weight: 700; color: var(--ap-muted); margin-right: 2px; }
         .apf-modal .apf-tab-bar {
           display: flex;
+          flex: none !important;
+          width: 100% !important;
+          min-width: 0;
           flex-wrap: wrap;
           gap: 4px;
           padding: 4px;
@@ -539,7 +564,9 @@ window.__ModuleLoader__.load({
         /* Footer + scroll */
         .apf-modal .apf-foot {
           display: flex;
-          flex: none;
+          flex: none !important;
+          width: 100% !important;
+          min-width: 0;
           flex-wrap: wrap;
           gap: 8px;
           align-items: center;
@@ -800,7 +827,17 @@ window.__ModuleLoader__.load({
             max-height: calc(100dvh - 12px) !important;
             border-radius: 16px !important;
           }
-          .apf-head { gap: 8px; padding-bottom: 10px; margin-bottom: 10px; }
+          .apf-modal.apf-modal-flex {
+            display: flex !important;
+            flex-direction: column !important;
+            align-items: stretch !important;
+            justify-content: flex-start !important;
+            height: calc(100dvh - 16px) !important;
+            max-height: calc(100dvh - 16px) !important;
+          }
+          .apf-modal .apf-modal-inner { height: 100% !important; max-height: 100% !important; }
+          .apf-head { gap: 6px; padding-bottom: 8px; margin-bottom: 8px; }
+          .apf-modal .apf-sub { font-size: 10.5px; }
           .apf-head-brand { flex: 1 1 100%; gap: 9px; }
           .apf-logo { width: 32px !important; height: 32px !important; }
           .apf-modal .apf-title { font-size: 14px; }
@@ -839,7 +876,17 @@ window.__ModuleLoader__.load({
           max-height: calc(100dvh - 12px) !important;
           border-radius: 16px !important;
         }
-        body[data-dsh-pocket-layout="mobile"] .apf-head { gap: 8px; padding-bottom: 10px; margin-bottom: 10px; }
+        body[data-dsh-pocket-layout="mobile"] .apf-modal.apf-modal-flex {
+          display: flex !important;
+          flex-direction: column !important;
+          align-items: stretch !important;
+          justify-content: flex-start !important;
+          height: calc(100dvh - 16px) !important;
+          max-height: calc(100dvh - 16px) !important;
+        }
+        body[data-dsh-pocket-layout="mobile"] .apf-modal .apf-modal-inner { height: 100% !important; max-height: 100% !important; }
+        body[data-dsh-pocket-layout="mobile"] .apf-head { gap: 6px; padding-bottom: 8px; margin-bottom: 8px; }
+        body[data-dsh-pocket-layout="mobile"] .apf-modal .apf-sub { font-size: 10.5px; }
         body[data-dsh-pocket-layout="mobile"] .apf-head-brand { flex: 1 1 100%; gap: 9px; }
         body[data-dsh-pocket-layout="mobile"] .apf-logo { width: 32px !important; height: 32px !important; }
         body[data-dsh-pocket-layout="mobile"] .apf-modal .apf-title { font-size: 14px; }
@@ -884,7 +931,7 @@ window.__ModuleLoader__.load({
     function ensureAutoProofStyles() {
       if (typeof document === 'undefined' || !document.head) return
       const existing = document.getElementById('dsh-autoproof-ui-style')
-      if (existing && existing.dataset.ver === STYLE_VER) return
+      if (existing && existing.dataset.ver === STYLE_VER && existing.textContent === AUTOPROOF_CSS) return
       if (existing) existing.remove()
       const style = document.createElement('style')
       style.id = 'dsh-autoproof-ui-style'
@@ -1019,12 +1066,35 @@ window.__ModuleLoader__.load({
       } catch {}
     }
 
+    const MODAL_INNER_STYLE = {
+      display: 'flex',
+      flexDirection: 'column',
+      alignItems: 'stretch',
+      justifyContent: 'flex-start',
+      width: '100%',
+      minWidth: 0,
+      minHeight: 0,
+      flex: '1 1 auto',
+    }
+
     function shellProps(extraClass, style) {
+      const isFlexCol = String(extraClass || '').split(/\s+/).includes('apf-modal-flex')
+      const mergedStyle = isFlexCol
+        ? Object.assign(
+            {
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'stretch',
+              justifyContent: 'flex-start',
+            },
+            style || {}
+          )
+        : style
       return {
         className: extraClass ? `apf-modal ${extraClass}` : 'apf-modal',
         lang: activeLocale === 'zh-CN' ? 'zh-Hans' : 'zh-Hant',
         'data-ap-theme': getTheme(),
-        style,
+        style: mergedStyle,
         onPointerMove: trackSpotlight,
         onPointerDown: spawnRipple,
       }
@@ -2858,7 +2928,10 @@ window.__ModuleLoader__.load({
         renderAtmos(),
         h(
           'div',
-          { className: 'apf-head' },
+          { className: 'apf-modal-inner', style: MODAL_INNER_STYLE },
+          h(
+            'div',
+            { className: 'apf-head' },
           h(
             'div',
             { className: 'apf-head-brand' },
@@ -3850,6 +3923,7 @@ window.__ModuleLoader__.load({
             )
           )
         )
+        )
       )
     }
 
@@ -3881,12 +3955,16 @@ window.__ModuleLoader__.load({
           renderAtmos(),
           h(
             'div',
-            { className: 'apf-head' },
-            h('div', { className: 'apf-head-brand' }, renderBrandLogo(36), h('h3', { className: 'apf-title' }, '澄文 · AutoProof')),
-            h('div', { className: 'apf-head-actions' }, h(ThemeSwitch, null), h(LocaleSwitch, null))
-          ),
-          h('div', { style: { color: 'var(--ap-bad)', fontWeight: 600, fontSize: '13px', marginBottom: '14px', lineHeight: 1.55 } }, h('span', null, '校對失敗：'), rawText(error)),
-          h('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, h('button', { type: 'button', onClick: close, className: 'apf-btn' }, '關閉'))
+            { className: 'apf-modal-inner', style: MODAL_INNER_STYLE },
+            h(
+              'div',
+              { className: 'apf-head' },
+              h('div', { className: 'apf-head-brand' }, renderBrandLogo(36), h('h3', { className: 'apf-title' }, '澄文 · AutoProof')),
+              h('div', { className: 'apf-head-actions' }, h(ThemeSwitch, null), h(LocaleSwitch, null))
+            ),
+            h('div', { style: { color: 'var(--ap-bad)', fontWeight: 600, fontSize: '13px', marginBottom: '14px', lineHeight: 1.55 } }, h('span', null, '校對失敗：'), rawText(error)),
+            h('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, h('button', { type: 'button', onClick: close, className: 'apf-btn' }, '關閉'))
+          )
         )
       }
       if (report) return renderReportOverlay(ui, gameId, turn, report, close)
@@ -3895,7 +3973,10 @@ window.__ModuleLoader__.load({
         'div',
         shellProps('', { width: 'min(460px, calc(100vw - 24px))', margin: '8vh auto', padding: '20px 20px 22px', textAlign: 'center', maxHeight: 'calc(100dvh - 24px)', overflowY: 'auto' }),
         renderAtmos(),
-        h('div', { className: 'apf-head-actions', style: { justifyContent: 'flex-end', marginBottom: '2px' } }, h(ThemeSwitch, null), h(LocaleSwitch, null)),
+        h(
+          'div',
+          { className: 'apf-modal-inner', style: MODAL_INNER_STYLE },
+          h('div', { className: 'apf-head-actions', style: { justifyContent: 'flex-end', marginBottom: '2px' } }, h(ThemeSwitch, null), h(LocaleSwitch, null)),
         h(
           'div',
           { className: 'apf-live' },
@@ -3952,6 +4033,7 @@ window.__ModuleLoader__.load({
           'div',
           { style: { marginTop: '14px', display: 'flex', justifyContent: 'center' } },
           h('button', { type: 'button', onClick: close, className: 'apf-btn', style: { padding: '6px 18px' } }, '背景運行並關閉')
+        )
         )
       )
     }
@@ -4047,7 +4129,10 @@ window.__ModuleLoader__.load({
           renderAtmos(),
           h(
             'div',
-            { className: 'apf-head' },
+            { className: 'apf-modal-inner', style: MODAL_INNER_STYLE },
+            h(
+              'div',
+              { className: 'apf-head' },
             h('div', { className: 'apf-head-brand' }, renderBrandLogo(38), h('h3', { className: 'apf-title', style: { fontSize: '16px' } }, `澄文 · AutoProof 報告（第 ${turn} 輪）`)),
             h('div', { className: 'apf-head-actions' }, h(ThemeSwitch, null), h(LocaleSwitch, null))
           ),
@@ -4108,6 +4193,7 @@ window.__ModuleLoader__.load({
               },
               '關閉'
             )
+          )
           )
         )
       }
@@ -5050,7 +5136,10 @@ window.__ModuleLoader__.load({
         renderAtmos(),
         h(
           'div',
-          { className: 'apf-head' },
+          { className: 'apf-modal-inner', style: MODAL_INNER_STYLE },
+          h(
+            'div',
+            { className: 'apf-head' },
           h(
             'div',
             { className: 'apf-head-brand' },
@@ -5377,6 +5466,7 @@ window.__ModuleLoader__.load({
               '關閉'
             )
           )
+        )
         )
       )
     }

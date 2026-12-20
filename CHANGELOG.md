@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.51.2
+
+### Fix：修復手機端校對報告與設定視窗橫向錯位排版
+- **結構隔離容器 (`.apf-modal-inner`) (`client.js`)**：
+  - 將 `SettingsOverlay`、`ReportOverlay`（含空報告分支）、`ProofRunner`（含錯誤分支）全部 5 個視窗的頁首、分頁、捲動區與頁尾統一包進單一內層直向 flex 容器 `.apf-modal-inner`，徹底防止宿主／行動端 dialog 樣式把 `.apf-modal` 直屬子元素切成左右橫排三欄。
+- **CSS 與內聯雙重鎖定 (`client.js`)**：
+  - `.apf-modal.apf-modal-flex`、`shellProps()` 內聯樣式、`.apf-modal-scroll`、`.apf-head`、`.apf-presets`、`.apf-tab-bar`、`.apf-foot` 全面鎖定直向排列與 `width: 100% !important`；手機端（`<= 640px` 與 `body[data-dsh-pocket-layout="mobile"]`）固定 `height: calc(100dvh - 16px) !important` 與精簡頁首間距，讓內容區吃滿高度。
+  - `ensureAutoProofStyles()` 改為同時比對 `STYLE_VER` 與 CSS 內容，確保熱重載立即套用最新樣式。
+- **回歸斷言 (`tests/autoproof.test.mjs`)**：
+  - 補上 `.apf-modal-inner`、直向 `flexDirection: 'column'` 與單一非背景直屬子容器斷言（76 項測試全數通過）。
+
 ## 1.51.1
 
 ### Fix & Enhance：修復決策模型 API Key 重啟遺失、`noul` 機率解析假 `0%` 與積極模式 Tier 2 主動介入
