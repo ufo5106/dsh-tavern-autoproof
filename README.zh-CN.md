@@ -46,7 +46,7 @@ flowchart LR
 - 两种模式自由选：**🎨 仅借文风（原创卡推荐，自动去人名且不覆盖现有角色设置）**／**📚 完整萃取（同人／小说卡专用）**。
 
 ### 2. 双轨轻量决策模型 ＋ 报告三阶段可视化诊断
-- 可选择**免填 Key 直接复用酒馆宿主连接（叙事阻尼器）**，或在插件内**独立直连 NanoGPT 订阅**（如 `perplexity-ai/pplx-decider-v1.3` 或 `nvidia/nemotron-3.5-decision-8b`），API Key 隔离存储且永不写入导出文件与日志。
+- 可选择**免填 Key 直接复用酒馆宿主连接（叙事阻尼器）**，或在插件内**独立直连任意兼容的决策模型 API**（完整支持 **OpenAI Decisions 官方／兼容、Google Gemini Decisions 官方／兼容、Typesafe JEV 官方／兼容**，可直接接官方端点、自建／第三方中转或 NanoGPT 等服务），API Key 隔离存储（亦支持环境变量）且永不写入导出文件与日志。
 - 内置本地 **R18 分级脱敏**（仅处理发往决策模型的临时评估副本，主写作模型与正文完全不动）。
 - 一次串好三大轻量语义判定，超时自动静默回退纯本地规则、绝不卡住写作：
   - **① 生成前语义路由**：读懂含蓄代词与氛围，精准切到 8 场景范本与即将接话的焦点角色。
@@ -107,7 +107,7 @@ https://github.com/ufo5106/dsh-tavern-autoproof
 决策模型**非必装**，未配置时所有功能皆照常以纯本地规则运作；想进一步提升场景选段与去 AI 味精准度，可任选一条路线：
 
 1. **已在酒馆设置“叙事阻尼器”**：到 **`总控与安全分流 → 决策模型设置`** 保持来源为 **`自动`**，免填 Key 直接复用宿主连接。
-2. **使用 NanoGPT 订阅直连**：来源选 **`优先使用本插件自定义连接`** → 协议选 **`OpenAI Decisions 兼容（推荐 NanoGPT）`** → 接口保持 `https://nano-gpt.com/api/v1` → 模型填入 **`perplexity-ai/pplx-decider-v1.3`**（追求极致低延迟可选 `nvidia/nemotron-3.5-decision-8b`）→ 粘贴 API Key 并点击 **“测试连接”** 即可。
+2. **插件内独立直连任意决策端点**：来源选 **`优先使用本插件自定义连接`** → 依你的服务商选择协议（**OpenAI Decisions 官方／兼容**、**Gemini Decisions 官方／兼容** 或 **Typesafe JEV 官方／兼容**）→ 填入对应 Base URL（官方端点免填）、模型名称与 API Key（或环境变量名）→ 点击 **“测试连接”** 即可。（若使用 NanoGPT，可选 OpenAI Decisions 兼容、`https://nano-gpt.com/api/v1` 与 `perplexity-ai/pplx-decider-v1.3` 或 `nvidia/nemotron-3.5-decision-8b`）。
 
 > **查看结果与重跑**：每轮结束后点消息下方 **`校对结果`** 查看 AI 浓度仪表、**决策模型介入诊断**、耗时分析与改前／改后对比；调整设置后想重跑当轮，点输入栏的 **`重新校对`** 即可。
 
