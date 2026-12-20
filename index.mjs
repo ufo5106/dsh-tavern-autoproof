@@ -90,6 +90,7 @@ import {
   extractRhetoricalSkeletons,
   computeDecayedCooldown,
   stripNonNarrativeBlocks,
+  isVerbalizedSamplingLeakLine,
   classifyTurnOpening,
   classifyTurnEnding,
   analyzeTurnBehavioralMetrics,
@@ -1465,6 +1466,8 @@ export function runLocalTier1Pipeline(segs, { cfg = {}, toScript = 'trad', merge
   let metaLeakDetectedCount = 0
   let toolTraceRemovedCount = 0
   let toolTraceDetectedCount = 0
+  let vsLeakDetectedCount = 0
+  let vsLeakRemovedCount = 0
   let protectedToolTraceCount = 0
   let seenLeadingText = false
   const metaLeakRemoved = []
@@ -1552,10 +1555,12 @@ export function runLocalTier1Pipeline(segs, { cfg = {}, toScript = 'trad', merge
       if (mlRes.detectedCount > 0) {
         metaLeakDetectedCount += mlRes.detectedCount
         toolTraceDetectedCount += mlRes.toolTraceDetectedCount || 0
+        vsLeakDetectedCount += mlRes.vsLeakDetectedCount || 0
         if (metaGuardMode !== 'report' && mlRes.removedCount > 0) {
           seg.content = mlRes.text
           metaLeakRemovedCount += mlRes.removedCount
           toolTraceRemovedCount += mlRes.toolTraceRemovedCount || 0
+          vsLeakRemovedCount += mlRes.vsLeakRemovedCount || 0
           seg._reasons.push((mlRes.toolTraceRemovedCount || 0) > 0 ? '工具痕跡／元資料清理' : '元資料洩漏清理')
           for (const rl of mlRes.removedLines) {
             if (!metaLeakRemoved.includes(rl)) metaLeakRemoved.push(rl)
@@ -1599,6 +1604,8 @@ export function runLocalTier1Pipeline(segs, { cfg = {}, toScript = 'trad', merge
     metaLeakDetectedCount,
     toolTraceRemovedCount,
     toolTraceDetectedCount,
+    vsLeakDetectedCount,
+    vsLeakRemovedCount,
     protectedToolTraceCount,
     metaLeakRemoved,
   }
@@ -1667,6 +1674,8 @@ export function runOfflineProof(rawText, options = {}) {
     preCleanedCount: t1.preCleanedCount,
     metaLeakRemovedCount: t1.metaLeakRemovedCount,
     toolTraceRemovedCount: t1.toolTraceRemovedCount,
+    vsLeakDetectedCount: t1.vsLeakDetectedCount,
+    vsLeakRemovedCount: t1.vsLeakRemovedCount,
     rawStyleKeys,
     semantic,
     targetCount: targets.length,
@@ -1972,7 +1981,7 @@ export function buildVerbalizedSamplingBlock({
   const focusSuffix = uniqueFocus.length ? `（本輪重點避開：${uniqueFocus.join('、')}）` : ''
   return [
     '【動筆前強制步驟｜Verbalized Sampling（僅限內部推理或工具思考欄位，嚴禁輸出至正文或自創 XML 標籤）】',
-    '動筆前先在模型內部思考或工具 think／analysis 欄位用 2 行完成取樣（切勿寫進正文、切勿新增規劃或狀態標籤）：',
+    '若當前模型具備獨立思考或工具 think／analysis 欄位，動筆前在該欄位用 2 行完成取樣；若無獨立思考欄位，請直接跳過此步驟並直接寫正文（切勿寫進正文、切勿輸出「先想／套路／改採」等前置行、切勿新增規劃或狀態標籤）：',
     `1) 直覺套路（p≈0.7，捨棄）：寫出第一直覺最常見的開場或接話套路${focusSuffix}。`,
     '2) 改採方案（p≈0.2，採用）：改用一個反套路但貼合人設與當下情境的切入角度或接話動作。',
   ].join('\n')
@@ -2517,7 +2526,8 @@ export function apply(ctx) {
     }
     const perGolden = {}
     for (const [gid, arr] of goldenAnchorsByGame.entries()) {
-      if (Array.isArray(arr) && arr.length) perGolden[gid] = arr
+      const valid = Array.isArray(arr) ? arr.filter((g) => g && isValidGoldenAnchorText(g.text)) : []
+      if (valid.length) perGolden[gid] = valid
     }
     const payload = {
       styleHistory: out,
@@ -2991,6 +3001,7 @@ export function apply(ctx) {
       voiceDriftNames: Array.isArray(extra.voiceDriftNames) ? [...new Set(extra.voiceDriftNames)] : [],
       noveltyTokens: Array.isArray(extra.noveltyTokens) ? extra.noveltyTokens.slice(0, 40) : [],
       tensionLevel: extra.tensionLevel || 'low',
+      vsLeakDetected: Boolean(extra.vsLeakDetected),
     }
     const existing = history.findIndex(x => x.turn === turn)
     if (existing >= 0) history[existing] = entry
@@ -3244,6 +3255,8 @@ export function apply(ctx) {
             escalatedVoiceNames: activeCast.voiceDriftEscalated,
           })
           const rawVerbalizedSampling = Boolean(cfg.verbalizedSampling)
+          const vsLeakAutoPaused = Boolean(rawVerbalizedSampling && history.slice(-3).some((h) => Boolean(h?.vsLeakDetected)))
+          const effectiveRawVs = rawVerbalizedSampling && !vsLeakAutoPaused
           const ugMode = cfg.utteranceGate || 'adaptive'
           const recentInfoDump = history.slice(-2).some(h => (h.structuralFlags || []).includes('info_dump_dialogue'))
           const utteranceGateActive = ugMode === 'always' || (ugMode === 'adaptive' && recentInfoDump)
@@ -3255,7 +3268,7 @@ export function apply(ctx) {
             ? computePacingThermostat(history)
             : { state: 'balanced', avgNovelty: null, highTensionStreak: 0, stagnantTurns: 0, hint: '' }
 
-          if (history.length < 2 && !utteranceGateActive && !povLeakActive && !pacingRes.hint && !styleCardText && !rotated.selected.length && !voiceBlock && !rawVerbalizedSampling && !driftRes.hints.length) {
+          if (history.length < 2 && !utteranceGateActive && !povLeakActive && !pacingRes.hint && !styleCardText && !rotated.selected.length && !voiceBlock && !effectiveRawVs && !driftRes.hints.length) {
             if (gameId) {
               lastGenHooks.set(gameId, {
                 styleCardApplied: false,
@@ -3271,6 +3284,7 @@ export function apply(ctx) {
                 voiceDriftEscalated: activeCast.voiceDriftEscalated,
                 verbalizedSampling: false,
                 verbalizedSamplingInjected: false,
+                verbalizedSamplingAutoPaused: vsLeakAutoPaused,
                 utteranceGateActive: false,
                 povLeakActive: false,
                 pacingState: pacingRes.state,
@@ -3281,7 +3295,19 @@ export function apply(ctx) {
                 turnSectionBudget: 3400,
                 turnSectionTruncated: false,
                 turnSectionDropped: [],
-                thermostatReceipt: null,
+                thermostatReceipt: vsLeakAutoPaused
+                  ? {
+                      chars: 0,
+                      budget: 3400,
+                      stablePrefixChars: 0,
+                      dynamicDeltaChars: 0,
+                      truncated: false,
+                      droppedParts: [],
+                      injectedItems: [{ layer: 'dynamic', tag: 'Verbalized Sampling（已自動熔斷）', detail: '近期偵測到取樣草稿外洩至正文，暫停注入以防污染' }],
+                      resolvedHabits: [],
+                      escalatedHabits: [],
+                    }
+                  : null,
                 stablePrefixChars: 0,
                 dynamicDeltaChars: 0,
                 cooldownWords: [],
@@ -3338,8 +3364,8 @@ export function apply(ctx) {
             structuralFlags = structuralFlags.filter((f) => f !== 'telegraph_short_paras')
           }
           const verbalizedSampling = groupCtx.isBubbles
-            ? (rawVerbalizedSampling && (recurring.length > 0 || structuralFlags.length > 0))
-            : rawVerbalizedSampling
+            ? (effectiveRawVs && (recurring.length > 0 || structuralFlags.length > 0))
+            : effectiveRawVs
 
           const behaviorAdapt = cfg.modelFamilyAdapt !== 'off'
             ? deriveBehavioralAdaptation(history)
@@ -3380,6 +3406,9 @@ export function apply(ctx) {
           ])].filter((h) => !resolvedSet.has(h))
 
           const injectedItems = Array.isArray(builtMeta.injectedItems) ? [...builtMeta.injectedItems] : []
+          if (vsLeakAutoPaused) {
+            injectedItems.push({ layer: 'dynamic', tag: 'Verbalized Sampling（已自動熔斷）', detail: '近期偵測到取樣草稿外洩至正文，暫停注入以防污染' })
+          }
           if (decisionRouteRecord?.attempted) {
             if (decisionRouteRecord.ok) {
               const srcTxt = decisionRouteRecord.source === 'host' ? '宿主復用' : '本插件自訂'
@@ -3419,6 +3448,7 @@ export function apply(ctx) {
               voiceDriftEscalated: activeCast.voiceDriftEscalated,
               verbalizedSampling,
               verbalizedSamplingInjected: Boolean(builtMeta.verbalizedSamplingInjected),
+              verbalizedSamplingAutoPaused: vsLeakAutoPaused,
               utteranceGateActive,
               povLeakActive,
               pacingState: pacingRes.state,
@@ -3576,10 +3606,11 @@ export function apply(ctx) {
           preCleanedRemoved,
           metaLeakDetectedCount,
           toolTraceDetectedCount,
+          vsLeakDetectedCount,
           protectedToolTraceCount,
           metaLeakRemoved,
         } = tier1Res
-        let { metaLeakRemovedCount, toolTraceRemovedCount } = tier1Res
+        let { metaLeakRemovedCount, toolTraceRemovedCount, vsLeakRemovedCount } = tier1Res
         const tier1Ms = Math.round(performance.now() - tTier1Start)
         const prepMs = Math.round(tTier1Start - tProofStart)
 
@@ -3772,6 +3803,7 @@ export function apply(ctx) {
           voiceDriftNames,
           noveltyTokens: noveltyRes.tokens,
           tensionLevel,
+          vsLeakDetected: vsLeakDetectedCount > 0,
         })
         const recurringStyleKeys = historyRes.recurringKeys
         const cooldownWords = cfg.cooldownPool !== 'off' ? historyRes.cooldownWords : []
@@ -3901,6 +3933,8 @@ export function apply(ctx) {
             metaLeakDetectedCount,
             toolTraceRemovedCount,
             toolTraceDetectedCount,
+            vsLeakDetectedCount,
+            vsLeakRemovedCount,
             protectedToolTraceCount,
             metaLeakRemoved,
             truncatedEnding: Boolean(wholeMetaCheck.truncatedEnding),
@@ -3921,6 +3955,7 @@ export function apply(ctx) {
             addressWarnings,
             verbalizedSampling: Boolean(cfg.verbalizedSampling),
             verbalizedSamplingGenInjected: Boolean(lastHook?.verbalizedSamplingInjected),
+            verbalizedSamplingAutoPaused: Boolean(lastHook?.verbalizedSamplingAutoPaused),
             entityLockMode,
             entityLockRuleCount: mergedEntityRules.length,
             entityLockCustomCount: customRules.length,
@@ -5143,6 +5178,7 @@ export function apply(ctx) {
           outText = currentRaw
           metaLeakRemovedCount = 0
           toolTraceRemovedCount = 0
+          vsLeakRemovedCount = 0
         }
         const finalText = outText
         let writtenText = finalText
@@ -5495,6 +5531,8 @@ export function apply(ctx) {
           preCleanedCount,
           metaLeakRemovedCount,
           toolTraceRemovedCount,
+          vsLeakDetectedCount,
+          vsLeakRemovedCount,
           protectedToolTraceCount,
           truncatedEnding: Boolean(wholeMetaCheck.truncatedEnding),
           openingKind: turnBehavior.openingKind,
@@ -5523,6 +5561,7 @@ export function apply(ctx) {
           deletionGuardTripped: Boolean(report.tier2.deletionGuardTripped),
           verbalizedSampling: Boolean(cfg.verbalizedSampling),
           verbalizedSamplingGenInjected: Boolean(report.features?.verbalizedSamplingGenInjected),
+          verbalizedSamplingAutoPaused: Boolean(report.features?.verbalizedSamplingAutoPaused),
           turnSectionChars: report.features?.turnSectionChars || 0,
           turnSectionBudget: report.features?.turnSectionBudget || 3400,
           turnSectionTruncated: Boolean(report.features?.turnSectionTruncated),
@@ -6151,6 +6190,21 @@ export function apply(ctx) {
     }
     const effective = await getEffectiveSettings(gameId)
     return { ok: true, settings: effective, storage: await getStorageStatus() }
+  }))
+
+  track(ctx.tavern.handle('dsh-tavern-autoproof/clear-golden-anchors', async ({ gameId } = {}) => {
+    const loaded = await ensureStyleHistoryLoaded()
+    if (!loaded) {
+      return { ok: false, error: '無法讀取既有插件資料，清空已中止' }
+    }
+    const clearedCount = gameId ? (goldenAnchorsByGame.get(gameId) || []).length : 0
+    if (gameId) goldenAnchorsByGame.delete(gameId)
+    try {
+      await persistStyleHistory({ throwOnError: true, activeGameId: gameId || '' })
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err).slice(0, 180) }
+    }
+    return { ok: true, clearedCount, storage: await getStorageStatus() }
   }))
 
   track(ctx.tavern.handle('dsh-tavern-autoproof/extract-progress', async ({ gameId = '' } = {}) => {
@@ -6788,6 +6842,7 @@ export const __test = Object.freeze({
   extractRhetoricalSkeletons,
   computeDecayedCooldown,
   stripNonNarrativeBlocks,
+  isVerbalizedSamplingLeakLine,
   classifyTurnOpening,
   classifyTurnEnding,
   analyzeTurnBehavioralMetrics,

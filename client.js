@@ -2667,6 +2667,26 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const handleClearGoldenAnchors = async () => {
+        if (!gameId) return
+        setSaving(true)
+        setStatusMsg('')
+        try {
+          const res = await ui.callHost('dsh-tavern-autoproof/clear-golden-anchors', { gameId })
+          if (res?.ok === false) {
+            setStatusMsg('清空失敗：' + String(res.error || '寫入插件資料失敗'))
+            return
+          }
+          if (res?.storage) setStorageInfo(res.storage)
+          const cnt = Number(res?.clearedCount) || 0
+          setStatusMsg(cnt > 0 ? `✓ 已清空本局自舉範例（共 ${cnt} 段）` : '✓ 本局目前沒有已採收的自舉範例')
+        } catch (e) {
+          setStatusMsg('清空失敗：' + String(e?.message || e).slice(0, 120))
+        } finally {
+          setSaving(false)
+        }
+      }
+
       const applyPreset = (preset) => {
         if (!preset || !preset.values) return
         setDraft((prev) => ({ ...prev, ...preset.values }))
@@ -3859,19 +3879,41 @@ window.__ModuleLoader__.load({
           'div',
           { className: 'apf-foot' },
           h(
-            'button',
-            {
-              type: 'button',
-              disabled: saving,
-              onClick: handleReset,
-              className: 'apf-btn',
-              style: {
-                border: '1px solid var(--ap-border)',
-                background: 'transparent',
-                color: 'var(--ap-muted)',
+            'div',
+            { className: 'apf-foot-group' },
+            h(
+              'button',
+              {
+                type: 'button',
+                disabled: saving,
+                onClick: handleReset,
+                className: 'apf-btn',
+                style: {
+                  border: '1px solid var(--ap-border)',
+                  background: 'transparent',
+                  color: 'var(--ap-muted)',
+                },
               },
-            },
-            '恢復預設'
+              '恢復預設'
+            ),
+            gameId
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    disabled: saving,
+                    onClick: handleClearGoldenAnchors,
+                    className: 'apf-btn',
+                    title: '清空本局已自動採收的黃金段落自舉範例（不影響手動貼上的寫作範例庫）',
+                    style: {
+                      border: '1px solid var(--ap-border)',
+                      background: 'transparent',
+                      color: 'var(--ap-muted)',
+                    },
+                  },
+                  '清空自舉範例'
+                )
+              : null
           ),
           h(
             'div',
@@ -4497,7 +4539,10 @@ window.__ModuleLoader__.load({
         let vsVal = '未開啟（預設關閉）'
         let vsColor = 'var(--ap-muted)'
         if (f.verbalizedSampling) {
-          if (f.verbalizedSamplingGenInjected) {
+          if (f.verbalizedSamplingAutoPaused) {
+            vsVal = '已開啟（近期偵測到取樣外洩至正文，已自動熔斷暫停注入）'
+            vsColor = 'var(--ap-warn)'
+          } else if (f.verbalizedSamplingGenInjected) {
             vsVal = '已開啟（本輪生成前已於動態導航層注入 2 行強制取樣任務）'
             vsColor = 'var(--ap-good)'
           } else if (f.turnSectionTruncated && (f.turnSectionDropped || []).includes('Verbalized Sampling')) {
@@ -4506,6 +4551,10 @@ window.__ModuleLoader__.load({
           } else {
             vsVal = '已開啟（本輪未經生成前注入，如手動重校或重啟後首輪）'
           }
+        }
+        if ((f.vsLeakRemovedCount || 0) > 0) {
+          vsVal += ` · 本輪已清理 ${f.vsLeakRemovedCount} 行外洩取樣草稿`
+          vsColor = 'var(--ap-warn)'
         }
         rows.push(
           item(

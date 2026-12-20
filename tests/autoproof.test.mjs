@@ -6172,3 +6172,160 @@ test('決策模型 API Key 經 prunePluginDataToBudget 與重啟後完整保留�
     globalThis.fetch = origFetch
   }
 })
+
+test('Issue #2 回歸：VS 取樣草稿外洩清理（含行內引號）、防污染自舉錨點、自動熔斷與手動清空 RPC', async () => {
+  const {
+    isVerbalizedSamplingLeakLine,
+    scanAndCleanMetaLeakage,
+    stripNonNarrativeBlocks,
+    classifyTurnOpening,
+    isValidGoldenAnchorText,
+    harvestGoldenAnchor,
+    buildVerbalizedSamplingBlock,
+  } = __test
+  const { isNonNarrativeHeaderLine } = await import('../lib/local-rules.mjs')
+
+  const compressedLine = '小悠一下｜先想：最常见接法是“嗯，好，那我先去忙了”然后微笑点头，反套路一点——先低头把桌角那杯凉茶推过去，再顺手打断对方的话头。'
+  const compressedTurn = `${compressedLine}\n\n她把半凉的茶杯往桌沿推了半寸，指尖敲了敲杯壁。\n\n“先别急着走，刚才那句话你还没说完。”`
+  const inlineNoPrefixLine = '先想：最常見接法是「嗯，好吧」，反套路一點——直接把茶杯推過去。'
+  const templateVsQuoted = [
+    '【動筆前強制步驟｜Verbalized Sampling（僅限內部推理或工具思考欄位，嚴禁輸出至正文或自創 XML 標籤）】',
+    '1) 直覺套路（p≈0.7，捨棄）：直接說「嗯，好吧」然後點頭。',
+    '2) 改採方案（p≈0.2，採用）：改用動作打斷對話。',
+    '',
+    '「先別急著走。」她抬眼看過去。',
+  ].join('\n')
+
+  // 1. 偵測與清理（含行內引號）+ 誤殺防護
+  assert.equal(isVerbalizedSamplingLeakLine(compressedLine), true)
+  assert.equal(isVerbalizedSamplingLeakLine(inlineNoPrefixLine), true)
+  assert.equal(isVerbalizedSamplingLeakLine('「小悠一下｜先想：這是台詞」'), false)
+  assert.equal(isVerbalizedSamplingLeakLine('她頓了一下，先想了想才開口：「最常見接法是……」'), false)
+
+  const cleanedCompressed = scanAndCleanMetaLeakage(compressedTurn, { clean: true, isLeadingText: true })
+  assert.equal(cleanedCompressed.vsLeakDetectedCount, 1)
+  assert.equal(cleanedCompressed.vsLeakRemovedCount, 1)
+  assert.equal(cleanedCompressed.removedCount, 1)
+  assert.ok(!cleanedCompressed.text.includes('先想：'))
+  assert.ok(cleanedCompressed.text.startsWith('她把半凉的茶杯往桌沿推了半寸'))
+
+  const cleanedInline = scanAndCleanMetaLeakage(`${inlineNoPrefixLine}\n\n她推過茶杯。`, { clean: true, isLeadingText: true })
+  assert.equal(cleanedInline.vsLeakRemovedCount, 1)
+  assert.equal(cleanedInline.text, '她推過茶杯。')
+
+  const cleanedTemplate = scanAndCleanMetaLeakage(templateVsQuoted, { clean: true, isLeadingText: true })
+  assert.equal(cleanedTemplate.vsLeakDetectedCount, 3)
+  assert.equal(cleanedTemplate.vsLeakRemovedCount, 3)
+  assert.equal(cleanedTemplate.text, '「先別急著走。」她抬眼看過去。')
+
+  // 2. 非正文剝離、開場分類與黃金錨點防污染
+  assert.ok(!stripNonNarrativeBlocks(compressedTurn).includes('先想：'))
+  assert.equal(isNonNarrativeHeaderLine(compressedLine), true)
+  assert.equal(classifyTurnOpening(compressedTurn), 'action')
+  assert.equal(isValidGoldenAnchorText(compressedLine), false)
+  assert.equal(isValidGoldenAnchorText(`[對白交鋒] ${compressedLine}\n她把半凉的茶杯往桌沿推了半寸，指尖敲了敲杯壁。`), false)
+  const harvested = harvestGoldenAnchor(compressedTurn, {
+    concentration: 0.05,
+    targetSegments: 0,
+    hasP0: false,
+    reverted: false,
+    turn: 2,
+  })
+  assert.ok(!harvested || !harvested.text.includes('先想：'))
+
+  // 3. 提示詞退路（保留既有標題斷言，補上無思考欄位跳過說明）
+  const vsPrompt = buildVerbalizedSamplingBlock({ structuralFlags: ['dialogue_sandwich'] })
+  assert.ok(vsPrompt.includes('【動筆前強制步驟｜Verbalized Sampling'))
+  assert.ok(vsPrompt.includes('嚴禁輸出至正文或自創 XML 標籤'))
+  assert.ok(vsPrompt.includes('若無獨立思考欄位，請直接跳過此步驟'))
+
+  // 4. apply(ctx) 整合：舊髒錨點載入即拒、偵測外洩後自動熔斷、clear-golden-anchors RPC 清空
+  let savedPluginData = {
+    styleHistory: {},
+    goldenAnchorsByGame: {
+      'g-vs': [
+        {
+          turn: 1,
+          scene: 'dialogue',
+          text: `[對白交鋒] ${compressedLine}\n她把半凉的茶杯往桌沿推了半寸，指尖敲了敲杯壁。`,
+          concentration: 0.05,
+        },
+      ],
+    },
+  }
+  const turns = new Map()
+  const turnDataStore = new Map()
+  const handlers = new Map()
+  let turnSectionDef = null
+  const dispose = apply({
+    _disableLog: true,
+    tavern: {
+      apiVersion: 11,
+      gameSettings() {},
+      turnSection(def) { turnSectionDef = def },
+      onTurnSettled() {},
+      onTimelineChanged() {},
+      onGameRemoved() {},
+      handle(name, fn) { handlers.set(name, fn) },
+      async readPluginData() { return structuredClone(savedPluginData) },
+      async savePluginData(payload) { savedPluginData = structuredClone(payload?.data ?? payload) },
+      async readTurnData({ gameId, turn }) { return turnDataStore.get(`${gameId}:${turn}`) || null },
+      async saveTurnData({ gameId, turn, textVersion, data }) {
+        turnDataStore.set(`${gameId}:${turn}`, { gameId, turn, textVersion, data: structuredClone(data) })
+      },
+      async getGameSettings() {
+        return { enabled: true, verbalizedSampling: true, sampleAnchorsEnabled: true, metaLeakGuard: 'clean', tier2: false, nsfwRouting: 'local_only' }
+      },
+      async getCard() { return { name: 'VS測試卡', description: '繁體。' } },
+      async getTurn({ gameId, turn }) { return turns.get(`${gameId}:${turn}`) || null },
+      async getTurnState() {
+        const cur = turns.get('g-vs:3') || turns.get('g-vs:2')
+        return cur ? { turn: cur.turn, textVersion: cur.textVersion } : { turn: 1, textVersion: 'v1' }
+      },
+      async editTurn({ gameId, turn, text }) {
+        const key = `${gameId}:${turn}`
+        const nextVer = `${(turns.get(key)?.textVersion || 'v0')}-ed`
+        const next = { gameId, turn, text, textVersion: nextVer }
+        turns.set(key, next)
+        return next
+      },
+    },
+  })
+  try {
+    // 4a. 載入時舊髒錨點應被過濾，不注入 turnSection
+    const beforeLeakHint = await turnSectionDef.text({ gameId: 'g-vs', input: '繼續' })
+    assert.ok(!beforeLeakHint.includes('先想：'), '髒 self_golden 錨點不可注入')
+    assert.ok(beforeLeakHint.includes('【動筆前強制步驟｜Verbalized Sampling'))
+
+    // 4b. 本輪正文含外洩 VS 行 -> 清理並觸發自動熔斷
+    const cleanBody = '櫃台上的舊風扇慢慢轉著，把窗邊曬熱的空氣吹散了一些。阿明拎起牆角的兩袋麵粉搬到後屋貨架最下層，順手把鬆動的木門閂往裡推緊。院子外頭傳來送貨三輪車停下的剎車聲，鄰居家的黃狗跑過去汪了兩聲，又很快搖著尾巴縮回屋簷陰影裡。'
+    turns.set('g-vs:2', { gameId: 'g-vs', turn: 2, text: `${compressedLine}\n\n${cleanBody}`, textVersion: 'v2' })
+    const proofRes = await handlers.get('dsh-tavern-autoproof/proof')({ gameId: 'g-vs', turn: 2 })
+    assert.equal(proofRes.features.vsLeakDetectedCount, 1)
+    assert.equal(proofRes.features.vsLeakRemovedCount, 1)
+    assert.ok(!turns.get('g-vs:2').text.includes('先想：'))
+    assert.ok(!(savedPluginData.goldenAnchorsByGame?.['g-vs'] || []).some((g) => g.text.includes('先想：')))
+
+    // 4c. 下一輪 turnSection 自動熔斷 VS 注入，並在回執標示
+    const afterLeakHint = await turnSectionDef.text({ gameId: 'g-vs', input: '接著呢' })
+    assert.ok(!afterLeakHint.includes('Verbalized Sampling'), '偵測外洩後應自動暫停 VS 注入')
+    const rptAfter = await handlers.get('dsh-tavern-autoproof/report')({ gameId: 'g-vs', turn: 2 })
+    assert.ok(rptAfter)
+    turns.set('g-vs:3', { gameId: 'g-vs', turn: 3, text: cleanBody, textVersion: 'v3' })
+    const proof3 = await handlers.get('dsh-tavern-autoproof/proof')({ gameId: 'g-vs', turn: 3 })
+    assert.equal(proof3.features.verbalizedSamplingAutoPaused, true)
+    assert.equal(proof3.features.verbalizedSamplingGenInjected, false)
+    assert.ok((proof3.features.thermostatReceipt?.injectedItems || []).some((it) => String(it.tag || '').includes('已自動熔斷')))
+
+    // 4d. 確認合法自舉錨點可由 clear-golden-anchors RPC 清空並落盤
+    await new Promise((r) => setTimeout(r, 10))
+    assert.ok(proof3.features.goldenAnchorsCount >= 1, `expected harvested golden anchor, got count=${proof3.features.goldenAnchorsCount}, conc=${proof3.features.concentration?.score}, segs=${proof3.targetSegments}`)
+    assert.ok((savedPluginData.goldenAnchorsByGame?.['g-vs'] || []).length >= 1)
+    const cleared = await handlers.get('dsh-tavern-autoproof/clear-golden-anchors')({ gameId: 'g-vs' })
+    assert.equal(cleared.ok, true)
+    assert.ok(cleared.clearedCount >= 1)
+    assert.equal((savedPluginData.goldenAnchorsByGame?.['g-vs'] || []).length, 0)
+  } finally {
+    dispose()
+  }
+})

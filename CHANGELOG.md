@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.51.3
+
+### Fix & Guard：修復 Verbalized Sampling 外洩行含引號漏清、`self_golden` 防污染與自動熔斷（Fixes #2）
+- **統一 VS 取樣洩漏辨識與行內引號豁免清理 (`lib/local-rules.mjs`)**：
+  - 新增 `isVerbalizedSamplingLeakLine()`，以結構匹配涵蓋標準 VS 模板行、`<前綴>一下｜先想：…` 宿主前置壓縮行與雙路內聯變體（不寫死角色名，並保護引號開頭的正常台詞與一般敘事）。
+  - 解除 `scanAndCleanMetaLeakage()` Phase C 行內引號護欄對 VS 洩漏行的誤跳過（同步修復既有標準 `1) 直覺套路（p≈0.7…）` 含台詞引號時無法清除的問題），追蹤 `vsLeakDetectedCount` / `vsLeakRemovedCount` 並於清理首行時自動移除殘留空行。
+  - 將 `isVerbalizedSamplingLeakLine()` 同步接入 `stripNonNarrativeBlocks()` 與 `isNonNarrativeHeaderLine()`，修正開場分類、對白比例與角色在場追蹤污染。
+- **黃金段落自舉防污染與手動清空 (`lib/multi-turn-thermostat.mjs` / `index.mjs` / `client.js`)**：
+  - `isValidGoldenAnchorText()` 與 `buildPluginDataPayload()` 拒收並於落盤時自動過濾含 VS 洩漏行的歷史髒錨點，避免再被 `self_golden` 回餵。
+  - 新增 `dsh-tavern-autoproof/clear-golden-anchors` RPC，並於設定頁尾「恢復預設」旁新增「清空自舉範例」按鈕（不影響手動範例庫）。
+- **生成側退路與行為自適應熔斷 (`index.mjs` / `client.js`)**：
+  - `buildVerbalizedSamplingBlock()` 保留既有標題相容性，補上無獨立思考通道時直接跳過並寫正文的退路說明；更新 `verbalizedSampling` 設定幫助文案。
+  - `trackStyleHistory()` 記錄 `vsLeakDetected`；近 3 輪偵測到取樣外洩時於 `turnSection` 自動熔斷暫停 VS 注入（`verbalizedSamplingAutoPaused`），並於恆溫器回執、校對報告與 `proof.log` 明確標示。
+- **回歸測試 (`tests/autoproof.test.mjs`)**：
+  - 新增 Issue #2 專項回歸測試，覆蓋壓縮行／標準含引號模板清理、防誤殺、防污染、`apply(ctx)` 熔斷與 `clear-golden-anchors` RPC（77 項測試全數通過）。
+
 ## 1.51.2
 
 ### Fix：修復手機端校對報告與設定視窗橫向錯位排版

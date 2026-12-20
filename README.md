@@ -4,12 +4,12 @@
 
 # 澄文 · AutoProof — 敘事精修與去 AI 味引擎
 
-> **LucidProse · AutoProof (`v1.51.2`)** —— 專為 [DSH Tavern](https://github.com/flizzywine/dsh-tavern) 打造的中文互動小說／長篇角色扮演 **深度文風保鮮、純本地免費清理、雙軌決策路由、並行精修與可回溯校對插件**。
+> **LucidProse · AutoProof (`v1.51.3`)** —— 專為 [DSH Tavern](https://github.com/flizzywine/dsh-tavern) 打造的中文互動小說／長篇角色扮演 **深度文風保鮮、純本地免費清理、雙軌決策路由、並行精修與可回溯校對插件**。
 
-[![Version](https://img.shields.io/badge/version-v1.51.2-10b981)](#安裝與快速上手)
+[![Version](https://img.shields.io/badge/version-v1.51.3-10b981)](#安裝與快速上手)
 [![Platform](https://img.shields.io/badge/host-DSH%20Tavern-38bdf8)](#安裝與快速上手)
 [![Zero Deps](https://img.shields.io/badge/dependencies-zero-6ee7b7)](#本地開發技術文件與致謝)
-[![Tests](https://img.shields.io/badge/tests-76%20passed-10b981)](#本地開發技術文件與致謝)
+[![Tests](https://img.shields.io/badge/tests-77%20passed-10b981)](#本地開發技術文件與致謝)
 
 > **語言切換**：繁體中文（當前） ｜ [**简体中文**](README.zh-CN.md)
 
@@ -21,7 +21,7 @@
 
 **澄文 · AutoProof** 遵守四個原則：**最小干預、留住角色靈魂、本地免費優先、改後隨時可退**。在不改動劇情因果與人物關係的前提下，把文字拉回乾淨、自然、有呼吸感的人類敘事。
 
-> **老用戶零痛升級**：更新至 **v1.51.2** 後，原本設定好的**正面文風卡、寫作範例、多角色語氣設定、專名鎖、白名單與歷史校對紀錄**都會完整保留，直接重載或重啟酒館即可使用。
+> **老用戶零痛升級**：更新至 **v1.51.3** 後，原本設定好的**正面文風卡、寫作範例、多角色語氣設定、專名鎖、白名單與歷史校對紀錄**都會完整保留，直接重載或重啟酒館即可使用。
 
 ---
 
