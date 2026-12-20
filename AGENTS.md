@@ -1,6 +1,6 @@
 # AGENTS.md — `dsh-tavern-autoproof` Technical & AI Reference
 
-This document contains the engineering architecture, pipeline stages, scheduler/thermostat algorithms, guardrails, module map, config keys, and diagnostic commands for **LucidProse · AutoProof (`dsh-tavern-autoproof`, v1.51.0)**, intended for AI agents and maintainers.
+This document contains the engineering architecture, pipeline stages, scheduler/thermostat algorithms, guardrails, module map, config keys, and diagnostic commands for **LucidProse · AutoProof (`dsh-tavern-autoproof`, v1.51.1)**, intended for AI agents and maintainers.
 
 For end-user installation and plain-language usage, see [README.md](./README.md) (繁體中文), [README.zh-CN.md](./README.zh-CN.md) (简体中文), or [CHANGELOG.md](./CHANGELOG.md).
 
@@ -78,7 +78,7 @@ flowchart LR
 
 ## 5. Verification, Logs & Research References
 
-Run syntax checks, the 74-test suite (`tests/autoproof.test.mjs` + `tests/tier2-speed.test.mjs`), and the 4-profile × 8-scenario Tier 2 benchmark from `dsh-tavern-autoproof-repo/`:
+Run syntax checks, the 76-test suite (`tests/autoproof.test.mjs` + `tests/tier2-speed.test.mjs`), and the 4-profile × 8-scenario Tier 2 benchmark from `dsh-tavern-autoproof-repo/`:
 
 ```bash
 node --check index.mjs client.js lib/local-rules.mjs lib/multi-turn-thermostat.mjs lib/llm-client.mjs lib/tier2-scheduler.mjs lib/decision-judge.mjs

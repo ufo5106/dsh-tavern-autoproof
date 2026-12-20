@@ -5894,3 +5894,265 @@ test('決策模型軟放行 skipReason 不被覆蓋，且後台逾時仍記錄�
 
   dispose()
 })
+
+test('決策模型 noul 多格式相容、解析失敗顯性報錯、test-decision 校驗與 Tier 2 主動警示注入', async () => {
+  const { judgePostTurnFlavor, judgeRewriteFidelity } = await import('../lib/decision-judge.mjs')
+  const baseCfg = {
+    decisionSource: 'custom',
+    decisionProvider: 'openai-compatible',
+    decisionBaseUrl: 'https://nano-gpt.com/api/v1',
+    decisionModel: 'perplexity-ai/pplx-decider-v1.3',
+  }
+  const secretRec = { mode: 'stored', value: 'sk-test-noul' }
+  const sampleText = '這是一段足夠長度的中文測試小說正文，裡面包含角色的對話與心理描寫，用來驗證決策模型 noul 解析。'
+
+  // 1a. { noul: 0.xx }（Decisions API / NanoGPT pplx-decider 常見結構）
+  const rNoul = await judgePostTurnFlavor({
+    cfg: baseCfg,
+    secretRecord: secretRec,
+    turnText: sampleText,
+    fetchImpl: async () => ({
+      ok: true,
+      async json() {
+        return { answers: { hidden_ai_smell: { noul: 0.82 }, voice_ooc: { noul: 0.71 } } }
+      },
+    }),
+  })
+  assert.equal(rNoul.ok, true)
+  assert.equal(rNoul.hiddenAiProb, 0.82)
+  assert.equal(rNoul.voiceOocProb, 0.71)
+  assert.equal(rNoul.vetoCleanBypass, true)
+  assert.equal(rNoul.tier2Steer, true)
+
+  // 1b. probabilities.yes + answer/confidence
+  const rProbMap = await judgePostTurnFlavor({
+    cfg: baseCfg,
+    secretRecord: secretRec,
+    turnText: sampleText,
+    fetchImpl: async () => ({
+      ok: true,
+      async json() {
+        return {
+          answers: {
+            hidden_ai_smell: { probabilities: { yes: 0.78, no: 0.22 } },
+            voice_ooc: { answer: 'no', confidence: 0.9 },
+          },
+        }
+      },
+    }),
+  })
+  assert.equal(rProbMap.ok, true)
+  assert.equal(rProbMap.hiddenAiProb, 0.78)
+  assert.equal(rProbMap.voiceOocProb, 0.1)
+
+  // 1c. 裸數值與 { boolean: true }
+  const rPrim = await judgePostTurnFlavor({
+    cfg: baseCfg,
+    secretRecord: secretRec,
+    turnText: sampleText,
+    fetchImpl: async () => ({
+      ok: true,
+      async json() {
+        return { answers: { hidden_ai_smell: 0.68, voice_ooc: { boolean: true } } }
+      },
+    }),
+  })
+  assert.equal(rPrim.ok, true)
+  assert.equal(rPrim.hiddenAiProb, 0.68)
+  assert.equal(rPrim.voiceOocProb, 1)
+
+  // 1d. 無法解析的格式：不可靜默補 0，必須回傳 ok: false 與鍵名摘要
+  const rBadPost = await judgePostTurnFlavor({
+    cfg: baseCfg,
+    secretRecord: secretRec,
+    turnText: sampleText,
+    fetchImpl: async () => ({
+      ok: true,
+      async json() {
+        return { answers: { hidden_ai_smell: { weird_key: 'foo' } } }
+      },
+    }),
+  })
+  assert.equal(rBadPost.ok, false)
+  assert.ok(rBadPost.error.includes('weird_key'), `錯誤訊息應附結構鍵名：${rBadPost.error}`)
+
+  const rBadFid = await judgeRewriteFidelity({
+    cfg: baseCfg,
+    secretRecord: secretRec,
+    original: '他冷笑一聲把信推了回去。',
+    rewritten: '他微笑著把信雙手奉還。',
+    fetchImpl: async () => ({
+      ok: true,
+      async json() {
+        return { answers: { meaning_drifted: { unexpected: 'bar' } } }
+      },
+    }),
+  })
+  assert.equal(rBadFid.ok, false)
+  assert.ok(rBadFid.error.includes('unexpected'))
+
+  // 2. E2E：高 noul 機率注入 Tier 2 警示 + test-decision 拒絕無法解析的 ping
+  const handlers = new Map()
+  const capturedSystems = []
+  let mockPingBad = true
+  const origFetch = globalThis.fetch
+  globalThis.fetch = async () => ({
+    ok: true,
+    async json() {
+      return mockPingBad
+        ? { answers: { ping: { weird_ping_key: 'ok' } } }
+        : { answers: { ping: { noul: 0.91 } } }
+    },
+  })
+  try {
+    const dispose = apply({
+      _disableLog: true,
+      llm: {
+        async prepareCall() {
+          return {
+            config: {},
+            async *stream(req) {
+              capturedSystems.push(String(req?.system || ''))
+              yield { type: 'text-delta', text: '林清遠瞥了一眼窗外的雨，把信扣回桌面。「隨你。」' }
+            },
+          }
+        },
+      },
+      tavern: {
+        apiVersion: 11,
+        capabilities: { decisionJudge: true },
+        async decisionJudgeStatus() { return { available: true, provider: 'host-mock', model: 'pplx-decider-v1.3', capabilities: { choice: true, noul: true } } },
+        async judgeDecision({ questions }) {
+          const answers = {}
+          for (const q of questions) {
+            if (q.id === 'hidden_ai_smell') answers.hidden_ai_smell = { noul: 0.84 }
+            if (q.id === 'voice_ooc') answers.voice_ooc = { noul: 0.72 }
+            if (q.id === 'meaning_drifted') answers.meaning_drifted = { noul: 0.12 }
+          }
+          return { provider: 'host-mock', model: 'pplx-decider-v1.3', answers }
+        },
+        gameSettings() {},
+        turnSection() {},
+        onTurnSettled() {},
+        onTimelineChanged() {},
+        onGameRemoved() {},
+        handle(name, fn) { handlers.set(name, fn) },
+        async backgroundModel() { return { provider: 'mock', model: 'glm-5.3-flash' } },
+        async getGameSettings() {
+          return {
+            enabled: true,
+            script: 'trad',
+            tier2: true,
+            mode: 'aggressive',
+            decisionMode: 'post_only',
+            decisionSource: 'host',
+          }
+        },
+        async getCard() { return { name: 'noul 測試卡', description: '繁體。' } },
+        async getTurnState() { return { turn: 1 } },
+        async getTurn() { return { turn: 1, textVersion: 'v1', rawText: '林清遠不是不想回答，而是早已算清楚了這一切，他把信推回桌上。「隨你便。」' } },
+        async editTurn({ text }) { return { textVersion: 'v2', text } },
+        async readTurnData() { return null },
+        async saveTurnData() {},
+      },
+    })
+
+    // test-decision：無法解析 ping 機率 -> ok: false
+    await handlers.get('dsh-tavern-autoproof/set-decision-key')({ provider: 'openai-compatible', value: 'sk-test-ping' })
+    const badPing = await handlers.get('dsh-tavern-autoproof/test-decision')({ gameId: 'g-noul', config: { decisionSource: 'custom' } })
+    assert.equal(badPing.ok, false)
+    assert.ok(badPing.error.includes('weird_ping_key'))
+    mockPingBad = false
+    const goodPing = await handlers.get('dsh-tavern-autoproof/test-decision')({ gameId: 'g-noul', config: { decisionSource: 'custom' } })
+    assert.equal(goodPing.ok, true)
+    assert.equal(goodPing.probability, 0.91)
+
+    // E2E：高 noul AI 味／OOC 觸發 tier2Steered 並將警示注入 system prompt
+    const rpt = await handlers.get('dsh-tavern-autoproof/proof')({ gameId: 'g-noul', turn: 1 })
+    assert.equal(rpt.features.decisionJudge.ok, true)
+    assert.equal(rpt.features.decisionJudge.hiddenAiProb, 0.84)
+    assert.equal(rpt.features.decisionJudge.voiceOocProb, 0.72)
+    assert.equal(rpt.features.decisionJudge.tier2Steered, true)
+    assert.ok(
+      capturedSystems.some((s) => s.includes('【決策模型本輪品質警示】') && s.includes('84%') && s.includes('72%')),
+      '高 AI 味／OOC 警示應注入 Tier 2 system prompt'
+    )
+    dispose()
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
+
+test('決策模型 API Key 經 prunePluginDataToBudget 與重啟後完整保留（永不遺失且不洩漏明文）', async () => {
+  const { prunePluginDataToBudget } = __test
+  // 1. 單元檢查：一般與吃緊預算裁剪冷資料時，decisionSecrets 絕不得被剔除
+  const rawPayload = {
+    styleHistory: { 'cold-game': Array.from({ length: 12 }, (_, i) => ({ turn: i + 1, keys: ['x'.repeat(80)] })) },
+    goldenAnchorsByGame: { 'cold-game': [{ turn: 1, text: '範例段落'.repeat(30) }] },
+    globalSettings: null,
+    globalHostBaseline: null,
+    settingsByGame: {},
+    hostBaselineByGame: {},
+    settingsByCard: {},
+    decisionSecrets: { 'openai-compatible': { mode: 'stored', value: 'sk-persist-check-123' } },
+  }
+  const normalPruned = prunePluginDataToBudget(rawPayload, 65536, { activeGameId: 'cur-game' })
+  assert.deepEqual(normalPruned.data.decisionSecrets, rawPayload.decisionSecrets)
+  const tightPruned = prunePluginDataToBudget(rawPayload, 512, { activeGameId: 'cur-game' })
+  assert.deepEqual(tightPruned.data.decisionSecrets, rawPayload.decisionSecrets)
+
+  // 2. 端對端重啟模擬：apply #1 儲存 -> dispose -> apply #2 讀回 -> get-settings & test-decision 皆有效
+  let persistedBox = null
+  const origFetch = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    const auth = init?.headers?.Authorization || ''
+    assert.equal(auth, 'Bearer sk-restart-persist-999')
+    return {
+      ok: true,
+      async json() {
+        return { answers: { ping: { noul: 0.94 } } }
+      },
+    }
+  }
+  try {
+    const makeTavern = (handlers) => ({
+      apiVersion: 11,
+      capabilities: { decisionJudge: false },
+      gameSettings() {},
+      turnSection() {},
+      onTurnSettled() {},
+      onTimelineChanged() {},
+      onGameRemoved() {},
+      handle(name, fn) { handlers.set(name, fn) },
+      async readPluginData() { return persistedBox ? structuredClone(persistedBox) : null },
+      async savePluginData(payload) { persistedBox = structuredClone(payload) },
+      async getGameSettings() { return { enabled: true, decisionSource: 'custom' } },
+      async getCard() { return { name: '金鑰持久化卡', description: '繁體。' } },
+    })
+
+    const h1 = new Map()
+    const d1 = apply({ _disableLog: true, tavern: makeTavern(h1) })
+    const saved = await h1.get('dsh-tavern-autoproof/set-decision-key')({
+      provider: 'openai-compatible',
+      value: 'sk-restart-persist-999',
+    })
+    assert.equal(saved.ok, true)
+    assert.equal(saved.keyStatus.configured, true)
+    assert.equal(persistedBox?.data?.decisionSecrets?.['openai-compatible']?.value, 'sk-restart-persist-999')
+    d1()
+
+    const h2 = new Map()
+    const d2 = apply({ _disableLog: true, tavern: makeTavern(h2) })
+    const gs = await h2.get('dsh-tavern-autoproof/get-settings')({ gameId: 'g-restart' })
+    assert.equal(gs.decisionKeyStatus['openai-compatible'].configured, true)
+    assert.equal(gs.decisionKeyStatus['openai-compatible'].source, 'stored')
+    assert.ok(!JSON.stringify(gs).includes('sk-restart-persist-999'), '重啟後 get-settings 不可洩漏明文 API Key')
+    const td = await h2.get('dsh-tavern-autoproof/test-decision')({ gameId: 'g-restart', config: { decisionSource: 'custom' } })
+    assert.equal(td.ok, true)
+    assert.equal(td.source, 'custom')
+    assert.equal(td.probability, 0.94)
+    d2()
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})

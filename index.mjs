@@ -1851,6 +1851,9 @@ export function buildRewriteSystem(toScript = 'trad', styleGuide = '', aesthetic
       '【本輪帳本腔冷卻】嚴禁在改寫結果中保留或引入「算帳／拖帳／還帳／兩清／扯平／籌碼／止損」等交易算帳說法。'
     )
   }
+  if (options?.decisionHint) {
+    parts.push('', '【決策模型本輪品質警示】', String(options.decisionHint))
+  }
   if (styleGuide) {
     parts.push('', '【本卡文風基準（優先參照）】', styleGuide)
   }
@@ -2414,6 +2417,7 @@ export function apply(ctx) {
           && rawSaved.settingsByGame === undefined
           && rawSaved.settingsByCard === undefined
           && rawSaved.globalSettings === undefined
+          && rawSaved.decisionSecrets === undefined
         )
           ? rawSaved.data
           : rawSaved
@@ -4040,6 +4044,7 @@ export function apply(ctx) {
               error: '',
               vetoBypass: false,
               softSkip: false,
+              tier2Steered: false,
               fidelityEnabled: cfg.decisionMode !== 'off' && cfg.decisionMode !== 'pre_only' && cfg.decisionFidelityGuard !== false,
               fidelityChecked: 0,
               fidelityPassed: 0,
@@ -4283,11 +4288,24 @@ export function apply(ctx) {
               const systemProtectedEnglish = activeProtectedEnglish.length > 0
                 ? activeProtectedEnglish
                 : protectedEnglish.slice(0, 24)
+              let decisionTier2Hint = ''
+              if (decisionPostInfo?.ok && (decisionPostInfo.tier2Steer || decisionPostInfo.hiddenAiProb >= 0.65 || decisionPostInfo.voiceOocProb >= 0.65)) {
+                const steerParts = []
+                if (decisionPostInfo.hiddenAiProb >= 0.65) {
+                  steerParts.push(`隱性 AI 味機率達 ${Math.round(decisionPostInfo.hiddenAiProb * 100)}%（請加重清除翻譯腔、公式化總結、籌碼算帳與抽象套話）`)
+                }
+                if (decisionPostInfo.voiceOocProb >= 0.65) {
+                  steerParts.push(`對白 OOC 機率達 ${Math.round(decisionPostInfo.voiceOocProb * 100)}%（請將說教／客服／千人一腔對白改回符合角色個性的自然短口語）`)
+                }
+                decisionTier2Hint = steerParts.join('；')
+                ensureDecisionJudgeFeature().tier2Steered = true
+              }
               const sysOpts = {
                 englishPolicy,
                 protectedEnglish: systemProtectedEnglish,
                 cooldownWords,
                 motifCooldown,
+                decisionHint: decisionTier2Hint,
               }
               const protectedSpeakers = [...new Set([
                 ...voiceProfiles.flatMap((vp) => [vp.name, ...(vp.aliases || [])]),
@@ -5546,6 +5564,7 @@ export function apply(ctx) {
           decisionPostError: report.features?.decisionJudge?.error || '',
           decisionVetoBypass: Boolean(report.features?.decisionJudge?.vetoBypass),
           decisionSoftSkip: Boolean(report.features?.decisionJudge?.softSkip),
+          decisionTier2Steered: Boolean(report.features?.decisionJudge?.tier2Steered),
           decisionFidelityChecked: report.features?.decisionJudge?.fidelityChecked || 0,
           decisionFidelityRejected: report.features?.decisionJudge?.fidelityRejected || 0,
           decisionFidelityErrors: report.features?.decisionJudge?.fidelityErrors || 0,
@@ -5992,16 +6011,22 @@ export function apply(ctx) {
       ],
       timeoutMs: Math.max(1500, Number(testCfg.decisionTimeoutMs) || 3500),
     })
-    emitLog({ evt: 'test-decision', gameId, ok: res.ok, source: res.source, provider: res.provider || prov, model: res.model || testCfg.decisionModel || meta.defaultModel, ms: res.ms || 0, error: res.error || '' })
+    const pingProb = res.answers?.ping?.probability
+    const pingValid = !res.ok || Number.isFinite(pingProb)
+    const finalOk = Boolean(res.ok && pingValid)
+    const finalErr = res.ok && !pingValid
+      ? `端點已回應但無法解析 noul 機率（${res.rawShapeHint || '未知結構'}）`
+      : (res.error || '')
+    emitLog({ evt: 'test-decision', gameId, ok: finalOk, source: res.source, provider: res.provider || prov, model: res.model || testCfg.decisionModel || meta.defaultModel, ms: res.ms || 0, pingProb: Number.isFinite(pingProb) ? pingProb : null, error: finalErr })
     return {
-      ok: res.ok,
+      ok: finalOk,
       source: res.source,
       provider: res.provider || prov,
       model: res.model || testCfg.decisionModel || meta.defaultModel,
       endpoint: res.endpoint || endpoint,
       ms: res.ms || 0,
-      probability: res.answers?.ping?.probability ?? null,
-      error: res.error || '',
+      probability: Number.isFinite(pingProb) ? pingProb : null,
+      error: finalErr,
     }
   }))
 

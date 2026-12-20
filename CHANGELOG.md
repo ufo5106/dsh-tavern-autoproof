@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.51.1
+
+### Fix & Enhance：修復決策模型 API Key 重啟遺失、`noul` 機率解析假 `0%` 與積極模式 Tier 2 主動介入
+- **API Key 持久化修復 (`lib/local-rules.mjs` / `index.mjs`)**：
+  - 修復 `prunePluginDataToBudget()` 重建儲存物件時未複製 `decisionSecrets` 導致每次落盤靜默丟棄 API Key、重啟／重載插件後需重填的問題；`decisionSecrets` 絕不參與容量裁剪淘汰。
+  - `ensureStyleHistoryLoaded()` 解包判斷補上 `rawSaved.decisionSecrets === undefined`，防止僅含金鑰欄位時誤解包。
+- **`noul` 多格式機率解析與顯性報錯 (`lib/decision-judge.mjs` / `index.mjs`)**：
+  - 擴充 `normalizeAnswerEntry()` 支援 `noul`（數值／布林／巢狀物件）、`probabilities`/`probs`/`distribution`/`scores`（`yes`/`no`/`true`/`false` 機率表）、`answer + confidence`、`boolean`/`matched`、巢狀 `result` 以及 `output`/`data` 容器，`choice` 缺省時自動從機率表取最高項。
+  - 移除 `?? 0` 靜默兜底：後台門控、保真裁判與 `test-decision` 解析不到有效機率時直接回報 `ok: false` 並附純鍵名結構摘要（不含正文或金鑰）。
+- **積極模式 Tier 2 主動警示注入 (`index.mjs` / `client.js`)**：
+  - 後台判出高「隱性 AI 味」（`>= 65%`）或高「對白 OOC」（`>= 65%`）時，自動將 `【決策模型本輪品質警示】` 注入 Tier 2 system prompt（`tier2Steered`），並在報告頁 Hero 膠囊與第 ② 欄顯示「決策加強修稿／已注入 Tier 2 加強警示」；`vetoCleanBypass` 放寬為 `hiddenAiProb >= 0.65 || voiceOocProb >= 0.70`。
+- **測試補齊 (`tests/autoproof.test.mjs`)**：
+  - 新增 `noul` 多格式解析／未知格式顯性報錯／`test-decision` 校驗／Tier 2 主動警示注入與 `prunePluginDataToBudget`＋重啟持久化 E2E 測試（共 76 項全過）。
+
 ## 1.51.0
 
 ### Major Feature：深度文風萃取引擎（8 場景範本池 ＋ 10–20 核心角色台詞基因）與雙軌輕量決策模型 ＋ 報告視覺診斷

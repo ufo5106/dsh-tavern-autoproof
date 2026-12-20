@@ -4768,6 +4768,7 @@ window.__ModuleLoader__.load({
         if (heroDj?.softSkip) pills.push('決策軟放行省流')
         else if (heroDj?.vetoBypass) pills.push('決策否決免審')
         else if ((heroDj?.fidelityRejected || 0) > 0) pills.push(`決策攔截偏移 ${heroDj.fidelityRejected}段`)
+        else if (heroDj?.tier2Steered) pills.push('決策加強修稿')
         else if (heroDr?.ok || heroDj?.ok || (heroDj?.fidelityChecked || 0) > 0) pills.push('決策模型已介入')
         else if (heroDr?.attempted || heroDj?.attempted) pills.push('決策回退本地')
         if (report.reverted) pills.push('已還原鎖定')
@@ -4971,7 +4972,9 @@ window.__ModuleLoader__.load({
           ? '否決連勝免審，強制送校'
           : dj?.softSkip
             ? '判定潔淨，軟放行省 Token'
-            : '維持正常分流'
+            : dj?.tier2Steered
+              ? '已注入 Tier 2 加強警示'
+              : '維持正常分流'
         const postBody = dj?.ok
           ? [
               renderMeter('隱性 AI 味', dj.hiddenAiProb),
