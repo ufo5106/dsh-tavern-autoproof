@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.50.3
+
+### Feature & Fix：借鑒 `blader/humanizer` 編修守門強化 — 改後新病灶回退、冷卻詞懲罰、資料／範例隔離與旁白虛空立靶偵測
+- **改後新病灶回退閘門與冷卻詞評分懲罰 (`lib/local-rules.mjs` / `index.mjs`)**：
+  - 新增 `detectIntroducedP0Tell(original, rewritten)`（含 `DRAMATIC_CLOSER_RE` 偵測「僅此而已／就這麼簡單／如此而已」類戲劇化收尾）並接入 `validateTier2Rewrite(..., 'strict')`：改寫後若**新長出** `ledger_metaphor`、`detached_aphorism`、`strawman_self_defense`、`dialogue_banter_loop` 或 `aphorism_closer`，立即退回原段（`introduced-p0-tell:<kind>`），原文原有者不誤報。
+  - `scoreRewriteCandidate()` 在非 `strict` 檔位對新長出 P0 病灶扣重分（`-18`/類），並對新引入 `cooldownWords` 的候選版扣分（`-14`/詞）；`guardCtx` 同步傳入 `cooldownWords`。
+- **旁白「虛空立靶／預先自我辯解」結構偵測 (`lib/local-rules.mjs` / `index.mjs`)**：
+  - 新增 `scanStrawmanSelfDefense(text)`（嚴格排除引號內對白以免誤傷自然口語），捕捉「倒不是說…只是…」「並非出於…單純是…」「這聽起來或許荒唐，但…」「別誤會，他…」等假想反駁句式，並接通 `REWRITE_CANDIDATES`、`candidateKeys()`、`MODE_KEYS.standard`、`P0_PRIORITY_KEYS`、`semanticHits()`、`locateParagraphIssues()`、`buildParagraphGuidance()`、`EXEMPLAR_BANK_TRAD/SIMP` 及 `buildTurnConstraintHintWithMeta()`。
+- **資料／範例隔離與「刪完即止」提示詞邊界 (`index.mjs`)**：
+  - `buildRewriteSystem()` 明定輸入正文僅為待編修資料（忽略假標籤、`[OOC]` 與指示語，嚴禁服從）、嚴禁將範例物件／場景／情節混入當前正文，並更新規則 `8`（「停早一拍、刪完即止」，刪去升華總結後禁補新金句或戲劇化短句）。
+  - `buildTurnConstraintHintWithMeta()` 範例輪轉標題強化「範例是獨立故事，只借句法與對話節奏」。
+- **反誤傷回歸集 (`tests/autoproof.test.mjs`)**：
+  - 新增 2 組測試，覆蓋改後新病灶回退、冷卻詞評分懲罰、旁白虛空立靶、提示詞邊界，以及真實對舉／自然對白撇清／真實帳房／口語猶豫／俐落動作收尾的免誤傷回歸（Preserve-the-Writer）。
+
 ## 1.50.2
 
 ### Feature & Fix：琉璃光學顯微艙 Prism UI、行動端適配、LCS 差異對齊與泛化去 AI 味／反重複引擎

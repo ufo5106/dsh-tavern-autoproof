@@ -1,7 +1,7 @@
 {
   "name": "dsh-tavern-autoproof",
-  "version": "1.50.2",
-  "description": "澄文-AutoProof-自適應敘事精修與去AI味引擎（v1.50.2：琉璃光學顯微艙 Prism UI、繁簡與亮暗切換、行動端適配與 .apf-* 樣式隔離、LCS 差異對齊、泛化防算帳／跨輪高頻詞與抖機靈對白壓制引擎）",
+  "version": "1.50.3",
+  "description": "澄文-AutoProof-自適應敘事精修與去AI味引擎（v1.50.3：借鑒 Humanizer 編修守門強化 — 改後新病灶回退閘門、冷卻詞評分懲罰、資料／範例隔離、旁白虛空立靶偵測與反誤傷回歸集）",
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.mjs"

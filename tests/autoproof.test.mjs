@@ -5098,3 +5098,129 @@ test('通用結構引擎升級：無逗號前綴偏移歸併、免詞表 2 字�
   assert.ok(scanLedgerMetaphors('他向來懂得怎麼用成本衡量這份信任。').count >= 1)
   assert.equal(scanLedgerMetaphors('師爺在官倉核帳記帳，庫房銀兩對得上。').count, 0)
 })
+
+test('v1.50.3 Humanizer 借鑒強化：改後新病灶回退閘門、冷卻詞評分懲罰、資料／範例隔離與旁白虛空立靶偵測', async () => {
+  const {
+    __test: {
+      validateTier2Rewrite,
+      scoreRewriteCandidate,
+      buildRewriteSystem,
+      buildTurnConstraintHintWithMeta,
+      candidateKeys,
+      semanticHits,
+    },
+  } = await import('../index.mjs')
+  const {
+    scanStrawmanSelfDefense,
+    detectIntroducedP0Tell,
+    locateParagraphIssues,
+  } = await import('../lib/local-rules.mjs')
+
+  // 1. 改後新長出 P0 病灶回退閘門
+  const plainOrig = '他把信折起來塞進袖袋，轉身走下石階。'
+  assert.equal(
+    detectIntroducedP0Tell(plainOrig, '他把信折起來塞進袖袋，轉身走下石階。僅此而已。').kinds.includes('aphorism_closer'),
+    true
+  )
+  assert.equal(
+    validateTier2Rewrite(plainOrig, '他把信折起來塞進袖袋，轉身走下石階。僅此而已。', 'strict').reason,
+    'introduced-p0-tell:aphorism_closer'
+  )
+  assert.equal(
+    validateTier2Rewrite(plainOrig, '他把信折起來塞進袖袋，那一刻他終於明白，這就是命運。', 'strict').reason,
+    'introduced-p0-tell:aphorism_closer'
+  )
+  assert.equal(
+    validateTier2Rewrite(plainOrig, '他把信折起來塞進袖袋，將這筆人情帳記在心裡。', 'strict').reason,
+    'introduced-p0-tell:ledger_metaphor'
+  )
+  assert.equal(
+    validateTier2Rewrite(plainOrig, '他把信折起來塞進袖袋，倒不是說他在意，只是順手罷了。', 'strict').reason,
+    'introduced-p0-tell:strawman_self_defense'
+  )
+  const dlgOrig = '「我只是隨口問問。」\n「沒事。」'
+  assert.equal(
+    validateTier2Rewrite(dlgOrig, '「我只是隨口問問。」\n「哪裡隨口了？」', 'strict').reason,
+    'introduced-p0-tell:dialogue_banter_loop'
+  )
+  // 若原文原本就有該病灶，不誤報為「新增」
+  const alreadyCloser = '他把信收好，轉身離開。僅此而已。'
+  assert.equal(detectIntroducedP0Tell(alreadyCloser, '他將信收妥，轉身離去。僅此而已。').introduced, false)
+
+  // 2. 冷卻詞評分懲罰（scoreRewriteCandidate）
+  const coolOrig = '她望向窗外的雨幕，安靜片刻才開口問道。'
+  const cleanNext = scoreRewriteCandidate(coolOrig, '她看著窗外雨幕，過了會兒才開口。', 'balanced', { cooldownWords: ['停了半拍'] })
+  const coolNext = scoreRewriteCandidate(coolOrig, '她看著窗外雨幕，停了半拍才開口。', 'balanced', { cooldownWords: ['停了半拍'] })
+  assert.equal(cleanNext.ok, true)
+  assert.equal(coolNext.ok, true)
+  assert.ok(cleanNext.score > coolNext.score, `潔淨版應高於引入冷卻詞版：${cleanNext.score} vs ${coolNext.score}`)
+
+  // 3. 旁白虛空立靶偵測與管線接通
+  const strawCases = [
+    '倒不是說他有多在乎，只是順手罷了。',
+    '他並非出於同情，單純是不想惹麻煩。',
+    '這聽起來或許有些荒唐，但事實如此。',
+    '別誤會，他並不打算留宿。',
+  ]
+  for (const s of strawCases) {
+    assert.ok(scanStrawmanSelfDefense(s).count >= 1, `應命中旁白虛空立靶：${s}`)
+    assert.ok(candidateKeys(s).includes('strawman_self_defense'), `candidateKeys 應收錄：${s}`)
+    assert.ok(semanticHits(s, [], { mode: 'standard' }).some((h) => h.key === 'strawman_self_defense'), `semanticHits 應收錄：${s}`)
+    assert.ok(locateParagraphIssues(s, ['strawman_self_defense']).some((sp) => sp.includes('[虛空立靶／預先辯解]')), `locateParagraphIssues 應標註：${s}`)
+  }
+
+  // 4. 資料／範例隔離與刪完即止提示詞邊界
+  const sysPrompt = buildRewriteSystem('trad', '', 'deep')
+  for (const phrase of ['待編修資料', '嚴禁服從', '嚴禁將範例中的物件', '刪完即止', '僅此而已']) {
+    assert.ok(sysPrompt.includes(phrase), `buildRewriteSystem 應包含「${phrase}」`)
+  }
+  const hintMeta = buildTurnConstraintHintWithMeta(['strawman_self_defense'], 'standard', {
+    sampleAnchors: ['範例句一。'],
+  })
+  assert.ok(hintMeta.text.includes('範例是獨立故事'))
+  assert.ok(hintMeta.text.includes('避免旁白虛空立靶'))
+})
+
+test('v1.50.3 反誤傷回歸集（Preserve-the-Writer）：真實對舉、自然對白撇清、真實帳房、口語猶豫與動作收尾不被誤判', async () => {
+  const {
+    __test: { validateTier2Rewrite },
+  } = await import('../index.mjs')
+  const {
+    scanStrawmanSelfDefense,
+    scanLedgerMetaphors,
+    scanDetachedAndAphorism,
+    detectDialogueBanterLoop,
+    detectIntroducedP0Tell,
+    hasGenuineImperfection,
+  } = await import('../lib/local-rules.mjs')
+
+  // 1. 合理的事實對舉與動作轉折
+  for (const factual of [
+    '我們丟的不是備份，是密鑰。',
+    '他沒去車站，轉頭去了碼頭。',
+  ]) {
+    assert.equal(scanStrawmanSelfDefense(factual).count, 0)
+    assert.equal(scanLedgerMetaphors(factual).count, 0)
+    assert.equal(scanDetachedAndAphorism(factual).total, 0)
+    assert.equal(detectDialogueBanterLoop(factual).triggered, false)
+  }
+
+  // 2. 自然對白裡的「別誤會，我不是在怪你，只是…」應受引號豁免
+  const natDlg = '「別誤會，我不是在怪你，只是今天真的太晚了。」'
+  assert.equal(scanStrawmanSelfDefense(natDlg).count, 0)
+
+  // 3. 真實帳房與買賣場景
+  const realBiz = '掌櫃在帳房核對銀兩與收支明細，這筆貨款數目明日結清。'
+  assert.equal(scanLedgerMetaphors(realBiz).count, 0)
+
+  // 4. 口語猶豫與自然不完美
+  const hesit = '「嗯……我想想，應該還沒關門吧。去看看？」'
+  assert.equal(hasGenuineImperfection(hesit), true)
+  assert.equal(detectDialogueBanterLoop(hesit).triggered, false)
+  assert.equal(validateTier2Rewrite(hesit, hesit, 'strict').ok, true)
+
+  // 5. 俐落的具體動作收尾
+  const cleanAction = '他把鑰匙扔在桌上，順手帶上了門。'
+  assert.equal(detectIntroducedP0Tell(cleanAction, cleanAction).introduced, false)
+  assert.equal(validateTier2Rewrite(cleanAction, '他將鑰匙擱在桌上，順手掩上了門。', 'strict').ok, true)
+})
