@@ -46,6 +46,7 @@ import {
   rankFrequentDialogueCharacters,
   formatFrequentCharactersForPrompt,
   analyzeDialogueAiFlavor,
+  detectDialogueBanterLoop,
   findTrueDialogueSandwiches,
   CONFUSABLE_CHARS,
   calcBigramJaccard,
@@ -110,6 +111,7 @@ import {
   extractTurnStylometry,
   computeStyleDriftVector,
   extractTurnBurstPhrases,
+  extractTurn2CharTics,
   computeCrossTurnBurstCooldown,
   extractHabitMirrorSnippets,
   evaluateInterventionEfficacy,
@@ -979,7 +981,7 @@ export function buildSegmentDiffs(beforeRaw, afterRaw, reasonsMap = null) {
     return diffs
   }
 
-  // 當清理孤立元資料洩漏行導致總行數減少時，前後綴對齊剩餘段落
+  // 當增刪換行導致總行數變動時，先做前後綴裁剪，再用 LCS 對齊避免中間未變行集體移位造成假 Diff
   let head = 0
   while (head < bLines.length && head < aLines.length && bLines[head] === aLines[head]) head++
   let bTail = bLines.length - 1
@@ -990,10 +992,94 @@ export function buildSegmentDiffs(beforeRaw, afterRaw, reasonsMap = null) {
   }
   const bMid = bLines.slice(head, bTail + 1)
   const aMid = aLines.slice(head, aTail + 1)
-  const maxMid = Math.max(bMid.length, aMid.length)
+  const m = bMid.length
+  const n = aMid.length
+
+  const collectReasons = (start, len) => {
+    if (!(reasonsMap instanceof Map)) return []
+    const out = []
+    const end = Math.max(start, start + Math.max(0, len - 1))
+    for (let li = start; li <= end; li++) {
+      const r = reasonsMap.get(li)
+      if (r && r.length) out.push(...r)
+    }
+    return [...new Set(out)]
+  }
+
+  if (m > 0 && n > 0 && m * n <= 40000) {
+    const stride = n + 1
+    const dp = new Int32Array((m + 1) * stride)
+    for (let i = m - 1; i >= 0; i--) {
+      const row = i * stride
+      const nextRow = (i + 1) * stride
+      const bLine = bMid[i]
+      for (let j = n - 1; j >= 0; j--) {
+        if (bLine === aMid[j]) {
+          dp[row + j] = dp[nextRow + j + 1] + 1
+        } else {
+          const down = dp[nextRow + j]
+          const right = dp[row + j + 1]
+          dp[row + j] = down >= right ? down : right
+        }
+      }
+    }
+    const matches = []
+    let i = 0
+    let j = 0
+    while (i < m && j < n) {
+      if (bMid[i] === aMid[j]) {
+        matches.push([i, j])
+        i++
+        j++
+      } else if (dp[(i + 1) * stride + j] >= dp[i * stride + j + 1]) {
+        i++
+      } else {
+        j++
+      }
+    }
+    matches.push([m, n])
+
+    let prevB = 0
+    let prevA = 0
+    for (const [bi, ai] of matches) {
+      const bSpan = bMid.slice(prevB, bi)
+      const aSpan = aMid.slice(prevA, ai)
+      if (bSpan.length === 1 && aSpan.length > 1) {
+        const segIdx = head + prevB
+        diffs.push({
+          index: segIdx,
+          before: bSpan[0],
+          after: aSpan.join('\n'),
+          reasons: collectReasons(segIdx, 1),
+        })
+        if (diffs.length >= 24) break
+      } else {
+        const spanMax = Math.max(bSpan.length, aSpan.length)
+        for (let k = 0; k < spanMax; k++) {
+          const before = k < bSpan.length ? bSpan[k] : ''
+          const after = k < aSpan.length ? aSpan[k] : ''
+          if (before === after) continue
+          const segIdx = head + prevB + (k < bSpan.length ? k : bSpan.length)
+          diffs.push({
+            index: segIdx,
+            before,
+            after,
+            reasons: collectReasons(segIdx, 1),
+          })
+          if (diffs.length >= 24) break
+        }
+        if (diffs.length >= 24) break
+      }
+      prevB = bi + 1
+      prevA = ai + 1
+    }
+    return diffs
+  }
+
+  const maxMid = Math.max(m, n)
   for (let k = 0; k < maxMid; k++) {
-    const before = k < bMid.length ? bMid[k] : ''
-    const after = k < aMid.length ? aMid[k] : ''
+    const before = k < m ? bMid[k] : ''
+    const after = k < n ? aMid[k] : ''
     if (before === after) continue
     const segIdx = head + k
     const reasons = reasonsMap instanceof Map ? (reasonsMap.get(segIdx) || []) : []
@@ -1680,7 +1766,7 @@ export function buildRewriteSystem(toScript = 'trad', styleGuide = '', aesthetic
     '',
     '【最高優先級：最小改動與有效去 AI 味邊界】',
     '- 只改本段中有問題的局部，不編造新劇情，也不把文章改寫成另一種腔調。',
-    '- 對白潤飾時請保留角色原本稱呼、人稱、口癖語氣詞與要表達的核心意思；但絕不可保留生硬的書面說教感、對偶金句、翻譯腔或「『台詞』＋微動作＋『台詞』」三明治結構。',
+    '- 對白潤飾時請保留角色原本稱呼、人稱、口癖語氣詞與要表達的核心意思；但絕不可保留生硬的書面說教感、對偶金句、翻譯腔、「『台詞』＋微動作＋『台詞』」三明治結構，以及事後找補撇清（不算什麼X，就只是Y）、抓字眼冷面拆台（聽起來不像X）與貼標籤吐槽退場（……你現在講話像某某了）。',
     '- 保留真正有戲劇張力的簡短停頓，不強行拆併原本流暢的句子。',
     '- 保留所有具有劇情推進與伏筆作用的場景細節與道具線索。',
     '- 不得新增、刪除或改變事件、人物意圖、因果、情緒、動作結果、物件、數量、身體部位、時間、空間及設定。',
@@ -1712,6 +1798,20 @@ export function buildRewriteSystem(toScript = 'trad', styleGuide = '', aesthetic
   const mf = modelFamily ? detectModelFamily(modelFamily) : null
   if (mf && mf.family !== 'unknown' && mf.preGenPrior) {
     parts.push('', `【模型家族慣癖防範（${mf.family}）】`, mf.preGenPrior)
+  }
+  const cdWords = Array.isArray(options?.cooldownWords) ? options.cooldownWords.filter(Boolean).slice(0, 6) : []
+  if (cdWords.length > 0) {
+    parts.push(
+      '',
+      `【本輪跨輪冷卻詞（改寫時必須避開，禁止保留或新引入）】${cdWords.join('、')} — 若段內命中，請換成具體場景動作、對話留白或其他身體細節，不可用另一個高頻套詞替代。`
+    )
+  }
+  const motifCd = Array.isArray(options?.motifCooldown) ? options.motifCooldown : []
+  if (motifCd.includes('ledger_motif')) {
+    parts.push(
+      '',
+      '【本輪帳本腔冷卻】嚴禁在改寫結果中保留或引入「算帳／拖帳／還帳／兩清／扯平／籌碼／止損」等交易算帳說法。'
+    )
   }
   if (styleGuide) {
     parts.push('', '【本卡文風基準（優先參照）】', styleGuide)
@@ -1802,6 +1902,7 @@ export function buildVerbalizedSamplingBlock({
     iso_rhythm: '同字數同構句拍',
     isomorphic_rhythm: '同字數同構句拍',
     dialogue_ai_tone: '說教／翻譯腔對白',
+    dialogue_banter_loop: '冷面互嗆／複讀反問對白',
     ledger_metaphor: '帳本算帳隱喻',
     paired_reversal: '「不是A而是B」對舉句',
     opening_monotony: '連輪固定開場套路',
@@ -1818,6 +1919,7 @@ export function buildVerbalizedSamplingBlock({
   else if (openingMonotony === 'character_micro') focusItems.push('人物微動作套路起手')
   if (endingMonotony) focusItems.push('連輪同型收尾套路')
   if (structuralFlags.includes('dialogue_sandwich')) focusItems.push('「台詞＋動作＋台詞」三明治模板')
+  if (structuralFlags.includes('dialogue_banter_loop')) focusItems.push('冷面互嗆／複讀反問對白')
   if (structuralFlags.includes('telegraph_short_paras')) focusItems.push('一句一段碎句電報體')
   if (structuralFlags.includes('iso_rhythm') || recurringKeys.includes('isomorphic_rhythm')) focusItems.push('同字數同構句拍')
   if (recurringKeys.includes('dialogue_ai_tone')) focusItems.push('說教／翻譯腔對白')
@@ -1840,6 +1942,8 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
   const {
     cooldownWords = [],
     motifCooldown = [],
+    ledgerEarlyBrake = false,
+    banterEarlyBrake = false,
     structuralFlags = [],
     includeStyleHints = true,
     utteranceGateActive = false,
@@ -1888,8 +1992,11 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
       hints.push('注意敘事節奏呼吸，不必在每個小節結尾都套用「發現異常→人物反應→更大異常」的加碼公式，允許自然的人物交流與情緒緩衝。')
     }
   }
-  if (activeRecurringKeys.includes('ledger_metaphor') || (Array.isArray(motifCooldown) && motifCooldown.includes('ledger_motif'))) {
-    hints.push('【禁止帳本算帳母題】最近幾輪已多次把人情、關係或語氣寫成「算帳／還帳／報帳／幾筆帳／人情帳／一筆也不算」；本輪請透過具體舉動、留白或尋常禮數表現人物的謹慎與分寸，禁止再用帳本、籌碼或買賣隱喻概括關係與台詞。')
+  const ledgerHardBan = activeRecurringKeys.includes('ledger_metaphor') || (Array.isArray(motifCooldown) && motifCooldown.includes('ledger_motif'))
+  if (ledgerHardBan) {
+    hints.push('【禁止帳本算帳母題】最近幾輪已多次把人情、關係或語氣寫成「算帳／拖帳／還帳／報帳／兩清／扯平／幾筆帳／人情帳／一筆也不算」；本輪請透過具體舉動、留白或尋常禮數表現人物的謹慎與分寸，禁止再用帳本、籌碼或買賣隱喻概括關係與台詞。')
+  } else if (ledgerEarlyBrake) {
+    hints.push('【算帳腔早剎車】上輪出現關係／對話帳本化表述，本輪禁止再寫「算帳／拖帳／還帳／兩清／扯平／記一筆／籌碼」類詞彙，改用具體舉動或日常口語。')
   }
   if (activeRecurringKeys.includes('vague_mystique_shell') || activeRecurringKeys.includes('detached_echo') || activeRecurringKeys.includes('character_aphorism')) {
     hints.push('【避免高冷謎語與空指代】少用「某種說不清的東西」「比誰都快」等模糊空殼與空誇比較級，直接寫具體感官或實物；對白避開「V不出X，也不打算V」「向來先A，轉身才B」類格言對偶。')
@@ -1928,6 +2035,12 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
     if (activeStructFlags.includes('chronicle_montage')) {
       hints.push('【避免史官流水帳快進】勿連續用短段上帝視角跳躍時間堆疊結果（如頻繁以「自那以後」「後來…整整數月」「轉眼過去」帶過大片經過）；需要過場時請只選一處具體小場景寫實，其餘一筆帶過並保留敘事質感。')
     }
+    if (activeStructFlags.includes('dialogue_banter_loop')) {
+      hints.push('【禁止冷面互嗆／複讀反問／事後找補】近期反覆出現「剛剛我說的那句不算X、就只是Y」式事後撇清、「聽起來不像X」式抓字眼拆台、「『XX？』『……XX。』」式複讀反問一唱一和，或「……你現在講話像某某了」式吐槽退場；對話請直接推進當下情境，自然接話或留白，禁止一唱一和抖機靈。')
+    }
+  }
+  if (banterEarlyBrake && !activeStructFlags.includes('dialogue_banter_loop')) {
+    hints.push('【抖機靈反問早剎車】上輪出現複讀反問／抓字眼拆台／事後找補對白，本輪禁止再寫「『XX？』『……XX。』」「聽起來不像X」「不算X，就只是Y」類冷面互嗆，改用自然直白接話。')
   }
   if (Array.isArray(behaviorHints) && behaviorHints.length > 0) {
     for (const bh of behaviorHints) {
@@ -2073,7 +2186,9 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
   if (Array.isArray(mirrorHints) && mirrorHints.length) injectedItems.push({ layer: 'dynamic', tag: '原句自照鏡', detail: `${mirrorHints.length} 項` })
   if (Array.isArray(cooldownWords) && cooldownWords.length) injectedItems.push({ layer: 'dynamic', tag: '詞組／骨架冷卻', detail: cooldownWords.slice(0, 4).join('、') })
   if (activeRecurringKeys.length) injectedItems.push({ layer: 'dynamic', tag: '句式糾偏', detail: activeRecurringKeys.join('、') })
+  else if (ledgerEarlyBrake && !ledgerHardBan) injectedItems.push({ layer: 'dynamic', tag: '算帳腔早剎車', detail: '單輪防連發' })
   if (activeStructFlags.length) injectedItems.push({ layer: 'dynamic', tag: '結構提醒', detail: activeStructFlags.join('、') })
+  if (banterEarlyBrake && !activeStructFlags.includes('dialogue_banter_loop')) injectedItems.push({ layer: 'dynamic', tag: '抖機靈反問早剎車', detail: '單輪防連發' })
   if (utteranceGateActive) injectedItems.push({ layer: 'dynamic', tag: '知而不言邊界', detail: '防對白設定科普' })
   if (povLeakActive) injectedItems.push({ layer: 'dynamic', tag: '視角與心理邊界', detail: 'ADR-0083 六通道外顯' })
   if (pacingHint) injectedItems.push({ layer: 'dynamic', tag: pacingState === 'recovery' ? '張力緩衝波形' : '防停滯推進', detail: pacingState })
@@ -2748,6 +2863,7 @@ export function apply(ctx) {
       stylo: extra.stylo || null,
       concentration: Number.isFinite(extra.concentration) ? Number(extra.concentration) : null,
       burstPhrases: Array.isArray(extra.burstPhrases) ? extra.burstPhrases : [],
+      burstTics2: extra.burstTics2 && typeof extra.burstTics2 === 'object' ? extra.burstTics2 : {},
       mirrorSnippets: extra.mirrorSnippets && typeof extra.mirrorSnippets === 'object' ? extra.mirrorSnippets : {},
       injectedHabits: Array.isArray(extra.injectedHabits) ? [...new Set(extra.injectedHabits)] : [],
       castActivity: extra.castActivity || null,
@@ -2797,7 +2913,7 @@ export function apply(ctx) {
   function pickRecurringStructuralFlags(history = []) {
     const allStruct = [...new Set(history.flatMap(x => x.structuralFlags || []))]
     return allStruct.filter((f) => {
-      const need = (f === 'dialogue_sandwich' || f === 'verb_triple_parallel' || f === 'telegraph_short_paras' || f === 'embodied_overload' || f === 'cohesion_chain' || f === 'iso_rhythm' || f === 'chronicle_montage') ? 2 : 3
+      const need = (f === 'dialogue_sandwich' || f === 'dialogue_banter_loop' || f === 'verb_triple_parallel' || f === 'telegraph_short_paras' || f === 'embodied_overload' || f === 'cohesion_chain' || f === 'iso_rhythm' || f === 'chronicle_montage') ? 2 : 3
       return history.filter(x => (x.structuralFlags || []).includes(f)).length >= need
     })
   }
@@ -3032,6 +3148,11 @@ export function apply(ctx) {
           const motifCooldown = (cfg.cooldownPool !== 'off' && history.length >= 1)
             ? computeMotifCooldown(history)
             : []
+          const ledgerLastTurnHit = history.length >= 1
+            && ((history[history.length - 1]?.keys || []).includes('ledger_metaphor')
+              || Number(history[history.length - 1]?.motifs?.ledger_motif || 0) > 0)
+          const banterLastTurnHit = history.length >= 1
+            && (history[history.length - 1]?.structuralFlags || []).includes('dialogue_banter_loop')
 
           let structuralFlags = []
           if (cfg.narrativeSteering === 'inject' && history.length >= 2) {
@@ -3051,6 +3172,8 @@ export function apply(ctx) {
           const builtMeta = buildTurnConstraintHintWithMeta(recurring, cfg.mode || 'standard', {
             cooldownWords,
             motifCooldown,
+            ledgerEarlyBrake: ledgerLastTurnHit,
+            banterEarlyBrake: banterLastTurnHit,
             structuralFlags,
             includeStyleHints,
             utteranceGateActive,
@@ -3389,6 +3512,9 @@ export function apply(ctx) {
         const burstPhrases = (cfg.cooldownPool && cfg.cooldownPool !== 'off')
           ? extractTurnBurstPhrases(scanVisible, { excludeTerms: excludedCooldownTerms })
           : []
+        const burstTics2 = (cfg.cooldownPool && cfg.cooldownPool !== 'off')
+          ? extractTurn2CharTics(scanVisible, { excludeTerms: excludedCooldownTerms })
+          : {}
         const turnSceneKind = classifyAnchorScene(visible)
         const combinedStructFlags = [...(narrativeFp.flags || [])]
         if (infoDumpAudit.count > 0) combinedStructFlags.push('info_dump_dialogue')
@@ -3451,6 +3577,7 @@ export function apply(ctx) {
           stylo: turnStylometry,
           concentration: concentration.score,
           burstPhrases,
+          burstTics2,
           mirrorSnippets,
           injectedHabits: lastHook?.injectedHabits || [],
           castActivity,
@@ -3785,8 +3912,21 @@ export function apply(ctx) {
                     lexiconLevel: cfg.aiLexiconLevel || 'balanced',
                   })
                 : []
+              if (cooldownWords.length > 0 && !/^[「『“"][^「『“”"]*[」』”"]$/.test(scanSegContent.trim())) {
+                const cdMinHits = mode === 'aggressive' ? 1 : 2
+                const cdHits = cooldownWords.filter((w) => w && w.length >= 2 && scanSegContent.includes(w))
+                if (cdHits.length >= cdMinHits) {
+                  for (const w of cdHits.slice(0, 2)) {
+                    const tag = `[跨輪高頻冷卻詞] 「${w}」`
+                    if (!locatedSpans.includes(tag)) locatedSpans.push(tag)
+                  }
+                  if (!findings.includes('cooldown_repeat')) {
+                    seg.findings = [...findings, 'cooldown_repeat']
+                  }
+                }
+              }
               const targetSnippets = locatedSpans
-                .map((sp) => sp.replace(/^\[(?:對白AI腔|語病定位|句法譯製腔|帳本算帳腔|高冷謎語腔|空指代／空誇|史官流水帳)\]\s*/, '').trim())
+                .map((sp) => sp.replace(/^\[(?:對白AI腔|語病定位|句法譯製腔|帳本算帳腔|高冷謎語腔|空指代／空誇|史官流水帳|跨輪高頻冷卻詞)\]\s*/, '').trim())
                 .filter((sp) => sp.length >= 3 && !sp.startsWith('['))
               const exemplars = cfg.contrastiveExemplars !== false
                 ? pickContrastiveExemplars(findings, {
@@ -3886,7 +4026,12 @@ export function apply(ctx) {
               const systemProtectedEnglish = activeProtectedEnglish.length > 0
                 ? activeProtectedEnglish
                 : protectedEnglish.slice(0, 24)
-              const sysOpts = { englishPolicy, protectedEnglish: systemProtectedEnglish }
+              const sysOpts = {
+                englishPolicy,
+                protectedEnglish: systemProtectedEnglish,
+                cooldownWords,
+                motifCooldown,
+              }
               const protectedSpeakers = [...new Set([
                 ...voiceProfiles.flatMap((vp) => [vp.name, ...(vp.aliases || [])]),
                 ...(groupCtx.allNamesAndAliases || []),
@@ -5866,6 +6011,7 @@ export const __test = Object.freeze({
   rankFrequentDialogueCharacters,
   formatFrequentCharactersForPrompt,
   analyzeDialogueAiFlavor,
+  detectDialogueBanterLoop,
   CONFUSABLE_CHARS,
   calcBigramJaccard,
   WHITELIST_MASK_CHAR,
@@ -5928,6 +6074,7 @@ export const __test = Object.freeze({
   extractTurnStylometry,
   computeStyleDriftVector,
   extractTurnBurstPhrases,
+  extractTurn2CharTics,
   computeCrossTurnBurstCooldown,
   extractHabitMirrorSnippets,
   evaluateInterventionEfficacy,

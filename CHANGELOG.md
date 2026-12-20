@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.50.2
+
+### Feature & Fix：琉璃光學顯微艙 Prism UI、行動端適配、LCS 差異對齊與泛化去 AI 味／反重複引擎
+- **琉璃光學顯微艙 Prism UI、繁／簡與亮／暗切換 (`client.js`)**：
+  - 全新三視圖 Prism 顯微艙介面，提供繁體／簡體即時切換開關（字表同源且不覆寫用戶資料）與亮暗色主題切換（預設跟隨酒館 `body[data-ds-dark-theme]`）。
+- **樣式隔離與行動端完整適配 (`client.js`)**：
+  - 將所有 `.ap-*` 類別與 keyframes 更名為 `.apf-*`（`STYLE_VER = '1.50.2-prism'`），解決與宿主 Asset Pack `.ap-hero`（`16:9`/`40vh`）及 `.ap-diff` flex 裁切衝突。
+  - 升級設定視窗為可滾動 flex 容器（`apf-modal-flex` + `apf-modal-scroll`），並新增 `@media (max-width: 640px)` 與 `body[data-dsh-pocket-layout="mobile"]` 手機版適配。
+- **LCS 行級差異對齊 (`index.mjs`)**：
+  - `buildSegmentDiffs()` 改用 LCS 對齊演算法，修正單段拆行觸發大量假移位 Diff（如 `diffCount=24`）的問題。
+- **泛化去 AI 味與跨輪重複壓制 (`lib/local-rules.mjs` / `lib/multi-turn-thermostat.mjs` / `index.mjs`)**：
+  - `scanLedgerMetaphors()` 升級為雙向關係／籌碼算帳骨架並豁免真實帳房與買賣場景；`turnSection` 加入 1 輪提前煞車 `ledgerEarlyBrake`。
+  - `computeCrossTurnBurstCooldown()` 擴展為 6 輪視窗、支援 3 字核心錨點重疊歸併（解決前綴偏移漏判），新增 `extractTurn2CharTics()` 自動晉升未列舉的 2 字旁白口癖（≥4 輪或 ≥3 輪且 ≥5 次）；Tier 2 系統提示詞與分段標籤同步接入 `cooldownWords`／`motifCooldown` 感知。
+  - 新增結構化 `detectDialogueBanterLoop()`（巢狀引號外層抽取、事後自我撇清、跨行復讀關鍵詞冷幽默反駁、岔開／比喻轉場句、對話反問乒乓偵測）與 `banterEarlyBrake` 提前煞車，面板補齊 `FLAG_LABELS.dialogue_banter_loop`。
+
 ## 1.49.0
 
 ### Feature & Fix：群聊劇場（Group-DM）深度適配、非正文／氣泡標記保護與全域單卡隔離

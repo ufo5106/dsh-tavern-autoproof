@@ -4697,3 +4697,404 @@ test('群聊劇場（dsh-tavern-group-dm）全鏈路適配：氣泡標記／非�
     else globalThis[GROUP_SYM] = prevSym
   }
 })
+
+test('v1.50.0 琉璃光學顯微艙（Prism UI）與繁／簡切換開關：字表同源、持久化、三視圖渲染與使用者資料保護', async () => {
+  const { CHAR_FIXES_T2S_FULL } = await import('../lib/char-fixes.mjs')
+  const clientPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js')
+  const source = fs.readFileSync(clientPath, 'utf8')
+  assert.ok(source.includes('.epub'), 'client.js 應保留 .epub 上傳支援')
+
+  const store = new Map()
+  const mockLocalStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)) },
+  }
+  const makeNode = (type, props, ...children) => ({ type, props: props || {}, children })
+  let loaded = null
+  const mockReact = {
+    createElement: makeNode,
+    Fragment: 'Fragment',
+    useState: (v) => [typeof v === 'function' ? v() : v, () => {}],
+    useEffect: () => {},
+    useRef: (v) => ({ current: v }),
+  }
+  const styleMap = new Map()
+  const mockDocument = {
+    head: {
+      appendChild(el) { if (el && el.id) styleMap.set(el.id, el) },
+    },
+    getElementById: (id) => styleMap.get(id) || null,
+    createElement: (tag) => ({
+      tagName: tag.toUpperCase(),
+      id: '',
+      dataset: {},
+      textContent: '',
+      remove() { if (this.id) styleMap.delete(this.id) },
+    }),
+  }
+  const sandbox = {
+    window: { __ModuleLoader__: { load(spec) { loaded = spec } } },
+    document: mockDocument,
+    localStorage: mockLocalStorage,
+    DecompressionStream: globalThis.DecompressionStream,
+    TextDecoder: globalThis.TextDecoder,
+    TextEncoder: globalThis.TextEncoder,
+    URL: globalThis.URL,
+    Blob: globalThis.Blob,
+    Map,
+    Set,
+    Uint8Array,
+    DataView,
+    ArrayBuffer,
+    Error,
+    Promise,
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+  }
+  vm.runInNewContext(source, sandbox, { filename: 'client.js' })
+  const plugin = loaded.factory((id) => (id === 'react' ? mockReact : null))
+  const api = plugin.__test
+
+  assert.equal(api.STYLE_VER, '1.50.2-prism')
+  assert.equal(api.getLocale(), 'zh-TW')
+  assert.equal(typeof api.toSimplified, 'function')
+  assert.equal(typeof api.setTheme, 'function')
+  assert.equal(api.getTheme(), 'light')
+
+  // 慣用詞與字形對齊驗證
+  assert.equal(api.toSimplified('校對設定'), '校对设置')
+  assert.equal(api.toSimplified('預設'), '默认')
+  assert.equal(api.toSimplified('儲存至本角色卡'), '保存至本角色卡')
+  assert.equal(api.toSimplified('載入'), '加载')
+  assert.equal(api.toSimplified('檔案'), '文件')
+  assert.equal(api.toSimplified('視窗'), '窗口')
+  assert.equal(api.toSimplified('全域'), '全局')
+  assert.equal(api.toSimplified('重新整理'), '刷新')
+  assert.equal(api.toSimplified('最佳化'), '优化')
+  assert.equal(api.toSimplified('乾淨'), '干净')
+
+  // 與 lib/char-fixes.mjs CHAR_FIXES_T2S_FULL 同源驗證
+  for (const [trad, simp] of Object.entries(CHAR_FIXES_T2S_FULL)) {
+    assert.equal(api.toSimplified(trad), simp, `字表應與 CHAR_FIXES_T2S_FULL 一致: ${trad} -> ${simp}`)
+  }
+
+  // 切換與持久化
+  api.setLocale('zh-CN')
+  assert.equal(api.getLocale(), 'zh-CN')
+  assert.equal(store.get('dsh-autoproof:locale'), 'zh-CN')
+
+  const collectText = (node, skipRaw = false) => {
+    if (node == null || typeof node === 'boolean') return ''
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (Array.isArray(node)) return node.map((c) => collectText(c, skipRaw)).join('')
+    if (typeof node.type === 'function') {
+      try { return collectText(node.type(node.props || {}), skipRaw) } catch { return '' }
+    }
+    if (skipRaw && node.props && node.props['data-ap-raw']) return ''
+    return (node.children || []).map((c) => collectText(c, skipRaw)).join('')
+  }
+
+  const fakeUi = { callHost: async () => ({}), openOverlay: () => {} }
+  const settingsCn = api.SettingsOverlay({ ui: fakeUi, gameId: 'g1', close: () => {} })
+  const settingsCnText = collectText(settingsCn)
+  assert.ok(settingsCnText.includes('设置') && settingsCnText.includes('保存至本角色卡'), 'zh-CN 下設定視圖應顯示簡體介面文字')
+
+  const runnerCn = api.ProofRunner({ ui: fakeUi, gameId: 'g1', turn: 2, close: () => {} })
+  const runnerCnText = collectText(runnerCn)
+  assert.ok(runnerCnText.includes('校对中') && runnerCnText.includes('后台') === false || runnerCnText.includes('背景运行'), 'zh-CN 下進度視圖應顯示簡體介面文字')
+
+  const sampleReport = {
+    turn: 5,
+    mode: 'standard',
+    nsfwRouting: 'bypass_local',
+    writeOk: true,
+    edited: true,
+    metrics: { chars: 1200, paragraphs: 12, antithesisCount: 0, antithesisDensityPer500: 0 },
+    charFixes: [{ from: '发', to: '發', count: 2 }],
+    diffs: [{ index: 0, before: '這是一段繁體原文。', after: '這是精修後的繁體正文。', reasons: ['對舉否定揭示'] }],
+    features: { concentration: { score: 0.18, level: 'low', anchorHits: 3, imperfectionHits: 2, modalDensity: 3.1 } },
+    tier2: { ran: true, segments: 2, applied: 2, changed: 2, timing: { tier2Ms: 3200, llmCalls: 1 } },
+  }
+  const reportCn = api.ReportOverlay({ ui: fakeUi, gameId: 'g1', turn: 5, initialReport: sampleReport, close: () => {} })
+  const reportCnAll = collectText(reportCn)
+  assert.ok(reportCnAll.includes('校对报告'), 'zh-CN 下報告標題應為簡體')
+  assert.ok(reportCnAll.includes('发→發×2'), 'charFixes 必須原樣保留不被簡化')
+  assert.ok(reportCnAll.includes('這是一段繁體原文。'), 'diffs 改前文字必須原樣保留不被簡化')
+  assert.ok(reportCnAll.includes('這是精修後的繁體正文。'), 'diffs 改後文字必須原樣保留不被簡化')
+
+  // 切回 zh-TW
+  api.setLocale('zh-TW')
+  assert.equal(api.getLocale(), 'zh-TW')
+  assert.equal(store.get('dsh-autoproof:locale'), 'zh-TW')
+  const settingsTwText = collectText(api.SettingsOverlay({ ui: fakeUi, gameId: 'g1', close: () => {} }))
+  assert.ok(settingsTwText.includes('設定') && settingsTwText.includes('儲存至本角色卡'), 'zh-TW 下應顯示繁體介面文字')
+
+  // 手動亮暗色切換與持久化
+  api.setTheme('dark')
+  assert.equal(api.getTheme(), 'dark')
+  assert.equal(store.get('dsh-autoproof:theme'), 'dark')
+  assert.equal(api.SettingsOverlay({ ui: fakeUi, gameId: 'g1', close: () => {} }).props['data-ap-theme'], 'dark')
+  assert.equal(api.ProofRunner({ ui: fakeUi, gameId: 'g1', turn: 2, close: () => {} }).props['data-ap-theme'], 'dark')
+  assert.equal(api.ReportOverlay({ ui: fakeUi, gameId: 'g1', turn: 5, initialReport: sampleReport, close: () => {} }).props['data-ap-theme'], 'dark')
+
+  api.setTheme('light')
+  assert.equal(api.getTheme(), 'light')
+  assert.equal(store.get('dsh-autoproof:theme'), 'light')
+  assert.equal(api.SettingsOverlay({ ui: fakeUi, gameId: 'g1', close: () => {} }).props['data-ap-theme'], 'light')
+
+  // CSS 命名空間隔離（零 .ap-* 碰撞）＋ Diff 防壓扁 ＋ 英雄卡防 16:9 ＋ 手機端適配
+  const injectedCss = styleMap.get('dsh-autoproof-ui-style')?.textContent || ''
+  assert.ok(injectedCss.length > 0, '應注入 #dsh-autoproof-ui-style 樣式表')
+  for (const forbidden of ['.ap-modal', '.ap-hero', '.ap-diff', '.ap-head', '.ap-sub', '.ap-pill']) {
+    assert.ok(!injectedCss.includes(forbidden), `樣式表不得殘留與宿主衝突的選擇器: ${forbidden}`)
+  }
+  assert.ok(injectedCss.includes('.apf-modal'), '樣式表應使用 .apf-* 命名空間')
+  assert.ok(/\.apf-modal\s+\.apf-hero\s*\{[^}]*aspect-ratio:\s*auto/.test(injectedCss), '.apf-hero 必須覆寫 aspect-ratio: auto')
+  assert.ok(/\.apf-modal\s+\.apf-diff\s*\{[^}]*flex:\s*none/.test(injectedCss), '.apf-diff 必須設 flex: none 防止在捲動容器內被壓扁')
+  assert.ok(injectedCss.includes('@media (max-width: 640px)'), '應包含 <=640px 手機端響應式規則')
+  assert.ok(injectedCss.includes('body[data-dsh-pocket-layout="mobile"]'), '應包含 dsh-pocket 手機版面規則')
+
+  const hasClass = (node, cls) => {
+    if (!node || typeof node !== 'object') return false
+    if (Array.isArray(node)) return node.some((c) => hasClass(c, cls))
+    const cn = String(node.props?.className || '')
+    if (cn.split(/\s+/).includes(cls)) return true
+    return (node.children || []).some((c) => hasClass(c, cls))
+  }
+  const settingsNode = api.SettingsOverlay({ ui: fakeUi, gameId: 'g1', close: () => {} })
+  const reportNode = api.ReportOverlay({ ui: fakeUi, gameId: 'g1', turn: 5, initialReport: sampleReport, close: () => {} })
+  const runnerNode = api.ProofRunner({ ui: fakeUi, gameId: 'g1', turn: 2, close: () => {} })
+  assert.ok(String(settingsNode.props.className).includes('apf-modal-flex'), 'SettingsOverlay 應啟用 apf-modal-flex')
+  assert.ok(hasClass(settingsNode, 'apf-modal-scroll'), 'SettingsOverlay 應使用 apf-modal-scroll')
+  assert.ok(String(reportNode.props.className).includes('apf-modal-flex'), 'ReportOverlay 應啟用 apf-modal-flex')
+  assert.ok(hasClass(reportNode, 'apf-modal-scroll'), 'ReportOverlay 應使用 apf-modal-scroll')
+  assert.ok(String(runnerNode.props.className).includes('apf-modal'), 'ProofRunner 應使用 apf-modal')
+})
+
+test('v1.50.2 buildSegmentDiffs LCS 對齊：單段拆行不觸發 24 條假移位 Diff', async () => {
+  const { buildSegmentDiffs } = await import('../index.mjs')
+  const unchanged = Array.from({ length: 20 }, (_, i) => `未改動段落 ${i + 1}。`)
+  const before = ['開頭段。', '要拆成兩行的原始段落甲乙。', ...unchanged, '結尾待改段。'].join('\n')
+  const after = ['開頭段。', '要拆成兩行的原始段落甲。', '獨立成行的乙。', ...unchanged, '結尾已精修段。'].join('\n')
+  const diffs = buildSegmentDiffs(before, after, new Map([[1, ['Tier 2 批次校對']], [22, ['字級校對']]]))
+  assert.equal(diffs.length, 2, `應僅回傳 2 條實質改動，實際 ${diffs.length} 條`)
+  assert.equal(diffs[0].before, '要拆成兩行的原始段落甲乙。')
+  assert.equal(diffs[0].after, '要拆成兩行的原始段落甲。\n獨立成行的乙。')
+  assert.deepEqual(diffs[0].reasons, ['Tier 2 批次校對'])
+  assert.equal(diffs[1].before, '結尾待改段。')
+  assert.equal(diffs[1].after, '結尾已精修段。')
+  assert.deepEqual(diffs[1].reasons, ['字級校對'])
+})
+
+test('DeepSeek V4.1F 1214 專項強化：帳本算帳腔、高頻微動作／短語冷卻、早剎車與 Tier 2 冷卻感知', async () => {
+  const {
+    scanLedgerMetaphors,
+    extractTurnMicroActions,
+    computeDecayedCooldown,
+    detectModelFamily,
+  } = await import('../lib/local-rules.mjs')
+  const {
+    buildRewriteSystem,
+    buildTurnConstraintHintWithMeta,
+  } = await import('../index.mjs')
+  const {
+    extractTurnBurstPhrases,
+    computeCrossTurnBurstCooldown,
+  } = await import('../lib/multi-turn-thermostat.mjs')
+
+  // 1. 帳本／交易算帳腔偵測與真帳房豁免
+  for (const hit of ['「歸宅部不拖帳」', '咱倆兩清了', '這事就算扯平', '一碼歸一碼', '連本帶利還回去']) {
+    const lm = scanLedgerMetaphors(hit)
+    assert.ok(lm.count >= 1, `應命中帳本算帳腔：${hit}`)
+  }
+  const realLedger = scanLedgerMetaphors('師爺在官倉核帳記帳，庫房銀兩對得上。')
+  assert.equal(realLedger.count, 0, '真實官倉／庫房帳務場景必須豁免')
+
+  // 2. DS 4.1F 高頻微動作跨 3 輪累計冷卻
+  const dsTurns = [
+    '她抬眼看過去，指節扣在桌緣，呼吸從鼻腔漏出，停了半拍才開口。',
+    '他指節沿著杯壁滑動，她又抬眼掃了一眼，從鼻腔哼出一聲，停了半拍。',
+    '她抬眼確認對方沒動，指節收緊，從鼻腔發出一聲輕哼，停了半拍。',
+  ]
+  const hist = dsTurns.map((t, i) => ({
+    turn: i + 1,
+    microActions: extractTurnMicroActions(t).counts,
+    burstPhrases: extractTurnBurstPhrases(t),
+  }))
+  const cd = computeDecayedCooldown(hist, { decay: 0.72, limit: 8 })
+  for (const expected of ['抬眼', '指節']) {
+    assert.ok(cd.includes(expected), `冷卻池應抓出 DS 4.1F 高頻微動作「${expected}」，實際：${cd.join('、')}`)
+  }
+  assert.ok(cd.some((w) => w.includes('鼻腔') || w.includes('半拍') || w.includes('漏出')), `冷卻池應涵蓋鼻腔／半拍類慣癖，實際：${cd.join('、')}`)
+
+  // 3. Burst 過濾懸掛「的」與動詞補語碎片，同時保留跨輪真實短語
+  const noisy = '相接的地，胸前的蝴，著肉棒，窗邊掛著銅鈴輕輕作響。'
+  const bpNoisy = extractTurnBurstPhrases(noisy)
+  for (const bad of ['相接的地', '胸前的蝴', '著肉棒']) {
+    assert.ok(!bpNoisy.includes(bad), `不應保留破損碎片「${bad}」`)
+  }
+  const bpCross = [
+    { turn: 1, burstPhrases: extractTurnBurstPhrases('窗邊掛著銅鈴，風一吹就響。') },
+    { turn: 2, burstPhrases: extractTurnBurstPhrases('夜裡，窗邊掛著銅鈴又晃了一下。') },
+    { turn: 3, burstPhrases: extractTurnBurstPhrases('清晨，窗邊掛著銅鈴再度作響。') },
+  ]
+  const crossCd = computeCrossTurnBurstCooldown(bpCross, { minTurns: 3 })
+  assert.ok(crossCd.some((w) => w.includes('窗邊') || w.includes('銅鈴')), `跨輪短語應捕獲窗邊／銅鈴，實際：${crossCd.join('、')}`)
+
+  // 4. DeepSeek 模型家族先驗與 buildRewriteSystem 冷卻詞／帳本腔注入
+  const dsPrior = detectModelFamily('deepseek/deepseek-v4.1-flash-1214-uncensored:thinking').preGenPrior
+  assert.ok(dsPrior.includes('帳本') && dsPrior.includes('指節'), 'DeepSeek 先驗應涵蓋帳本與微動作防範')
+
+  const sysPrompt = buildRewriteSystem('trad', '', 'deep', 'deepseek', true, {
+    cooldownWords: ['抬眼', '指節'],
+    motifCooldown: ['ledger_motif'],
+  })
+  assert.ok(sysPrompt.includes('本輪跨輪冷卻詞') && sysPrompt.includes('抬眼') && sysPrompt.includes('指節'), 'Tier 2 system prompt 應注入本輪跨輪冷卻詞')
+  assert.ok(sysPrompt.includes('本輪帳本腔冷卻'), 'Tier 2 system prompt 應注入帳本腔冷卻')
+
+  // 5. 單輪算帳腔早剎車
+  const earlyHint = buildTurnConstraintHintWithMeta([], 'aggressive', {
+    ledgerEarlyBrake: true,
+  })
+  assert.ok(earlyHint.text.includes('算帳腔早剎車'), '上輪命中帳本腔時應注入早剎車提醒')
+  assert.ok(earlyHint.injectedItems.some((it) => it.tag === '算帳腔早剎車'))
+})
+
+test('冷面互嗆／複讀反問／事後找補對白：巢狀引號解析、單段放行、跨行迴圈與早剎車', async () => {
+  const {
+    analyzeDialogueAiFlavor,
+    isDialogueProtectedParagraph,
+    detectDialogueBanterLoop,
+    analyzeTurnNarrativeFingerprint,
+  } = await import('../lib/local-rules.mjs')
+  const {
+    buildTurnConstraintHintWithMeta,
+  } = await import('../index.mjs')
+
+  // 1. 截圖三行原句：巢狀 『…』 不再截斷外層「…」
+  const line1 = '「還有一件事。剛剛我說的那句『味道很淡』，那也不算什麼感想。就只是隨口。」'
+  const line2 = '「聽起來不像隨口。」'
+  const line3 = '「……你現在講話開始像穗香了。」她把手插回口袋，走出窄縫。'
+
+  const f1 = analyzeDialogueAiFlavor(line1)
+  assert.equal(f1.hasAiFlavor, true, '應偵測事後找補撇清模板')
+  assert.ok(f1.reasons.includes('dialogue_self_disclaimer'))
+  assert.equal(isDialogueProtectedParagraph(line1, 'smart'), false, 'smart 保護模式不得放過事後找補撇清')
+
+  const f2 = analyzeDialogueAiFlavor(line2)
+  assert.ok(f2.reasons.includes('dialogue_deadpan_rebuttal'))
+  assert.equal(isDialogueProtectedParagraph(line2, 'smart'), false, 'smart 保護模式不得放過抓字眼冷面拆台')
+
+  const f3 = analyzeDialogueAiFlavor(line3)
+  assert.ok(f3.reasons.includes('dialogue_deflection_quip'))
+  assert.equal(isDialogueProtectedParagraph(line3, 'smart'), false, 'smart 保護模式不得放過貼標籤吐槽退場')
+
+  // 2. 跨行複讀反問一唱一和與截圖三連
+  const loop1 = detectDialogueBanterLoop('「明天早上北口。我會晚到十分鐘。」\n「晚到？」\n「……晚到。」')
+  assert.equal(loop1.triggered, true, '應偵測 3 行複讀反問 ping-pong')
+
+  const loop2 = detectDialogueBanterLoop('「撞我？」\n「撞妳。」')
+  assert.equal(loop2.triggered, true, '應偵測 2 行人稱翻轉複讀反問')
+
+  const loop3 = detectDialogueBanterLoop([line1, line2, line3].join('\n'))
+  assert.equal(loop3.triggered, true, '應偵測截圖 3 行冷面互嗆組合')
+  const fp3 = analyzeTurnNarrativeFingerprint([line1, line2, line3].join('\n'))
+  assert.ok(fp3.flags.includes('dialogue_banter_loop'))
+
+  // 3. 正常自然短問答零誤報
+  assert.equal(detectDialogueBanterLoop('「明天幾點集合？」\n「九點在北口。」').triggered, false)
+  assert.equal(detectDialogueBanterLoop('「吃過了嗎？」\n「剛吃過。」').triggered, false)
+  assert.equal(detectDialogueBanterLoop('「真的嗎？」\n「真的。」').triggered, false)
+
+  // 4. 早剎車與完整結構禁用提醒
+  const earlyBanter = buildTurnConstraintHintWithMeta([], 'aggressive', { banterEarlyBrake: true })
+  assert.ok(earlyBanter.text.includes('抖機靈反問早剎車'))
+  assert.ok(earlyBanter.injectedItems.some((it) => it.tag === '抖機靈反問早剎車'))
+
+  const fullBanter = buildTurnConstraintHintWithMeta([], 'aggressive', {
+    structuralFlags: ['dialogue_banter_loop'],
+    banterEarlyBrake: true,
+  })
+  assert.ok(fullBanter.text.includes('禁止冷面互嗆／複讀反問／事後找補'))
+  assert.ok(!fullBanter.text.includes('抖機靈反問早剎車'), '已觸發完整禁用時不重複疊加早剎車')
+})
+
+test('通用結構引擎升級：無逗號前綴偏移歸併、免詞表 2 字口癖冷卻、變體互嗆與雙向算帳腔', async () => {
+  const {
+    extractTurnBurstPhrases,
+    extractTurn2CharTics,
+    computeCrossTurnBurstCooldown,
+  } = await import('../lib/multi-turn-thermostat.mjs')
+  const {
+    analyzeDialogueAiFlavor,
+    detectDialogueBanterLoop,
+    scanLedgerMetaphors,
+  } = await import('../lib/local-rules.mjs')
+
+  // 1. 無逗號前綴偏移 3-4 字短語仍可經 3 字錨點歸併
+  const shiftedHist = [
+    { turn: 1, burstPhrases: extractTurnBurstPhrases('窗邊掛著銅鈴，風一吹就響。') },
+    { turn: 2, burstPhrases: extractTurnBurstPhrases('夜裡窗邊掛著銅鈴又晃了一下。') },
+    { turn: 3, burstPhrases: extractTurnBurstPhrases('清晨窗邊掛著銅鈴再度作響。') },
+  ]
+  const shiftedCd = computeCrossTurnBurstCooldown(shiftedHist, { minTurns: 3 })
+  assert.ok(shiftedCd.some((w) => w.includes('窗邊') || w.includes('掛著') || w.includes('銅鈴')), `應經錨點歸併抓出偏移重複短語，實際：${shiftedCd.join('、')}`)
+
+  // 舊歷史中已偏移 1 字的 4 字切片也能直接經共同 3 字錨點歸併
+  const legacyShifted = computeCrossTurnBurstCooldown([
+    { turn: 1, burstPhrases: ['窗邊掛著'] },
+    { turn: 2, burstPhrases: ['邊掛著銅'] },
+    { turn: 3, burstPhrases: ['邊掛著銅'] },
+  ], { minTurns: 3 })
+  assert.ok(legacyShifted.length >= 1, `舊偏移切片應經共同 3 字錨點歸併，實際：${legacyShifted.join('、')}`)
+
+  // 2. 免詞表 2 字旁白口癖（未列於 COOLDOWN_MICRO_ACTIONS 的新詞）跨 4 輪自動進冷卻，日常場景名詞被過濾
+  const ticTurns = [
+    '他骨節發緊，指腹壓在杯沿，她輕嗤了一聲。外套留在走廊，手機放在桌上。',
+    '他指腹蹭過桌面，骨節微彎，輕嗤過後沒有回話。外套搭著，手機震動。',
+    '她輕嗤一聲，他骨節抵著下巴，指腹摩挲邊角。走廊安靜，外套沒拿。',
+    '骨節敲了敲門框，指腹還留著冷意，她再度輕嗤。手機螢幕暗下，走廊沒人。',
+  ]
+  const ticHist = ticTurns.map((t, i) => ({
+    turn: i + 1,
+    burstPhrases: extractTurnBurstPhrases(t),
+    burstTics2: extractTurn2CharTics(t),
+  }))
+  const ticCd = computeCrossTurnBurstCooldown(ticHist, { minTurns: 3, limit: 8 })
+  for (const w of ['骨節', '指腹', '輕嗤']) {
+    assert.ok(ticCd.includes(w), `應自動抓出未收錄的 2 字旁白口癖「${w}」，實際：${ticCd.join('、')}`)
+  }
+  for (const noise of ['外套', '走廊', '手機']) {
+    assert.ok(!ticCd.includes(noise), `日常場景名詞「${noise}」不應進冷卻池`)
+  }
+
+  // 3. 變體事後找補／貼標籤吐槽／跨行質疑反詰
+  for (const line of [
+    '「別想太多，順口提一句罷了。」',
+    '「沒別的意思，隨便說說而已。」',
+    '「這可談不上誇獎，充其量不過順口。」',
+  ]) {
+    assert.ok(analyzeDialogueAiFlavor(line).reasons.includes('dialogue_self_disclaimer'), `應命中事後找補變體：${line}`)
+  }
+  for (const line of [
+    '「這話說得倒像穗香了。」',
+    '「這口氣倒跟達也學的。」',
+    '「越來越有穗香那味了。」',
+  ]) {
+    assert.ok(analyzeDialogueAiFlavor(line).reasons.includes('dialogue_deflection_quip'), `應命中貼標籤吐槽變體：${line}`)
+  }
+  assert.equal(detectDialogueBanterLoop('「我就隨口提一句。」\n「哪裡隨口了？」').triggered, true)
+  assert.equal(detectDialogueBanterLoop('「這只是巧合。」\n「這也叫巧合？」').triggered, true)
+  assert.equal(detectDialogueBanterLoop('「這只是巧合。」\n「可不是巧合。」').triggered, true)
+  assert.equal(detectDialogueBanterLoop('「明天幾點集合？」\n「九點在北口。」').triggered, false)
+  assert.equal(detectDialogueBanterLoop('「你跟他說了嗎？」\n「說過了。」').triggered, false)
+
+  // 4. 雙向關係帳本隱喻變體與真帳務豁免
+  assert.ok(scanLedgerMetaphors('這份好意可不能拿來計分。').count >= 1)
+  assert.ok(scanLedgerMetaphors('別把交情當生意做。').count >= 1)
+  assert.ok(scanLedgerMetaphors('他向來懂得怎麼用成本衡量這份信任。').count >= 1)
+  assert.equal(scanLedgerMetaphors('師爺在官倉核帳記帳，庫房銀兩對得上。').count, 0)
+})

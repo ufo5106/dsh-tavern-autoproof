@@ -1,194 +1,501 @@
-// dsh-tavern-autoproof v1.47.2 瀏覽器側模組（澄文 · AutoProof：支援 .epub 電子書零依賴解析 + 日輕跨行高頻角色排行 + 四場景平衡範例萃取 + 實戰全鏈路修復 + Tier 2 加速排程 + 高定 UI）
+// dsh-tavern-autoproof v1.50.0 瀏覽器側模組（澄文 · AutoProof：琉璃光學顯微艙 Prism UI + 繁／簡切換 + .epub 零依賴解析 + 日輕角色排行 + 四場景範例萃取）
 window.__ModuleLoader__.load({
   id: 'dsh-tavern-autoproof',
   factory: (require) => {
     const React = require('react')
-    const h = React.createElement
+    const rawH = React.createElement
 
-    function ensureAutoProofStyles() {
-      if (typeof document === 'undefined' || !document.head) return
-      const existing = document.getElementById('dsh-autoproof-ui-style')
-      if (existing && existing.dataset.ver === '1.40-adaptive') return
-      if (existing) existing.remove()
-      const style = document.createElement('style')
-      style.id = 'dsh-autoproof-ui-style'
-      style.dataset.ver = '1.40-adaptive'
-      style.textContent = `
-        @keyframes ap-spin {
-          from { transform: rotate(0deg); }
-          to { transform: rotate(360deg); }
+    // ── v1.50 簡繁切換（zh-TW / zh-CN）──
+    // 只轉換「介面文字」；改前／改後、範文、專名等使用者資料以 rawText() 或 value 屬性呈現，永不被轉換。
+    // 字表與 lib/char-fixes.mjs 的 CHAR_FIXES_T2S_FULL 同源（tests 以單元測試守住一致性）。
+    const PREF_LOCALE_KEY = 'dsh-autoproof:locale'
+    const T2S_FROM = '㓨㩵䃮䥑䰾䲁䲘䴉丟並亂亙亞佇佔來侖侶俁俔俠俥倀倆倈倉個們倫偉側偵傑傖傘備傭傯傳傴債傷傾僂僅僉僑僕僞僥僨僱價儀儂億儈儉儎儐儔儕儘償優儲儷儺儻儼兇兌兒兗內兩冊冪凍凜凱別刪剄則剎剗剛剝剮剴創劇劉劊劌劍劑勁動務勝勞勢勩勱勳勵勸勻匭匯匱區協卻厙厭厲厴參叄叢吃吒吳吶呂咼員唄問啞啟啢喚喪喬單喲嗆嗇嗊嗎嗚嗩嗶嘆嘍嘓嘔嘖嘗嘜嘮嘯嘰嘵嘸嘽噓噝噠噥噦噯噲噴噸嚀嚇嚌嚕嚦嚨嚲嚳嚴嚶囀囁囂囅囈囉囑囪圇國圍園圓圖埡執堅堊堖堝堯報場塊塋塏塒塗塢塵塹墊墜墮墳墶墾壇壋壎壓壘壙壚壞壟壠壢壩壪壯壺壼壽夠夢夥夾奐奧奩奪奮奼妝姍娛婁婦婭媧媼媽嫋嫗嫵嫺嫿嬀嬃嬈嬋嬌嬙嬡嬤嬪嬰嬸孌孫學孿宮寢實寧審寫寬寵寶將專尋對導尷屆屍屓屜屢層屨屬岡峯峴島峽崍崗崢崬嵐嶁嶄嶇嶔嶗嶠嶢嶧嶨嶮嶸嶺嶼嶽巋巒巔巖巰巹帥師帶幀幃幗幘幟幣幫幬床庫廁廂廄廈廎廚廝廟廠廡廢廣廩廬廳弒弳張強彈彌彎彠彥彲徑從徠徵徹恆恥悅悞悵悶悽惡惱惲惻愛愜愨愴愷愾慄態慍慘慚慟慣慪慫慮慳慶憂憊憐憑憒憖憚憤憫憮憲憶懇應懌懍懟懣懨懲懶懷懸懺懼懾戀戇戔戧戩戰戱戲戶拋挩挾捫掃掄掗掙掛採揀揚換揮揯損搖搗搵搶摑摜摟摯摳摶摻撈撏撐撓撟撣撥撫撲撳撻撾撿擁擄擇擊擋擔據擠擬擯擰擱擲擴擷擺擻擼擾攄攆攏攔攖攙攛攜攝攢攣攤攪攬敓敗敘敵數斂斃斆斕斬斷於時晉晝暈暉暘暢暫暱曄曇曉曖曠曨曬書會朧東柵梔梘條梟梲棄棖棗棟棧棲棶椏楊楓楨業極榪榮榲榿構槍槓槤槧槨槮槳槶槼樁樂樅樓標樞樣樧樳樸樹樺樿橈橋機橢橫檁檉檔檜檟檢檣檮檳檸檻櫃櫓櫚櫛櫝櫞櫟櫥櫧櫨櫪櫫櫬櫱櫳櫸櫻欄權欏欒欖欞欽歐歟歡歲歷歸歿殘殞殤殫殮殯殲殺殼毀毆毿氈氌氣氫氬氳決沒況洶浹涇涗涼淚淥淨淪淵淶淺渙減渢渦測渾湊湞湧湯溝溫溮溳溼滄滅滌滎滬滯滲滷滸滻滾滿漁漊漚漢漣漬漲漵漸漿潁潑潔潙潛潤潯潰潷潿澀澆澇澐澗澠澤澦澩澮澱濁濃濘濚濜濟濤濫濰濱濺濼濾瀂瀅瀆瀉瀋瀏瀕瀘瀝瀟瀠瀦瀧瀨瀲瀾灃灄灑灘灝灣灤灩災為烏烴無煉煒煙煢煥煩煬熅熒熗熱熲熾燁燈燉燒燙燜營燦燭燴燻燼燾爍爐爛爭爺爾牆牘牽犖犛犢犧狀狹狽猙猶猻獁獄獅獎獨獪獫獮獰獲獵獷獸獺獻獼玀現琺琿瑋瑒瑣瑤瑩瑪瑲璉璡璣璦璫環璵璸璽瓊瓏瓔瓚甌甕產畝畢畫異當疇疊痙痾瘂瘋瘍瘓瘞瘡瘧瘮瘲瘻療癆癇癉癘癟癡癢癤癧癩癬癭癮癰癱癲皁皚皰皸皺盜盞盡監盤盧眥睜睞瞘瞞瞶瞼矓矚矯硜硤硨硯碩碭碸確碼磑磚磠磣磧磯磽礄礆礎礙礦礪礫礬礱祕祿禍禎禕禡禪禮禰禱禿秈稅稈稟種稱穌積穎穠穡穢穩窩窪窮窯窵窶窺竄竅竇竈竊競筆筍筧箋箏節範築篋篔篠篤篩篳簀簍簞簡簣簫簹簾籃籌籙籛籜籟籠籤籩籪籬籮籲粵糉糝糞糧糲糴糶糹糾紀紂約紅紆紇紈紉紋納紐紓純紕紖紗紘紙級紛紜紝紡細紱紲紳紵紹紺紼紿絀終組絆絎結絕絛絝絞絡絢給絨絰統絲絳絹綁綃綆綈綌綏經綜綞綠綢綣綬維綯綰綱網綴綸綹綺綻綽綾綿緄緇緊緋緒緓緗緘緙緝緞締緡緣緦編緩緪緬緯緱緲練緶緹縈縉縊縋縐縑縗縛縝縞縟縣縫縭縮縱縲縵縶縷縹總績繃繅繆繒織繕繚繞繡繢繩繪繭繮繯繰繳繹繼繽繾纇纈纊續纏纓纖纘纜罌罰罵罷羅羆羈羋羣羥羨義羶習翬翹翽耬耮聖聞聯聰聲聳聵聶職聹聽聾肅脅脈脛脣脫脹腎腖腡腦腫腳腸膃膕膚膠膩膽膾膿臉臍臏臘臚臠臢臥臨與興舉舊艙艤艦艫艱芻苧茲荊莊莖莢莧華萇萊萬萴萵葉葒葤葦葷蒔蒕蒞蒼蓀蓋蓮蓯蓴蓽蔞蔣蔥蔦蔭蕁蕆蕎蕒蕕蕘蕢蕩蕪蕭蕷薀薈薊薌薔薘薟薦薩薴薺藍藎藝藥藪藶藹藺蘀蘄蘆蘇蘋蘚蘞蘢蘭蘺蘿虆處虛虜號虧虯蛺蛻蜆蝕蝟蝦蝨蝸螄螞螢螻螿蟄蟈蟎蟣蟬蟯蟲蟶蟻蠁蠅蠆蠍蠐蠑蠔蠟蠣蠨蠱蠶蠻衆術衛袞補裝褌褘褲褳褸褻襉襏襖襝襠襤襪襯襲襴見覎規覓視覘覡覥覦親覬覯覲覷覺覽覿觀觴觶觸訁訂訃計訊訌討訐訒訓訕訖記訛訝訟訣訥訩訪設許訴訶診詁詆詎詐詒詔評詖詗詘詛詞詠詡詢詣試詩詫詬詭詮詰話該詳詵詼詿誄誅誆誇認誑誒誕誘誚語誠誡誣誤誥誦誨說誰課誶誹誼誾調諂諄談諉請諍諏諑諒論諗諛諜諝諞諡諢諤諦諧諫諭諱諳諶諷諸諺諼諾謀謁謂謄謅謊謎謐謔謖謗謙講謝謠謨謫謬謳謹謾譁證譎譏譖識譙譚譜譫譯議譴護譸譽譾讀讅變讋讎讒讓讕讖讜讞豈豎豐豔豬豶貓貝貞貟負財貢貧貨販貪貫責貯貰貲貳貴貶買貸貺費貼貽貿賀賁賂賃賄賅資賈賊賑賒賓賕賙賚賜賞賠賡賢賣賤賦賧質賭賴賵賺賻購賽賾贄贅贇贈贊贍贏贐贓贔贖贗贛赬趕趙趨趲跡踐蹌蹕蹠蹣蹤蹺躂躉躊躋躍躑躒躓躕躚躡躥躦躪軀車軋軌軍軑軒軔軛軟軤軫軲軸軹軺軻軼軾較輅輇輈載輊輒輔輕輛輜輝輞輟輥輦輩輪輬輯輳輸輻輾輿轂轄轅轆轉轍轎轔轟轡轢轤辦辭辮辯農逕這連進遊運過達違遙遜遞遠適遲遷選遺遼邁還邇邊邏邐郟郵鄆鄉鄒鄔鄖鄧鄭鄰鄲鄴鄶鄺酇酈醃醜醟醫醬醱釀釁釃釅釋釐釒釓釔釕釗釘釙針釣釤釧釩釵釷釹釺鈀鈁鈃鈄鈈鈉鈍鈐鈑鈒鈔鈕鈞鈣鈥鈦鈧鈮鈰鈳鈴鈷鈸鈹鈺鈽鈾鈿鉀鉅鉈鉉鉋鉍鉑鉕鉗鉚鉛鉞鉢鉤鉦鉬鉭鉶鉸鉺鉻鉿銀銃銅銍銑銓銖銘銚銛銜銠銣銥銦銨銩銪銫銬銱銳銷銻銼鋁鋃鋅鋇鋌鋏鋒鋙鋝鋟鋣鋤鋥鋦鋨鋩鋪鋮鋯鋰鋱鋶鋸鋼錁錄錆錇錈錏錐錒錕錘錙錚錛錟錠錡錢錦錨錩錫錮錯錳錸鍀鍁鍃鍆鍇鍈鍋鍍鍔鍘鍚鍛鍠鍤鍥鍩鍬鍰鍵鍶鍺鎂鎄鎇鎊鎔鎖鎘鎛鎡鎢鎣鎦鎧鎩鎪鎬鎮鎰鎳鎵鎶鎿鏃鏇鏈鏌鏍鏐鏑鏗鏘鏜鏝鏞鏟鏡鏢鏤鏨鏰鏵鏷鏹鏽鐃鐋鐐鐒鐓鐔鐙鐠鐦鐧鐨鐫鐮鐲鐳鐵鐶鐸鐺鐿鑄鑊鑌鑑鑔鑕鑞鑠鑣鑥鑭鑰鑱鑲鑷鑹鑼鑽鑾鑿钁钂長門閂閃閆閈閉開閌閎閏閒間閔閘閡閣閥閨閩閫閬閭閱閶閹閻閼閽閾閿闃闈闊闋闌闍闐闒闓闔闕闖關闞闠闡闢闤闥陘陝陣陰陳陸陽隉隊階隕際隨險隯隱隴隸雋雖雙雛雜雞離難電霢霧霽靂靄靆靈靉靚靜靝靦靨鞏鞝鞽韃韉韋韌韍韓韙韜韝韞韻響頁頂頃項順頇須頊頌頎頏預頑頒頓頗領頜頡頤頦頭頮頰頲頴頷頸頹頻顆題額顎顏顒顓願顙顛類顢顥顧顫顬顯顰顱顳顴風颭颮颯颶颸颺颻颼飀飄飆飈飛飠飢飣飥飩飪飫飭飯飲飴飼飽飾飿餃餄餅餈餉養餌餎餏餑餒餓餕餖餘餚餛餜餞餡館餱餳餶餷餺餼餾餿饁饃饅饈饉饊饋饌饒饗饜饞饢馬馭馮馱馳馴馹駁駐駑駒駔駕駘駙駛駝駟駢駭駰駱駸駿騁騂騅騌騍騎騏騖騙騤騫騭騮騰騶騷騸騾驀驁驂驃驄驅驊驌驍驏驕驗驚驛驟驢驤驥驦驪驫骯髏髒體髕髖鬢鬧鬩鬮鬱鬹魎魘魚魛魢魨魯魴魷魺鮁鮃鮊鮋鮍鮎鮐鮑鮒鮓鮚鮜鮞鮦鮪鮫鮭鮮鮳鮶鮺鯀鯁鯇鯉鯊鯒鯔鯕鯖鯗鯛鯝鯡鯢鯤鯧鯨鯪鯫鯰鯴鯷鯽鯿鰁鰂鰃鰈鰉鰍鰏鰒鰓鰜鰟鰠鰣鰥鰨鰩鰭鰮鰱鰲鰳鰵鰷鰹鰺鰻鰼鰾鱂鱅鱈鱉鱒鱔鱖鱗鱘鱝鱟鱠鱣鱤鱧鱨鱭鱯鱷鱸鱺鳥鳧鳩鳲鳳鳴鳶鴆鴇鴉鴒鴕鴛鴝鴞鴟鴣鴦鴨鴯鴰鴴鴻鴿鵂鵃鵐鵑鵒鵓鵜鵝鵠鵡鵪鵬鵮鵯鵲鵷鵾鶇鶉鶊鶓鶖鶘鶚鶡鶥鶩鶬鶯鶲鶴鶹鶺鶻鶼鷀鷁鷂鷊鷓鷖鷗鷙鷚鷥鷦鷫鷯鷲鷳鷸鷹鷺鷽鸇鸌鸏鸕鸘鸚鸛鸝鸞鹹鹺鹼鹽麗麥麩麴麵黃黌點黨黲黴黶黷黽黿鼂鼉鼴齊齋齎齏齒齔齕齗齙齜齟齠齡齦齧齪齬齲齶齷龍龎龐龔龕龜鿓𣈶𣯶裡裏後隻髮發鬆臺檯準鬥幾係麼線繁'
+    const T2S_TO = '刾擜鿎鿏鲃鳚鳤鹮丢并乱亘亚伫占来仑侣俣伣侠伡伥俩俫仓个们伦伟侧侦杰伧伞备佣偬传伛债伤倾偻仅佥侨仆伪侥偾雇价仪侬亿侩俭傤傧俦侪侭偿优储俪傩傥俨凶兑儿兖内两册幂冻凛凯别删刭则刹刬刚剥剐剀创剧刘刽刿剑剂劲动务胜劳势勚劢勋励劝匀匦汇匮区协却厍厌厉厣参叁丛吃咤吴呐吕呙员呗问哑启唡唤丧乔单哟呛啬唝吗呜唢哔叹喽啯呕啧尝唛唠啸叽哓呒啴嘘咝哒哝哕嗳哙喷吨咛吓哜噜呖咙亸喾严嘤啭嗫嚣冁呓啰嘱囱囵国围园圆图垭执坚垩垴埚尧报场块茔垲埘涂坞尘堑垫坠堕坟垯垦坛垱埙压垒圹垆坏垄垅坜坝塆壮壶壸寿够梦伙夹奂奥奁夺奋姹妆姗娱娄妇娅娲媪妈袅妪妩娴婳妫媭娆婵娇嫱嫒嬷嫔婴婶娈孙学孪宫寝实宁审写宽宠宝将专寻对导尴届尸屃屉屡层屦属冈峰岘岛峡崃岗峥岽岚嵝崭岖嵚崂峤峣峄峃崄嵘岭屿岳岿峦巅岩巯卺帅师带帧帏帼帻帜币帮帱床库厕厢厩厦庼厨厮庙厂庑废广廪庐厅弑弪张强弹弥弯彟彦彨径从徕征彻恒耻悦悮怅闷凄恶恼恽恻爱惬悫怆恺忾栗态愠惨惭恸惯怄怂虑悭庆忧惫怜凭愦慭惮愤悯怃宪忆恳应怿懔怼懑恹惩懒怀悬忏惧慑恋戆戋戗戬战戯戏户抛捝挟扪扫抡挜挣挂采拣扬换挥搄损摇捣揾抢掴掼搂挚抠抟掺捞挦撑挠挢掸拨抚扑揿挞挝捡拥掳择击挡担据挤拟摈拧搁掷扩撷摆擞撸扰摅撵拢拦撄搀撺携摄攒挛摊搅揽敚败叙敌数敛毙敩斓斩断于时晋昼晕晖旸畅暂昵晔昙晓暧旷昽晒书会胧东栅栀枧条枭棁弃枨枣栋栈栖梾桠杨枫桢业极杩荣榅桤构枪杠梿椠椁椮桨椢椝桩乐枞楼标枢样榝桪朴树桦椫桡桥机椭横檩柽档桧槚检樯梼槟柠槛柜橹榈栉椟橼栎橱槠栌枥橥榇蘖栊榉樱栏权椤栾榄棂钦欧欤欢岁历归殁残殒殇殚殓殡歼杀壳毁殴毵毡氇气氢氩氲决没况汹浃泾涚凉泪渌净沦渊涞浅涣减沨涡测浑凑浈涌汤沟温浉涢湿沧灭涤荥沪滞渗卤浒浐滚满渔溇沤汉涟渍涨溆渐浆颍泼洁沩潜润浔溃滗涠涩浇涝沄涧渑泽滪泶浍淀浊浓泞溁浕济涛滥潍滨溅泺滤澛滢渎泻渖浏濒泸沥潇潆潴泷濑潋澜沣滠洒滩灏湾滦滟灾为乌烃无炼炜烟茕焕烦炀煴荧炝热颎炽烨灯炖烧烫焖营灿烛烩熏烬焘烁炉烂争爷尔墙牍牵荦牦犊牺状狭狈狰犹狲犸狱狮奖独狯猃狝狞获猎犷兽獭献猕猡现珐珲玮玚琐瑶莹玛玱琏琎玑瑷珰环玙瑸玺琼珑璎瓒瓯瓮产亩毕画异当畴叠痉疴痖疯疡痪瘗疮疟瘆疭瘘疗痨痫瘅疠瘪痴痒疖疬癞癣瘿瘾痈瘫癫皂皑疱皲皱盗盏尽监盘卢眦睁睐眍瞒瞆睑眬瞩矫硁硖砗砚硕砀砜确码硙砖硵碜碛矶硗硚硷础碍矿砺砾矾砻秘禄祸祯祎祃禅礼祢祷秃籼税秆禀种称稣积颖秾穑秽稳窝洼穷窑窎窭窥窜窍窦灶窃竞笔笋笕笺筝节范筑箧筼筿笃筛筚箦篓箪简篑箫筜帘篮筹箓篯箨籁笼签笾簖篱箩吁粤粽糁粪粮粝籴粜纟纠纪纣约红纡纥纨纫纹纳纽纾纯纰纼纱纮纸级纷纭纴纺细绂绁绅纻绍绀绋绐绌终组绊绗结绝绦绔绞络绚给绒绖统丝绛绢绑绡绠绨绤绥经综缍绿绸绻绶维绹绾纲网缀纶绺绮绽绰绫绵绲缁紧绯绪绬缃缄缂缉缎缔缗缘缌编缓縆缅纬缑缈练缏缇萦缙缢缒绉缣缞缚缜缟缛县缝缡缩纵缧缦絷缕缥总绩绷缫缪缯织缮缭绕绣缋绳绘茧缰缳缲缴绎继缤缱颣缬纩续缠缨纤缵缆罂罚骂罢罗罴羁芈群羟羡义膻习翚翘翙耧耢圣闻联聪声耸聩聂职聍听聋肃胁脉胫唇脱胀肾胨脶脑肿脚肠腽腘肤胶腻胆脍脓脸脐膑腊胪脔臜卧临与兴举旧舱舣舰舻艰刍苎兹荆庄茎荚苋华苌莱万荝莴叶荭荮苇荤莳蒀莅苍荪盖莲苁莼荜蒌蒋葱茑荫荨蒇荞荬莸荛蒉荡芜萧蓣蕰荟蓟芗蔷荙莶荐萨苧荠蓝荩艺药薮苈蔼蔺萚蕲芦苏苹藓蔹茏兰蓠萝蔂处虚虏号亏虬蛱蜕蚬蚀猬虾虱蜗蛳蚂萤蝼螀蛰蝈螨虮蝉蛲虫蛏蚁蚃蝇虿蝎蛴蝾蚝蜡蛎蟏蛊蚕蛮众术卫衮补装裈袆裤裢褛亵裥袯袄裣裆褴袜衬袭襕见觃规觅视觇觋觍觎亲觊觏觐觑觉览觌观觞觯触讠订讣计讯讧讨讦讱训讪讫记讹讶讼诀讷讻访设许诉诃诊诂诋讵诈诒诏评诐诇诎诅词咏诩询诣试诗诧诟诡诠诘话该详诜诙诖诔诛诓夸认诳诶诞诱诮语诚诫诬误诰诵诲说谁课谇诽谊訚调谄谆谈诿请诤诹诼谅论谂谀谍谞谝谥诨谔谛谐谏谕讳谙谌讽诸谚谖诺谋谒谓誊诌谎谜谧谑谡谤谦讲谢谣谟谪谬讴谨谩哗证谲讥谮识谯谭谱谵译议谴护诪誉谫读谉变詟雠谗让谰谶谠谳岂竖丰艳猪豮猫贝贞贠负财贡贫货贩贪贯责贮贳赀贰贵贬买贷贶费贴贻贸贺贲赂赁贿赅资贾贼赈赊宾赇赒赉赐赏赔赓贤卖贱赋赕质赌赖赗赚赙购赛赜贽赘赟赠赞赡赢赆赃赑赎赝赣赪赶赵趋趱迹践跄跸跖蹒踪跷跶趸踌跻跃踯跞踬蹰跹蹑蹿躜躏躯车轧轨军轪轩轫轭软轷轸轱轴轵轺轲轶轼较辂辁辀载轾辄辅轻辆辎辉辋辍辊辇辈轮辌辑辏输辐辗舆毂辖辕辘转辙轿辚轰辔轹轳办辞辫辩农迳这连进游运过达违遥逊递远适迟迁选遗辽迈还迩边逻逦郏邮郓乡邹邬郧邓郑邻郸邺郐邝酂郦腌丑蒏医酱酦酿衅酾酽释厘钅钆钇钌钊钉钋针钓钐钏钒钗钍钕钎钯钫钘钭钚钠钝钤钣钑钞钮钧钙钬钛钪铌铈钶铃钴钹铍钰钸铀钿钾钜铊铉铇铋铂钷钳铆铅钺钵钩钲钼钽铏铰铒铬铪银铳铜铚铣铨铢铭铫铦衔铑铷铱铟铵铥铕铯铐铞锐销锑锉铝锒锌钡铤铗锋铻锊锓铘锄锃锔锇铓铺铖锆锂铽锍锯钢锞录锖锫锩铔锥锕锟锤锱铮锛锬锭锜钱锦锚锠锡锢错锰铼锝锨锪钔锴锳锅镀锷铡钖锻锽锸锲锘锹锾键锶锗镁锿镅镑镕锁镉镈镃钨蓥镏铠铩锼镐镇镒镍镓鿔镎镞镟链镆镙镠镝铿锵镗镘镛铲镜镖镂錾镚铧镤镪锈铙铴镣铹镦镡镫镨锎锏镄镌镰镯镭铁镮铎铛镱铸镬镔鉴镲锧镴铄镳镥镧钥镵镶镊镩锣钻銮凿镢镋长门闩闪闫闬闭开闶闳闰闲间闵闸阂阁阀闺闽阃阆闾阅阊阉阎阏阍阈阌阒闱阔阕阑阇阗阘闿阖阙闯关阚阓阐辟阛闼陉陕阵阴陈陆阳陧队阶陨际随险陦隐陇隶隽虽双雏杂鸡离难电霡雾霁雳霭叇灵叆靓静靔腼靥巩绱鞒鞑鞯韦韧韨韩韪韬鞲韫韵响页顶顷项顺顸须顼颂颀颃预顽颁顿颇领颌颉颐颏头颒颊颋颕颔颈颓频颗题额颚颜颙颛愿颡颠类颟颢顾颤颥显颦颅颞颧风飐飑飒飓飔飏飖飕飗飘飙飚飞饣饥饤饦饨饪饫饬饭饮饴饲饱饰饳饺饸饼糍饷养饵饹饻饽馁饿馂饾馀肴馄馃饯馅馆糇饧馉馇馎饩馏馊馌馍馒馐馑馓馈馔饶飨餍馋馕马驭冯驮驰驯驲驳驻驽驹驵驾骀驸驶驼驷骈骇骃骆骎骏骋骍骓骔骒骑骐骛骗骙骞骘骝腾驺骚骟骡蓦骜骖骠骢驱骅骕骁骣骄验惊驿骤驴骧骥骦骊骉肮髅脏体髌髋鬓闹阋阄郁鬶魉魇鱼鱽鱾鲀鲁鲂鱿鲄鲅鲆鲌鲉鲏鲇鲐鲍鲋鲊鲒鲘鲕鲖鲔鲛鲑鲜鲓鲪鲝鲧鲠鲩鲤鲨鲬鲻鲯鲭鲞鲷鲴鲱鲵鲲鲳鲸鲮鲰鲶鲺鳀鲫鳊鳈鲗鳂鲽鳇鳅鲾鳆鳃鳒鳑鳋鲥鳏鳎鳐鳍鳁鲢鳌鳓鳘鲦鲣鲹鳗鳛鳔鳉鳙鳕鳖鳟鳝鳜鳞鲟鲼鲎鲙鳣鳡鳢鲿鲚鳠鳄鲈鲡鸟凫鸠鸤凤鸣鸢鸩鸨鸦鸰鸵鸳鸲鸮鸱鸪鸯鸭鸸鸹鸻鸿鸽鸺鸼鹀鹃鹆鹁鹈鹅鹄鹉鹌鹏鹐鹎鹊鹓鹍鸫鹑鹒鹋鹙鹕鹗鹖鹛鹜鸧莺鹟鹤鹠鹡鹘鹣鹚鹢鹞鹝鹧鹥鸥鸷鹨鸶鹪鹔鹩鹫鹇鹬鹰鹭鸴鹯鹱鹲鸬鹴鹦鹳鹂鸾咸鹾碱盐丽麦麸麹面黄黉点党黪霉黡黩黾鼋鼌鼍鼹齐斋赍齑齿龀龁龂龅龇龃龆龄龈啮龊龉龋腭龌龙厐庞龚龛龟鿒暅毶里里后只发发松台台准斗几系么线繁'
+    const T2S_EXTRA_UI = { 乾: '干', 幹: '干', 著: '着', 製: '制', 衝: '冲', 曆: '历', 迴: '回' }
+    const T2S_MAP = (() => {
+      const map = new Map()
+      const from = Array.from(T2S_FROM)
+      const to = Array.from(T2S_TO)
+      for (let i = 0; i < from.length; i++) map.set(from[i], to[i])
+      for (const k of Object.keys(T2S_EXTRA_UI)) if (!map.has(k)) map.set(k, T2S_EXTRA_UI[k])
+      return map
+    })()
+    // 大陸慣用詞（先於逐字轉換；較長詞優先）
+    const UI_PHRASES_T2S = [
+      ['設定集', '设定集'], ['設定科普', '设定科普'], ['原作設定', '原作设定'], ['人物設定', '人物设定'], ['世界設定', '世界设定'],
+      ['設定', '设置'], ['預設', '默认'], ['載入', '加载'], ['儲存', '保存'], ['匯出', '导出'], ['匯入', '导入'],
+      ['檔案', '文件'], ['視窗', '窗口'], ['介面', '界面'], ['資訊', '信息'], ['資料', '数据'], ['軟體', '软件'],
+      ['程式碼', '代码'], ['程式', '程序'], ['重新整理', '刷新'], ['全域', '全局'], ['最佳化', '优化'],
+      ['預覽', '预览'], ['網路', '网络'], ['記憶體', '内存'], ['乾淨', '干净'],
+    ].sort((a, b) => b[0].length - a[0].length)
+
+    function toSimplified(input) {
+      let s = String(input == null ? '' : input)
+      if (!s) return s
+      for (let i = 0; i < UI_PHRASES_T2S.length; i++) {
+        const pair = UI_PHRASES_T2S[i]
+        if (s.indexOf(pair[0]) >= 0) s = s.split(pair[0]).join(pair[1])
+      }
+      let out = ''
+      for (const ch of s) out += T2S_MAP.get(ch) || ch
+      return out
+    }
+
+    function readLocalePref() {
+      try {
+        if (typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function') {
+          const v = localStorage.getItem(PREF_LOCALE_KEY)
+          if (v === 'zh-CN' || v === 'zh-TW') return v
         }
-        @keyframes ap-fade-in {
-          from { opacity: 0; transform: translateY(6px); }
-          to { opacity: 1; transform: translateY(0); }
+      } catch {}
+      return 'zh-TW'
+    }
+
+    let activeLocale = readLocalePref()
+    const localeListeners = new Set()
+    const getLocale = () => activeLocale
+    function setLocale(next) {
+      if ((next !== 'zh-TW' && next !== 'zh-CN') || next === activeLocale) return
+      activeLocale = next
+      try {
+        if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') localStorage.setItem(PREF_LOCALE_KEY, next)
+      } catch {}
+      for (const fn of Array.from(localeListeners)) {
+        try { fn() } catch {}
+      }
+    }
+    function useLocale() {
+      const [, bump] = React.useState(0)
+      React.useEffect(() => {
+        const fn = () => bump((n) => n + 1)
+        localeListeners.add(fn)
+        return () => { localeListeners.delete(fn) }
+      }, [])
+      return activeLocale
+    }
+    const tl = (s) => (activeLocale === 'zh-CN' ? toSimplified(s) : s)
+
+    // ── v1.50.1 亮暗色切換（light / dark，未手動設定時跟隨酒館 body[data-ds-dark-theme]）──
+    const PREF_THEME_KEY = 'dsh-autoproof:theme'
+    function readThemePref() {
+      try {
+        if (typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function') {
+          const v = localStorage.getItem(PREF_THEME_KEY)
+          if (v === 'light' || v === 'dark') return v
         }
-        @keyframes ap-sheen {
-          from { transform: translateX(-130%) skewX(-18deg); }
-          to { transform: translateX(240%) skewX(-18deg); }
+      } catch {}
+      return 'auto'
+    }
+    function resolveTheme(pref = activeThemePref) {
+      if (pref === 'light' || pref === 'dark') return pref
+      try {
+        if (typeof document !== 'undefined' && document.body && typeof document.body.hasAttribute === 'function') {
+          return document.body.hasAttribute('data-ds-dark-theme') ? 'dark' : 'light'
         }
-        .ap-modal {
-          --ap-surface: var(--dsh-tavern-accent-surface, var(--dsw-alias-bg-layer-1, var(--gal-ui-surface, #1e293b)));
-          --ap-bg: var(--dsh-tavern-accent-cream, var(--dsw-alias-bg-base, #0f172a));
-          --ap-accent: var(--dsh-tavern-accent, var(--dsw-alias-brand-primary, var(--gal-ui-accent, #38bdf8)));
-          --ap-accent-ink: var(--dsw-alias-brand-text, var(--gal-ui-accent-ink, #ffffff));
-          --ap-accent-soft: var(--dsh-tavern-accent-soft, color-mix(in srgb, var(--ap-accent) 14%, transparent));
-          --ap-accent-border: var(--dsh-tavern-accent-border, color-mix(in srgb, var(--ap-accent) 42%, transparent));
-          --ap-ink: var(--dsh-tavern-accent-ink, var(--dsw-alias-label-primary, var(--gal-ui-ink, #f8fafc)));
-          --ap-muted: var(--dsh-tavern-accent-muted, var(--dsw-alias-label-secondary, #94a3b8));
-          --ap-border: var(--dsh-tavern-accent-hairline, var(--dsw-alias-border-l1, rgba(148, 163, 184, 0.24)));
-          --ap-panel: color-mix(in srgb, var(--ap-bg) 46%, var(--ap-surface) 54%);
-          --ap-panel-soft: color-mix(in srgb, var(--ap-bg) 74%, var(--ap-surface) 26%);
-          --ap-good: #059669;
-          --ap-good-soft: color-mix(in srgb, #10b981 13%, transparent);
-          --ap-good-border: color-mix(in srgb, #10b981 36%, transparent);
-          --ap-warn: #b45309;
-          --ap-warn-soft: color-mix(in srgb, #f59e0b 14%, transparent);
-          --ap-warn-border: color-mix(in srgb, #f59e0b 40%, transparent);
-          --ap-bad: var(--dsh-tavern-accent-error, #dc2626);
-          --ap-bad-soft: color-mix(in srgb, var(--ap-bad) 13%, transparent);
-          --ap-bad-border: color-mix(in srgb, var(--ap-bad) 36%, transparent);
-          --ap-radius: var(--dsh-tavern-radius-lg, 14px);
-          --ap-radius-md: var(--dsh-tavern-radius-md, 9px);
-          --ap-radius-sm: var(--dsh-tavern-radius-sm, 6px);
-          --ap-font: var(--dsh-tavern-font-sans, system-ui, -apple-system, "PingFang TC", "Microsoft JhengHei", sans-serif);
-          --ap-display-font: var(--dsh-tavern-font-display, var(--ap-font));
-          --ap-shadow: 0 22px 54px rgba(15, 23, 42, 0.28);
+      } catch {}
+      return 'light'
+    }
+    let activeThemePref = readThemePref()
+    const themeListeners = new Set()
+    const getThemePref = () => activeThemePref
+    const getTheme = () => resolveTheme(activeThemePref)
+    function setTheme(next) {
+      if (next !== 'light' && next !== 'dark' && next !== 'auto') return
+      activeThemePref = next
+      try {
+        if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
+          if (next === 'auto' && typeof localStorage.removeItem === 'function') localStorage.removeItem(PREF_THEME_KEY)
+          else localStorage.setItem(PREF_THEME_KEY, next)
+        }
+      } catch {}
+      for (const fn of Array.from(themeListeners)) {
+        try { fn() } catch {}
+      }
+    }
+    function useTheme() {
+      const [, bump] = React.useState(0)
+      React.useEffect(() => {
+        const fn = () => bump((n) => n + 1)
+        themeListeners.add(fn)
+        return () => { themeListeners.delete(fn) }
+      }, [])
+      return getTheme()
+    }
+
+    const LOCALIZED_PROPS = ['title', 'placeholder', 'aria-label', 'label']
+    function localizeNode(node) {
+      if (typeof node === 'string') return toSimplified(node)
+      if (Array.isArray(node)) return node.map(localizeNode)
+      return node
+    }
+    // 所有 UI 元素皆經此建立：zh-CN 時自動轉換字串子節點與 title／placeholder／aria-label
+    function h(type, props, ...children) {
+      if (activeLocale !== 'zh-CN' || (props && props['data-ap-raw'])) return rawH(type, props, ...children)
+      let nextProps = props
+      if (props && typeof props === 'object') {
+        for (const k of LOCALIZED_PROPS) {
+          if (typeof props[k] === 'string') {
+            if (nextProps === props) nextProps = Object.assign({}, props)
+            nextProps[k] = toSimplified(props[k])
+          }
+        }
+      }
+      return rawH(type, nextProps, ...children.map(localizeNode))
+    }
+    // 使用者資料（改動對比、範文、專名對照…）：不轉換
+    const rawText = (s) => rawH('span', { 'data-ap-raw': 1 }, s)
+
+
+    // ── v1.50 琉璃光學顯微艙（Prism）視覺系統：磨砂玻璃 · Bento 雙欄 · 膠囊分頁 · 雙色光暈 · 游標聚光 · 點擊波紋 ──
+    const STYLE_VER = '1.50.2-prism'
+    const AUTOPROOF_CSS = `
+        @keyframes apf-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+        @keyframes apf-spin-rev { from { transform: rotate(360deg); } to { transform: rotate(0deg); } }
+        @keyframes apf-fade-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+        @keyframes apf-sheen { from { transform: translateX(-130%) skewX(-18deg); } to { transform: translateX(260%) skewX(-18deg); } }
+        @keyframes apf-drift { 0% { transform: translate3d(-1.5%, -1%, 0) scale(1); } 100% { transform: translate3d(1.5%, 1.2%, 0) scale(1.04); } }
+        @keyframes apf-silk { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -120; } }
+        @keyframes apf-node { 0%, 100% { opacity: 0.45; transform: scale(1); } 50% { opacity: 0.95; transform: scale(1.3); } }
+        @keyframes apf-breathe { 0%, 100% { transform: scale(0.95); opacity: 0.82; } 50% { transform: scale(1.06); opacity: 1; } }
+        @keyframes apf-beam { 0% { transform: translateX(-110%); } 100% { transform: translateX(230%); } }
+        @keyframes apf-halo { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ap-accent) 60%, transparent); } 75% { box-shadow: 0 0 0 7px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+        @keyframes apf-ripple { 0% { transform: scale(0); opacity: 0.5; } 100% { transform: scale(4.2); opacity: 0; } }
+
+        .apf-modal {
+          --ap-solid: #EEF3FB;
+          --ap-bg: rgba(236, 243, 252, 0.88);
+          --ap-surface: rgba(255, 255, 255, 0.70);
+          --ap-panel: rgba(224, 235, 249, 0.62);
+          --ap-panel-soft: rgba(208, 223, 243, 0.55);
+          --ap-ink: #141C2B;
+          --ap-text: #141C2B;
+          --ap-muted: #4A5B76;
+          --ap-accent: #1868CE;
+          --ap-accent-ink: #FFFFFF;
+          --ap-secondary: #0F8B8D;
+          --ap-accent-soft: rgba(24, 104, 206, 0.11);
+          --ap-accent-border: rgba(24, 104, 206, 0.38);
+          --ap-border: rgba(20, 34, 60, 0.13);
+          --ap-good: #0A8A63;
+          --ap-good-soft: color-mix(in srgb, #0A8A63 12%, transparent);
+          --ap-good-border: color-mix(in srgb, #0A8A63 38%, transparent);
+          --ap-warn: #A85F0B;
+          --ap-warn-soft: color-mix(in srgb, #D98A1D 14%, transparent);
+          --ap-warn-border: color-mix(in srgb, #D98A1D 44%, transparent);
+          --ap-bad: #C2345B;
+          --ap-bad-soft: color-mix(in srgb, #C2345B 11%, transparent);
+          --ap-bad-border: color-mix(in srgb, #C2345B 38%, transparent);
+          --ap-radius: 22px;
+          --ap-radius-md: 16px;
+          --ap-radius-sm: 12px;
+          --ap-font: system-ui, -apple-system, "PingFang TC", "PingFang SC", "Microsoft JhengHei", "Microsoft YaHei", "Noto Sans CJK TC", "Noto Sans CJK SC", sans-serif;
+          --ap-display-font: var(--ap-font);
+          --ap-shadow: 0 28px 64px -22px rgba(24, 52, 96, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+          position: relative;
+          isolation: isolate;
           display: block;
           box-sizing: border-box;
+          overflow: hidden;
           font-family: var(--ap-font);
-          background: var(--ap-surface);
+          font-size: 13px;
+          line-height: 1.55;
           color: var(--ap-ink);
+          background: var(--ap-bg);
           border: 1px solid var(--ap-border);
           border-radius: var(--ap-radius);
           box-shadow: var(--ap-shadow);
-          animation: ap-fade-in 0.22s ease-out both;
+          backdrop-filter: blur(22px) saturate(150%);
+          -webkit-backdrop-filter: blur(22px) saturate(150%);
+          animation: apf-fade-in 0.26s cubic-bezier(0.16, 1, 0.3, 1) both;
         }
-        body[data-ds-dark-theme] .ap-modal {
-          --ap-good: #34d399;
-          --ap-warn: #fbbf24;
-          --ap-bad: var(--dsh-tavern-accent-error, #f87171);
-          --ap-shadow: 0 26px 62px rgba(0, 0, 0, 0.58);
+        body[data-ds-dark-theme] .apf-modal:not([data-ap-theme="light"]),
+        .apf-modal[data-ap-theme="dark"] {
+          --ap-solid: #0F1726;
+          --ap-bg: rgba(12, 19, 33, 0.90);
+          --ap-surface: rgba(24, 35, 56, 0.62);
+          --ap-panel: rgba(15, 23, 39, 0.58);
+          --ap-panel-soft: rgba(44, 60, 90, 0.50);
+          --ap-ink: #EEF4FF;
+          --ap-text: #EEF4FF;
+          --ap-muted: #98AAC7;
+          --ap-accent: #56C2FF;
+          --ap-accent-ink: #06121F;
+          --ap-secondary: #46E0B8;
+          --ap-accent-soft: rgba(86, 194, 255, 0.14);
+          --ap-accent-border: rgba(86, 194, 255, 0.42);
+          --ap-border: rgba(255, 255, 255, 0.12);
+          --ap-good: #46E0B8;
+          --ap-good-soft: color-mix(in srgb, #46E0B8 13%, transparent);
+          --ap-good-border: color-mix(in srgb, #46E0B8 38%, transparent);
+          --ap-warn: #F7B955;
+          --ap-warn-soft: color-mix(in srgb, #F7B955 14%, transparent);
+          --ap-warn-border: color-mix(in srgb, #F7B955 42%, transparent);
+          --ap-bad: #F47295;
+          --ap-bad-soft: color-mix(in srgb, #F47295 14%, transparent);
+          --ap-bad-border: color-mix(in srgb, #F47295 40%, transparent);
+          --ap-shadow: 0 32px 72px -20px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.14);
         }
-        .ap-modal * { box-sizing: border-box; }
-        .ap-modal .ap-title {
+        .apf-modal * { box-sizing: border-box; }
+        .apf-modal::before {
+          content: "";
+          position: absolute;
+          inset: 0 0 auto 0;
+          height: 1.5px;
+          z-index: 3;
+          pointer-events: none;
+          background: linear-gradient(90deg, transparent, var(--ap-accent), var(--ap-secondary), transparent);
+        }
+        .apf-modal > *:not(.apf-bg) { position: relative; z-index: 1; }
+        .apf-modal.apf-modal-flex { display: flex; flex-direction: column; }
+        .apf-modal-scroll {
+          flex: 1 1 auto;
+          min-height: 0;
+          overflow-y: auto;
+          padding-right: 2px;
+          -webkit-overflow-scrolling: touch;
+          overscroll-behavior: contain;
+        }
+        .apf-scroll {
+          -webkit-overflow-scrolling: touch;
+          overscroll-behavior: contain;
+        }
+
+        /* Atmosphere: dual-hue aura + orbit rings + cursor spotlight */
+        .apf-modal > .apf-bg { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
+        .apf-bg::before {
+          content: "";
+          position: absolute;
+          inset: -8%;
+          background:
+            radial-gradient(55% 48% at 10% 10%, color-mix(in srgb, var(--ap-accent) 17%, transparent), transparent 72%),
+            radial-gradient(52% 48% at 92% 90%, color-mix(in srgb, var(--ap-secondary) 15%, transparent), transparent 72%);
+          animation: apf-drift 16s ease-in-out infinite alternate;
+          will-change: transform;
+        }
+        .apf-bg::after {
+          content: "";
+          position: absolute;
+          inset: 0;
+          background: radial-gradient(260px circle at var(--lx, 50%) var(--ly, 16%), color-mix(in srgb, var(--ap-accent) 15%, transparent), transparent 72%);
+        }
+        .apf-orbits { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0.26; z-index: 1; }
+        .apf-orbit-spin { transform-box: fill-box; transform-origin: center; animation: apf-spin 64s linear infinite; }
+        .apf-orbit-rev { transform-box: fill-box; transform-origin: center; animation: apf-spin-rev 78s linear infinite; }
+        .apf-silk { animation: apf-silk 9s linear infinite; }
+        .apf-node { transform-box: fill-box; transform-origin: center; animation: apf-node 4.2s ease-in-out infinite; }
+
+        /* Header */
+        .apf-head {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          flex-wrap: wrap;
+          padding-bottom: 12px;
+          margin-bottom: 12px;
+          border-bottom: 1px solid var(--ap-border);
+        }
+        .apf-head-brand { display: flex; align-items: center; gap: 11px; min-width: 0; }
+        .apf-head-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+        .apf-logo {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          flex: none;
+          border-radius: 32%;
+          color: var(--ap-accent-ink);
+          background: linear-gradient(135deg, var(--ap-accent), var(--ap-secondary));
+          box-shadow: 0 8px 18px -8px color-mix(in srgb, var(--ap-accent) 70%, transparent);
+        }
+        .apf-modal .apf-title {
           margin: 0;
           font-family: var(--ap-display-font);
           font-size: 15px;
-          font-weight: 700;
+          font-weight: 750;
           line-height: 1.35;
           color: var(--ap-ink);
         }
-        .ap-modal .ap-sub {
-          font-size: 11px;
-          color: var(--ap-muted);
-          margin-top: 2px;
+        .apf-modal .apf-sub { font-size: 11px; color: var(--ap-muted); margin-top: 2px; }
+
+        /* Locale switch (繁 / 简) */
+        .apf-locale-switch {
+          display: inline-flex;
+          gap: 2px;
+          padding: 2px;
+          border-radius: 999px;
+          border: 1px solid var(--ap-border);
+          background: var(--ap-panel);
         }
-        .ap-modal .ap-btn {
+        .apf-locale-btn {
+          position: relative;
+          overflow: hidden;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 4px;
+          min-width: 32px;
+          padding: 3px 10px;
+          border: none;
+          border-radius: 999px;
+          background: transparent;
+          color: var(--ap-muted);
+          font: inherit;
+          font-size: 12px;
+          font-weight: 750;
+          cursor: pointer;
+          transition: background-color 0.2s ease, color 0.2s ease, transform 0.2s ease;
+        }
+        .apf-locale-btn:hover { color: var(--ap-ink); }
+        .apf-locale-btn.is-active {
+          color: var(--ap-accent-ink);
+          background: linear-gradient(125deg, var(--ap-accent), var(--ap-secondary));
+          box-shadow: 0 4px 12px -4px color-mix(in srgb, var(--ap-accent) 60%, transparent);
+        }
+
+        /* Buttons */
+        .apf-modal .apf-btn {
           position: relative;
           overflow: hidden;
           display: inline-flex;
           align-items: center;
           justify-content: center;
           gap: 5px;
-          padding: 6px 12px;
-          border-radius: var(--ap-radius-sm);
+          padding: 6px 13px;
+          border-radius: 999px;
+          border: 1px solid var(--ap-border);
+          background: var(--ap-surface);
+          color: var(--ap-ink);
           font-size: 12px;
-          font-weight: 600;
+          font-weight: 650;
           font-family: inherit;
           cursor: pointer;
-          transition: transform 0.15s ease, filter 0.15s ease, background 0.18s ease, border-color 0.18s ease;
           white-space: nowrap;
+          transition: transform 0.16s ease, filter 0.16s ease, background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
         }
-        .ap-modal .ap-btn:hover:not(:disabled) {
-          transform: translateY(-1px);
-          filter: brightness(1.06);
+        .apf-modal .apf-btn:hover:not(:disabled) { transform: translateY(-1px); border-color: var(--ap-accent-border); filter: brightness(1.05); }
+        .apf-modal .apf-btn:active:not(:disabled) { transform: translateY(0) scale(0.985); }
+        .apf-modal .apf-btn:disabled { opacity: 0.6; cursor: wait; }
+        .apf-modal .apf-btn-sm { padding: 3px 10px; font-size: 11.5px; }
+        .apf-modal .apf-btn-icon { padding: 5px 8px; border-color: transparent; background: transparent; color: var(--ap-muted); }
+        .apf-modal .apf-btn-primary {
+          background: linear-gradient(120deg, var(--ap-accent), var(--ap-secondary)) !important;
+          border-color: transparent !important;
+          color: var(--ap-accent-ink) !important;
+          box-shadow: 0 8px 20px -8px color-mix(in srgb, var(--ap-accent) 70%, transparent);
         }
-        .ap-modal .ap-btn:active:not(:disabled) {
-          transform: translateY(0) scale(0.985);
-        }
-        .ap-modal .ap-btn:disabled {
-          opacity: 0.6;
-          cursor: wait;
-        }
-        .ap-modal .ap-btn-primary::after {
+        .apf-modal .apf-btn-primary::after {
           content: "";
           position: absolute;
           inset: 0;
           width: 45%;
-          background: linear-gradient(90deg, transparent, rgba(255,255,255,0.24), transparent);
+          background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.34), transparent);
           transform: translateX(-140%) skewX(-18deg);
           pointer-events: none;
         }
-        .ap-modal .ap-btn-primary:hover:not(:disabled)::after {
-          animation: ap-sheen 0.65s ease;
-        }
-        .ap-modal .ap-tab-bar {
+        .apf-modal .apf-btn-primary:hover:not(:disabled)::after { animation: apf-sheen 0.65s ease; }
+
+        /* Presets + tab dock */
+        .apf-presets { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+        .apf-preset-lbl { font-size: 11px; font-weight: 700; color: var(--ap-muted); margin-right: 2px; }
+        .apf-modal .apf-tab-bar {
           display: flex;
           flex-wrap: wrap;
-          gap: 6px;
+          gap: 4px;
           padding: 4px;
-          border-radius: var(--ap-radius-md);
-          background: var(--ap-panel-soft);
-          border: 1px solid var(--ap-border);
           margin-bottom: 12px;
+          border-radius: 22px;
+          background: var(--ap-panel);
+          border: 1px solid var(--ap-border);
+          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
         }
-        .ap-modal .ap-tab {
+        .apf-modal .apf-tab {
+          position: relative;
+          overflow: hidden;
           flex: 1 1 auto;
-          padding: 6px 10px;
-          border-radius: var(--ap-radius-sm);
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 6px;
+          padding: 7px 12px;
           border: none;
+          border-radius: 999px;
+          background: transparent;
+          color: var(--ap-muted);
           font-size: 12px;
-          font-weight: 600;
+          font-weight: 650;
           font-family: inherit;
           cursor: pointer;
           white-space: nowrap;
-          transition: background 0.18s ease, color 0.18s ease;
+          transition: background-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
         }
-        .ap-modal .ap-field {
+        .apf-modal .apf-tab:hover { color: var(--ap-ink); }
+        .apf-modal .apf-tab.is-active {
+          color: var(--ap-accent-ink);
+          background: linear-gradient(125deg, var(--ap-accent), var(--ap-secondary));
+          box-shadow: 0 6px 16px -6px color-mix(in srgb, var(--ap-accent) 65%, transparent);
+        }
+        .apf-tab-cnt {
+          font-size: 10px;
+          font-weight: 750;
+          padding: 0 6px;
+          border-radius: 999px;
+          line-height: 1.5;
+          background: color-mix(in srgb, currentColor 16%, transparent);
+          font-variant-numeric: tabular-nums;
+        }
+
+        /* Bento fields */
+        .apf-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+        @media (max-width: 640px) { .apf-fields { grid-template-columns: 1fr; } }
+        .apf-modal .apf-field {
           padding: 10px 12px;
+          margin: 0;
           border-radius: var(--ap-radius-md);
-          background: var(--ap-panel);
+          background: var(--ap-surface);
           border: 1px solid var(--ap-border);
-          margin-bottom: 8px;
+          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+          backdrop-filter: blur(10px);
+          -webkit-backdrop-filter: blur(10px);
           transition: border-color 0.18s ease;
         }
-        .ap-modal .ap-field:hover {
-          border-color: var(--ap-accent-border);
-        }
-        .ap-modal .ap-switch {
+        .apf-modal .apf-field:hover { border-color: var(--ap-accent-border); }
+        .apf-modal .apf-field.is-wide { grid-column: 1 / -1; }
+        .apf-modal .apf-switch {
           position: relative;
-          width: 40px;
-          height: 22px;
-          border-radius: 999px;
+          width: 44px;
+          height: 24px;
+          flex-shrink: 0;
           padding: 0;
+          border-radius: 999px;
           border: 1px solid var(--ap-border);
           background: var(--ap-panel-soft);
           cursor: pointer;
-          flex-shrink: 0;
-          transition: background 0.2s ease, border-color 0.2s ease;
+          transition: background 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
         }
-        .ap-modal .ap-switch[data-on="true"] {
-          background: var(--ap-accent);
-          border-color: var(--ap-accent);
+        .apf-modal .apf-switch[data-on="true"] {
+          background: linear-gradient(90deg, var(--ap-accent), var(--ap-secondary));
+          border-color: transparent;
+          box-shadow: 0 0 12px color-mix(in srgb, var(--ap-accent) 45%, transparent);
         }
-        .ap-modal .ap-switch-thumb {
+        .apf-modal .apf-switch-thumb {
           position: absolute;
           top: 2px;
           left: 2px;
-          width: 16px;
-          height: 16px;
+          width: 18px;
+          height: 18px;
           border-radius: 999px;
           background: var(--ap-ink);
           box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
-          transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.2s ease;
+          transition: transform 0.24s cubic-bezier(0.34, 1.4, 0.64, 1), background 0.2s ease;
         }
-        .ap-modal .ap-switch[data-on="true"] .ap-switch-thumb {
-          transform: translateX(18px);
-          background: var(--ap-accent-ink);
+        .apf-modal .apf-switch[data-on="true"] .apf-switch-thumb {
+          transform: translateX(20px);
+          background: #FFFFFF;
+          box-shadow: 0 0 6px rgba(255, 255, 255, 0.85);
         }
-        .ap-modal .ap-input,
-        .ap-modal .ap-select,
-        .ap-modal .ap-textarea {
+        .apf-modal .apf-input,
+        .apf-modal .apf-select,
+        .apf-modal .apf-textarea {
           border-radius: var(--ap-radius-sm);
           border: 1px solid var(--ap-border);
           background: var(--ap-panel-soft);
@@ -196,76 +503,495 @@ window.__ModuleLoader__.load({
           font-size: 12px;
           font-family: inherit;
           outline: none;
-          transition: border-color 0.16s ease;
+          transition: border-color 0.16s ease, box-shadow 0.16s ease;
         }
-        .ap-modal .ap-input:focus,
-        .ap-modal .ap-select:focus,
-        .ap-modal .ap-textarea:focus {
+        .apf-modal .apf-select option { background: var(--ap-solid); color: var(--ap-ink); }
+        .apf-modal .apf-input:focus,
+        .apf-modal .apf-select:focus,
+        .apf-modal .apf-textarea:focus {
           border-color: var(--ap-accent);
+          box-shadow: 0 0 0 3px color-mix(in srgb, var(--ap-accent) 18%, transparent);
         }
-        .ap-modal .ap-help-box {
+        .apf-modal .apf-help-box {
           margin-top: 8px;
           padding: 8px 10px;
           border-radius: var(--ap-radius-sm);
           background: var(--ap-accent-soft);
-          border-left: 3px solid var(--ap-accent);
+          border: 1px solid var(--ap-accent-border);
           color: var(--ap-ink);
           font-size: 12px;
           line-height: 1.55;
           white-space: pre-line;
-          animation: ap-fade-in 0.18s ease-out both;
+          animation: apf-fade-in 0.18s ease-out both;
         }
-        .ap-modal .ap-spinner-ring {
-          animation: ap-spin 1.05s linear infinite;
-          transform-origin: 50% 50%;
-          will-change: transform;
+        .apf-modal .apf-pill {
+          display: inline-flex;
+          align-items: center;
+          padding: 1px 8px;
+          border-radius: 999px;
+          border: 1px solid var(--ap-border);
+          font-size: 10.5px;
+          font-weight: 700;
         }
-        .ap-modal .ap-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
-        .ap-modal .ap-scroll::-webkit-scrollbar-track { background: transparent; }
-        .ap-modal .ap-scroll::-webkit-scrollbar-thumb {
-          background: color-mix(in srgb, var(--ap-muted) 35%, transparent);
+        .apf-modal details { border-radius: var(--ap-radius-md) !important; }
+        .apf-modal details > summary { user-select: none; }
+
+        /* Footer + scroll */
+        .apf-modal .apf-foot {
+          display: flex;
+          flex: none;
+          flex-wrap: wrap;
+          gap: 8px;
+          align-items: center;
+          justify-content: space-between;
+          margin-top: 12px;
+          padding-top: 12px;
+          border-top: 1px solid var(--ap-border);
+        }
+        .apf-modal .apf-scroll::-webkit-scrollbar,
+        .apf-modal .apf-modal-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+        .apf-modal .apf-scroll::-webkit-scrollbar-track,
+        .apf-modal .apf-modal-scroll::-webkit-scrollbar-track { background: transparent; }
+        .apf-modal .apf-scroll::-webkit-scrollbar-thumb,
+        .apf-modal .apf-modal-scroll::-webkit-scrollbar-thumb {
+          background: color-mix(in srgb, var(--ap-muted) 38%, transparent);
           border-radius: 999px;
         }
+
+        /* Report */
+        .apf-modal .apf-hero {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: space-between;
+          gap: 12px;
+          width: 100%;
+          height: auto;
+          aspect-ratio: auto;
+          min-height: 0;
+          padding: 12px 14px;
+          margin-bottom: 10px;
+          border-radius: var(--ap-radius-md);
+          background: var(--ap-surface);
+          border: 1px solid var(--ap-border);
+          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+        }
+        .apf-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
+        @media (max-width: 560px) { .apf-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+        .apf-modal .apf-kpi {
+          padding: 8px 11px;
+          border-radius: var(--ap-radius-sm);
+          background: var(--ap-surface);
+          border: 1px solid var(--ap-border);
+        }
+        .apf-kpi-k { font-size: 10.5px; font-weight: 650; color: var(--ap-muted); }
+        .apf-kpi-v { margin-top: 1px; font-size: 16px; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--ap-ink); }
+        .apf-kpi-s { margin-top: 1px; font-size: 10.5px; color: var(--ap-muted); }
+        .apf-modal .apf-sec {
+          margin: 14px 0 4px;
+          padding-bottom: 4px;
+          border-bottom: 1px solid var(--ap-accent-border);
+          font-size: 12px;
+          font-weight: 750;
+          letter-spacing: 0.03em;
+          color: var(--ap-accent);
+        }
+        .apf-modal .apf-kv-list {
+          padding: 2px 12px;
+          border-radius: var(--ap-radius-md);
+          background: var(--ap-surface);
+          border: 1px solid var(--ap-border);
+        }
+        .apf-modal .apf-kv {
+          display: flex;
+          justify-content: space-between;
+          align-items: flex-start;
+          gap: 12px;
+          padding: 7px 0;
+          border-bottom: 1px solid var(--ap-border);
+          font-size: 12.5px;
+        }
+        .apf-modal .apf-kv:last-child { border-bottom: none; }
+        .apf-kv-list > .apf-sec:first-child { margin-top: 6px; }
+        .apf-kv-k { color: var(--ap-muted); flex-shrink: 0; }
+        .apf-kv-v { text-align: right; word-break: break-word; font-weight: 650; }
+        .apf-diff-list {
+          padding: 10px;
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+          max-height: 380px;
+          overflow-y: auto;
+          -webkit-overflow-scrolling: touch;
+          overscroll-behavior: contain;
+        }
+        .apf-modal .apf-diff {
+          display: block;
+          flex: none;
+          width: 100%;
+          border-radius: var(--ap-radius-sm);
+          border: 1px solid var(--ap-border);
+          overflow: hidden;
+          background: var(--ap-panel);
+        }
+        .apf-diff-meta {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 6px;
+          width: 100%;
+          padding: 6px 10px;
+          font-size: 11px;
+          color: var(--ap-muted);
+          border-bottom: 1px solid var(--ap-border);
+        }
+        .apf-diff-meta b { color: var(--ap-accent); font-weight: 700; }
+        .apf-diff-cols { display: grid; grid-template-columns: 1fr 1fr; }
+        @media (max-width: 600px) { .apf-diff-cols { grid-template-columns: 1fr; } }
+        .apf-diff-before, .apf-diff-after { padding: 8px 10px; font-size: 12px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; }
+        .apf-diff-before { background: var(--ap-bad-soft); border-right: 1px solid var(--ap-border); }
+        .apf-diff-after { background: var(--ap-good-soft); }
+        @media (max-width: 600px) { .apf-diff-before { border-right: none; border-bottom: 1px solid var(--ap-border); } }
+        .apf-diff-tag { display: block; margin-bottom: 2px; font-size: 10px; font-weight: 800; letter-spacing: 0.08em; }
+        .apf-diff-before .apf-diff-tag { color: var(--ap-bad); }
+        .apf-diff-after .apf-diff-tag { color: var(--ap-good); }
+        .apf-model-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+        .apf-tr-row { display: flex; justify-content: space-between; gap: 8px; }
+        .apf-foot-group { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+
+        /* Runner (always animated — never frozen by reduced-motion) */
+        .apf-run-rings { position: relative; width: 96px; height: 96px; margin: 4px auto 14px; display: grid; place-items: center; }
+        .apf-run-ring { position: absolute; }
+        .apf-live .apf-run-a { inset: 0; animation: apf-spin 1.9s linear infinite; transform-origin: 50% 50%; will-change: transform; }
+        .apf-live .apf-run-b { inset: 11px; animation: apf-spin-rev 2.8s linear infinite; transform-origin: 50% 50%; will-change: transform; }
+        .apf-live .apf-run-core { animation: apf-breathe 1.8s ease-in-out infinite; }
+        .apf-run-beam-track { position: relative; width: 190px; height: 5px; margin: 12px auto 0; border-radius: 999px; overflow: hidden; background: var(--ap-panel-soft); }
+        .apf-live .apf-run-beam {
+          position: absolute;
+          inset: 0;
+          width: 45%;
+          border-radius: 999px;
+          background: linear-gradient(90deg, transparent, var(--ap-accent), var(--ap-secondary), transparent);
+          animation: apf-beam 1.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+        }
+        .apf-run-stages { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 12px; }
+        .apf-run-stage {
+          padding: 3px 10px;
+          border-radius: 999px;
+          border: 1px solid var(--ap-border);
+          background: var(--ap-surface);
+          font-size: 11px;
+          color: var(--ap-muted);
+        }
+
+        /* Click ripple (fixed stage so React-managed DOM is never mutated) */
+        .apf-ripple-stage { position: fixed; inset: 0; pointer-events: none; z-index: 2147483000; overflow: hidden; }
+        .apf-ripple-clip { position: fixed; overflow: hidden; pointer-events: none; }
+        .apf-ripple-dot {
+          position: absolute;
+          border-radius: 50%;
+          background: radial-gradient(circle, var(--rp-a) 0%, var(--rp-b) 48%, transparent 74%);
+          transform: scale(0);
+          animation: apf-ripple 680ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+        }
+
+        .apf-modal button:focus-visible,
+        .apf-modal select:focus-visible,
+        .apf-modal input:focus-visible,
+        .apf-modal textarea:focus-visible,
+        .apf-modal summary:focus-visible { outline: 2px solid var(--ap-secondary); outline-offset: 2px; }
+
+        /* Mobile adaptation: viewport media query + dsh-pocket mobile layout */
+        @media (max-width: 640px) {
+          .apf-modal {
+            width: calc(100vw - 12px) !important;
+            max-width: calc(100vw - 12px) !important;
+            margin: 6px auto !important;
+            padding: 12px !important;
+            padding-bottom: max(12px, env(safe-area-inset-bottom)) !important;
+            max-height: calc(100dvh - 12px) !important;
+            border-radius: 16px !important;
+          }
+          .apf-head { gap: 8px; padding-bottom: 10px; margin-bottom: 10px; }
+          .apf-head-brand { flex: 1 1 100%; gap: 9px; }
+          .apf-logo { width: 32px !important; height: 32px !important; }
+          .apf-modal .apf-title { font-size: 14px; }
+          .apf-head-actions { width: 100%; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+          .apf-modal .apf-btn { min-height: 34px; padding: 6px 11px; }
+          .apf-modal .apf-btn-sm { min-height: 30px; padding: 4px 9px; }
+          .apf-modal .apf-btn-icon { min-width: 34px; min-height: 34px; }
+          .apf-presets { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; padding-bottom: 2px; }
+          .apf-presets::-webkit-scrollbar { display: none; }
+          .apf-presets > * { flex-shrink: 0; }
+          .apf-modal .apf-tab-bar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; border-radius: 14px; margin-bottom: 10px; }
+          .apf-modal .apf-tab-bar::-webkit-scrollbar { display: none; }
+          .apf-modal .apf-tab { flex: 0 0 auto; padding: 7px 11px; min-height: 34px; font-size: 11.5px; }
+          .apf-fields { grid-template-columns: 1fr; gap: 8px; }
+          .apf-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+          .apf-diff-cols { grid-template-columns: 1fr; }
+          .apf-diff-before { border-right: none; border-bottom: 1px solid var(--ap-border); }
+          .apf-diff-list { max-height: none; overflow-y: visible; padding: 8px; }
+          .apf-modal .apf-hero { padding: 10px 12px; gap: 10px; }
+          .apf-modal .apf-kv { flex-direction: column; gap: 2px; padding: 8px 0; }
+          .apf-kv-v { text-align: left; width: 100%; }
+          .apf-tr-row { flex-direction: column; gap: 2px; }
+          .apf-model-row { flex-direction: column; align-items: stretch; }
+          .apf-modal .apf-foot { gap: 6px; margin-top: 10px; padding-top: 10px; }
+          .apf-foot-group { width: 100%; justify-content: flex-end; }
+          .apf-modal .apf-foot .apf-btn { min-height: 36px; }
+        }
+        body[data-dsh-pocket-layout="mobile"] .apf-modal {
+          width: calc(100vw - 12px) !important;
+          max-width: calc(100vw - 12px) !important;
+          margin: 6px auto !important;
+          padding: 12px !important;
+          padding-bottom: max(12px, env(safe-area-inset-bottom)) !important;
+          max-height: calc(100dvh - 12px) !important;
+          border-radius: 16px !important;
+        }
+        body[data-dsh-pocket-layout="mobile"] .apf-head { gap: 8px; padding-bottom: 10px; margin-bottom: 10px; }
+        body[data-dsh-pocket-layout="mobile"] .apf-head-brand { flex: 1 1 100%; gap: 9px; }
+        body[data-dsh-pocket-layout="mobile"] .apf-logo { width: 32px !important; height: 32px !important; }
+        body[data-dsh-pocket-layout="mobile"] .apf-modal .apf-title { font-size: 14px; }
+        body[data-dsh-pocket-layout="mobile"] .apf-head-actions { width: 100%; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+        body[data-dsh-pocket-layout="mobile"] .apf-modal .apf-btn { min-height: 34px; padding: 6px 11px; }
+        body[data-dsh-pocket-layout="mobile"] .apf-modal .apf-btn-sm { min-height: 30px; padding: 4px 9px; }
+        body[data-dsh-pocket-layout="mobile"] .apf-modal .apf-btn-icon { min-width: 34px; min-height: 34px; }
+        body[data-dsh-pocket-layout="mobile"] .apf-presets { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; padding-bottom: 2px; }
+        body[data-dsh-pocket-layout="mobile"] .apf-presets::-webkit-scrollbar { display: none; }
+        body[data-dsh-pocket-layout="mobile"] .apf-presets > * { flex-shrink: 0; }
+        body[data-dsh-pocket-layout="mobile"] .apf-modal .apf-tab-bar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; border-radius: 14px; margin-bottom: 10px; }
+        body[data-dsh-pocket-layout="mobile"] .apf-modal .apf-tab-bar::-webkit-scrollbar { display: none; }
+        body[data-dsh-pocket-layout="mobile"] .apf-modal .apf-tab { flex: 0 0 auto; padding: 7px 11px; min-height: 34px; font-size: 11.5px; }
+        body[data-dsh-pocket-layout="mobile"] .apf-fields { grid-template-columns: 1fr; gap: 8px; }
+        body[data-dsh-pocket-layout="mobile"] .apf-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+        body[data-dsh-pocket-layout="mobile"] .apf-diff-cols { grid-template-columns: 1fr; }
+        body[data-dsh-pocket-layout="mobile"] .apf-diff-before { border-right: none; border-bottom: 1px solid var(--ap-border); }
+        body[data-dsh-pocket-layout="mobile"] .apf-diff-list { max-height: none; overflow-y: visible; padding: 8px; }
+        body[data-dsh-pocket-layout="mobile"] .apf-modal .apf-hero { padding: 10px 12px; gap: 10px; }
+        body[data-dsh-pocket-layout="mobile"] .apf-modal .apf-kv { flex-direction: column; gap: 2px; padding: 8px 0; }
+        body[data-dsh-pocket-layout="mobile"] .apf-kv-v { text-align: left; width: 100%; }
+        body[data-dsh-pocket-layout="mobile"] .apf-tr-row { flex-direction: column; gap: 2px; }
+        body[data-dsh-pocket-layout="mobile"] .apf-model-row { flex-direction: column; align-items: stretch; }
+        body[data-dsh-pocket-layout="mobile"] .apf-modal .apf-foot { gap: 6px; margin-top: 10px; padding-top: 10px; }
+        body[data-dsh-pocket-layout="mobile"] .apf-foot-group { width: 100%; justify-content: flex-end; }
+        body[data-dsh-pocket-layout="mobile"] .apf-modal .apf-foot .apf-btn { min-height: 36px; }
+
+        /* Reduced motion: soften decoration only — functional loading indicators keep moving */
+        @media (prefers-reduced-motion: reduce) {
+          .apf-modal .apf-bg *,
+          .apf-modal .apf-bg::before,
+          .apf-ripple-stage * {
+            animation-duration: 0.01ms !important;
+            animation-iteration-count: 1 !important;
+          }
+          .apf-modal .apf-btn, .apf-modal .apf-tab, .apf-modal .apf-switch-thumb { transition-duration: 0.01ms !important; }
+        }
       `
+
+    function ensureAutoProofStyles() {
+      if (typeof document === 'undefined' || !document.head) return
+      const existing = document.getElementById('dsh-autoproof-ui-style')
+      if (existing && existing.dataset.ver === STYLE_VER) return
+      if (existing) existing.remove()
+      const style = document.createElement('style')
+      style.id = 'dsh-autoproof-ui-style'
+      style.dataset.ver = STYLE_VER
+      style.textContent = AUTOPROOF_CSS
       document.head.appendChild(style)
+    }
+
+    // ── 圖示（內聯 SVG，不用 Emoji）──
+    const AP_ICON_PATHS = {
+      shield: 'M12 3L4 7v5c0 4.97 3.42 9.5 8 10.5 4.58-1 8-5.53 8-10.5V7l-8-4zM9 12.2l2.2 2.2 4.3-4.6',
+      leaf: 'M5 19C5 10 10 5 19 5c0 9-5 14-14 14zM5 19l7-7',
+      cloud: 'M7 18a4 4 0 0 1-.5-7.97A5.5 5.5 0 0 1 17 8.5a4.5 4.5 0 0 1 .5 9.5H7z',
+      spark: 'M12 3l2.2 6.2L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-1.8L12 3z',
+      bolt: 'M13 2L4 14h7l-1 8 10-12h-7l0-8z',
+      scale: 'M12 3v18M5 7h14M6 7l-3 6h6l-3-6zm12 0l-3 6h6l-3-6z',
+      upload: 'M12 16V4m0 0l-4 4m4-4l4 4M4 18v2h16v-2',
+      undo: 'M9 14L4 9l5-5M20 20v-7a4 4 0 0 0-4-4H4',
+      sliders: 'M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6',
+      db: 'M4 5c0-1.1 3.6-2 8-2s8 .9 8 2-3.6 2-8 2-8-.9-8-2zM4 5v14c0 1.1 3.6 2 8 2s8-.9 8-2V5M4 12c0 1.1 3.6 2 8 2s8-.9 8-2',
+      check: 'M20 6L9 17l-5-5',
+      close: 'M18 6L6 18M6 6l12 12',
+      compass: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM15.5 8.5l-2 5-5 2 2-5 5-2z',
+      edit: 'M4 20h4L19 9l-4-4L4 16v4zM13 7l4 4',
+      sun: 'M12 3v2M12 19v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M3 12h2M19 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z',
+      moon: 'M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z',
+    }
+
+    function apIcon(name, size = 13) {
+      return h(
+        'svg',
+        {
+          width: size,
+          height: size,
+          viewBox: '0 0 24 24',
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 2,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          'aria-hidden': 'true',
+          style: { flex: 'none' },
+        },
+        h('path', { d: AP_ICON_PATHS[name] || AP_ICON_PATHS.spark })
+      )
     }
 
     function renderBrandLogo(boxSize = 36) {
       const iconSize = Math.round(boxSize * 0.56)
+      return h('div', { className: 'apf-logo', style: { width: `${boxSize}px`, height: `${boxSize}px` } }, apIcon('shield', iconSize))
+    }
+
+    // ── 氛圍層：雙色光暈＋緩轉軌道線稿＋游標聚光（--lx/--ly）──
+    function renderAtmos() {
       return h(
         'div',
-        {
-          style: {
-            width: `${boxSize}px`,
-            height: `${boxSize}px`,
-            borderRadius: 'var(--ap-radius-md)',
-            background: 'var(--ap-accent-soft)',
-            border: '1px solid var(--ap-accent-border)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            flexShrink: 0,
-          },
-        },
+        { className: 'apf-bg', 'aria-hidden': 'true' },
         h(
           'svg',
-          { width: iconSize, height: iconSize, viewBox: '0 0 24 24', fill: 'none' },
-          h('path', {
-            d: 'M12 3L4 7V12C4 16.97 7.42 21.5 12 22.5C16.58 21.5 20 16.97 20 12V7L12 3Z',
-            stroke: 'var(--ap-accent)',
-            strokeWidth: 1.8,
-            strokeLinejoin: 'round',
-          }),
-          h('path', {
-            d: 'M9 12.2L11.2 14.4L15.5 9.8',
-            stroke: 'var(--ap-accent)',
-            strokeWidth: 1.9,
-            strokeLinecap: 'round',
-            strokeLinejoin: 'round',
-          })
+          { className: 'apf-orbits', viewBox: '0 0 740 520', preserveAspectRatio: 'xMidYMid slice', fill: 'none' },
+          h(
+            'g',
+            { stroke: 'var(--ap-accent)', strokeWidth: 1.1 },
+            h('circle', { cx: 620, cy: 80, r: 115, strokeDasharray: '5 8', className: 'apf-orbit-spin' }),
+            h('circle', { cx: 620, cy: 80, r: 190, strokeOpacity: 0.55 }),
+            h('path', { d: 'M 380 -10 C 480 140, 580 220, 760 280', strokeDasharray: '10 8', className: 'apf-silk' })
+          ),
+          h(
+            'g',
+            { stroke: 'var(--ap-secondary)', strokeWidth: 1.1 },
+            h('circle', { cx: 90, cy: 460, r: 110, strokeDasharray: '4 7', className: 'apf-orbit-rev' }),
+            h('circle', { cx: 155, cy: 370, r: 4, fill: 'var(--ap-secondary)', className: 'apf-node' }),
+            h('circle', { cx: 535, cy: 145, r: 4, fill: 'var(--ap-accent)', className: 'apf-node' })
+          )
         )
       )
     }
+
+    function trackSpotlight(e) {
+      try {
+        const el = e.currentTarget
+        if (!el || typeof el.getBoundingClientRect !== 'function') return
+        const r = el.getBoundingClientRect()
+        el.style.setProperty('--lx', `${Math.round(e.clientX - r.left)}px`)
+        el.style.setProperty('--ly', `${Math.round(e.clientY - r.top)}px`)
+      } catch {}
+    }
+
+    function ensureRippleStage() {
+      if (typeof document === 'undefined' || !document.body) return null
+      const existing = document.getElementById('dsh-autoproof-ripple-stage')
+      if (existing) return existing
+      const stage = document.createElement('div')
+      stage.id = 'dsh-autoproof-ripple-stage'
+      stage.className = 'apf-ripple-stage'
+      stage.setAttribute('aria-hidden', 'true')
+      document.body.appendChild(stage)
+      return stage
+    }
+
+    function spawnRipple(e) {
+      try {
+        if (typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+        const target = e && e.target && typeof e.target.closest === 'function' ? e.target.closest('.apf-btn, .apf-tab, .apf-locale-btn') : null
+        if (!target || target.disabled || typeof target.getBoundingClientRect !== 'function') return
+        const stage = ensureRippleStage()
+        if (!stage) return
+        const rect = target.getBoundingClientRect()
+        if (!rect || rect.width <= 0 || rect.height <= 0) return
+        const cs = window.getComputedStyle(target)
+        const accent = (cs.getPropertyValue('--ap-accent') || '').trim() || '#1868CE'
+        const secondary = (cs.getPropertyValue('--ap-secondary') || '').trim() || '#0F8B8D'
+        const clip = document.createElement('div')
+        clip.className = 'apf-ripple-clip'
+        clip.style.left = `${rect.left}px`
+        clip.style.top = `${rect.top}px`
+        clip.style.width = `${rect.width}px`
+        clip.style.height = `${rect.height}px`
+        clip.style.borderRadius = cs.borderRadius || '999px'
+        clip.style.setProperty('--rp-a', `color-mix(in srgb, ${accent} 50%, transparent)`)
+        clip.style.setProperty('--rp-b', `color-mix(in srgb, ${secondary} 30%, transparent)`)
+        const size = Math.max(rect.width, rect.height) * 0.65
+        const dot = document.createElement('span')
+        dot.className = 'apf-ripple-dot'
+        dot.style.width = `${size}px`
+        dot.style.height = `${size}px`
+        dot.style.left = `${(Number.isFinite(e.clientX) ? e.clientX - rect.left : rect.width / 2) - size / 2}px`
+        dot.style.top = `${(Number.isFinite(e.clientY) ? e.clientY - rect.top : rect.height / 2) - size / 2}px`
+        clip.appendChild(dot)
+        stage.appendChild(clip)
+        setTimeout(() => { try { clip.remove() } catch {} }, 720)
+      } catch {}
+    }
+
+    function shellProps(extraClass, style) {
+      return {
+        className: extraClass ? `apf-modal ${extraClass}` : 'apf-modal',
+        lang: activeLocale === 'zh-CN' ? 'zh-Hans' : 'zh-Hant',
+        'data-ap-theme': getTheme(),
+        style,
+        onPointerMove: trackSpotlight,
+        onPointerDown: spawnRipple,
+      }
+    }
+
+    // ── 亮暗色切換開關（亮 / 暗）──
+    function ThemeSwitch() {
+      const resolved = useTheme()
+      const loc = useLocale()
+      const opts = [
+        ['light', 'sun', '亮', loc === 'zh-CN' ? '亮色模式' : '亮色模式'],
+        ['dark', 'moon', '暗', loc === 'zh-CN' ? '暗色模式' : '暗色模式'],
+      ]
+      return rawH(
+        'div',
+        { className: 'apf-locale-switch', role: 'group', 'aria-label': loc === 'zh-CN' ? '亮暗主题切换' : '亮暗主題切換' },
+        ...opts.map(([id, icon, label, full]) =>
+          rawH(
+            'button',
+            {
+              key: id,
+              type: 'button',
+              className: `apf-locale-btn${resolved === id ? ' is-active' : ''}`,
+              'aria-pressed': resolved === id,
+              title: full,
+              onClick: () => setTheme(id),
+            },
+            apIcon(icon, 12),
+            rawH('span', null, label)
+          )
+        )
+      )
+    }
+
+    // ── 簡繁切換開關（繁 / 简）──
+    function LocaleSwitch() {
+      const loc = useLocale()
+      const opts = [['zh-TW', '繁', '繁體中文'], ['zh-CN', '简', '简体中文']]
+      return rawH(
+        'div',
+        { className: 'apf-locale-switch', role: 'group', 'aria-label': loc === 'zh-CN' ? '简繁切换' : '簡繁切換' },
+        ...opts.map(([id, short, full]) =>
+          rawH(
+            'button',
+            {
+              key: id,
+              type: 'button',
+              className: `apf-locale-btn${loc === id ? ' is-active' : ''}`,
+              'aria-pressed': loc === id,
+              title: full,
+              onClick: () => setLocale(id),
+            },
+            short
+          )
+        )
+      )
+    }
+
 
     const TIER_BADGE = {
       local: { text: '純本地 0 Token', bg: 'var(--ap-good-soft)', color: 'var(--ap-good)', border: '1px solid var(--ap-good-border)' },
@@ -274,10 +1000,10 @@ window.__ModuleLoader__.load({
     }
 
     const GROUP_TABS = [
-      { id: 'core', label: '總控與安全分流' },
-      { id: 'local', label: '純本地淨化 🟢' },
-      { id: 'tier2', label: '線上改寫與保護 🟡' },
-      { id: 'style', label: '正面文風 ✨' },
+      { id: 'core', label: '總控與安全分流', icon: 'sliders' },
+      { id: 'local', label: '純本地淨化', icon: 'leaf' },
+      { id: 'tier2', label: '線上改寫與保護', icon: 'cloud' },
+      { id: 'style', label: '正面文風', icon: 'spark' },
     ]
 
     const ADVANCED_FIELD_KEYS = new Set([
@@ -288,7 +1014,8 @@ window.__ModuleLoader__.load({
     const SETTINGS_PRESETS = [
       {
         id: 'local_fast',
-        label: '⚡ 純本地極速 (0 Token)',
+        label: '純本地極速 (0 Token)',
+        icon: 'bolt',
         desc: '完全不呼叫雲端模型，僅於本地修復簡繁／專名／引號／廢話／工具殘片並執行行為統計',
         values: {
           enabled: true, nsfwRouting: 'local_only', tier2: false, mode: 'standard',
@@ -300,7 +1027,8 @@ window.__ModuleLoader__.load({
       },
       {
         id: 'balanced',
-        label: '⚖️ 日常長篇平衡（推薦）',
+        label: '日常長篇平衡（推薦）',
+        icon: 'scale',
         desc: 'NSFW 留本地＋安全段 5 批送修＋智能對話保護＋全本地防護全開',
         values: {
           enabled: true, nsfwRouting: 'bypass_local', tier2: true, tier2Route: 'text',
@@ -315,7 +1043,8 @@ window.__ModuleLoader__.load({
       },
       {
         id: 'deep_style',
-        label: '✨ 深度精修＋文風移植',
+        label: '深度精修＋文風移植',
+        icon: 'spark',
         desc: '積極力道＋智能雙候補 Best-of-N＋Verbalized Sampling＋開啟正面文風與範例輪轉',
         values: {
           enabled: true, nsfwRouting: 'bypass_local', tier2: true, mode: 'aggressive',
@@ -1227,6 +1956,8 @@ window.__ModuleLoader__.load({
 
     function SettingsOverlay({ ui, gameId, close }) {
       ensureAutoProofStyles()
+      useLocale()
+      useTheme()
       const [loading, setLoading] = React.useState(true)
       const [schema, setSchema] = React.useState([])
       const [draft, setDraft] = React.useState({})
@@ -1619,17 +2350,17 @@ window.__ModuleLoader__.load({
               'aria-checked': on,
               'aria-label': field.label,
               'data-on': on ? 'true' : 'false',
-              className: 'ap-switch',
+              className: 'apf-switch',
               onClick: () => updateField(field.key, !on),
               title: on ? '已開啟（點擊關閉）' : '已關閉（點擊開啟）',
             },
-            h('span', { className: 'ap-switch-thumb' })
+            h('span', { className: 'apf-switch-thumb' })
           )
         }
         if (field.type === 'number') {
           return h('input', {
             type: 'number',
-            className: 'ap-input',
+            className: 'apf-input',
             min: field.min,
             max: field.max,
             step: field.step || 1,
@@ -1647,13 +2378,12 @@ window.__ModuleLoader__.load({
           return h(
             'select',
             {
-              className: 'ap-select',
+              className: 'apf-select',
               value: String(val ?? field.default ?? ''),
               onChange: (e) => updateField(field.key, e.target.value),
               style: {
                 width: '100%',
-                maxWidth: '260px',
-                minWidth: '150px',
+                minWidth: 0,
                 padding: '6px 8px',
                 cursor: 'pointer',
               },
@@ -1663,7 +2393,7 @@ window.__ModuleLoader__.load({
         }
         if (field.type === 'textarea') {
           return h('textarea', {
-            className: 'ap-textarea',
+            className: 'apf-textarea',
             value: String(val ?? ''),
             rows: field.rows || 3,
             placeholder: field.placeholder || '',
@@ -1689,7 +2419,7 @@ window.__ModuleLoader__.load({
           'div',
           {
             key: field.key,
-            className: 'ap-field',
+            className: isTextarea ? 'apf-field is-wide' : 'apf-field',
           },
           h(
             'div',
@@ -1724,13 +2454,12 @@ window.__ModuleLoader__.load({
               h(
                 'span',
                 {
+                  className: 'apf-pill',
                   style: {
                     fontSize: '10px',
-                    padding: '1px 6px',
-                    borderRadius: '4px',
                     background: badge.bg,
                     color: badge.color,
-                    border: badge.border,
+                    borderColor: badge.border,
                     whiteSpace: 'nowrap',
                   },
                 },
@@ -1741,65 +2470,48 @@ window.__ModuleLoader__.load({
           ),
           isTextarea ? renderControl(field) : null,
           helpOpen && field.help
-            ? h('div', { className: 'ap-help-box' }, field.help)
+            ? h('div', { className: 'apf-help-box' }, field.help)
             : null
         )
       }
 
+      const tabCounts = {}
+      for (const f of schema) {
+        if (f.hidden) continue
+        const g = f.group || 'core'
+        tabCounts[g] = (tabCounts[g] || 0) + 1
+      }
+
       return h(
         'div',
-        {
-          className: 'ap-modal',
-          style: {
-            width: 'min(640px, calc(100vw - 24px))',
-            maxWidth: '100%',
-            margin: '16px auto',
-            padding: '16px',
-          },
-        },
+        shellProps('apf-modal-flex', { width: 'min(720px, calc(100vw - 24px))', maxWidth: '100%', margin: '16px auto', padding: '16px', maxHeight: 'min(88vh, calc(100dvh - 24px))' }),
+        renderAtmos(),
         h(
           'div',
-          { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', paddingBottom: '12px', marginBottom: '12px', borderBottom: '1px solid var(--ap-border)' } },
+          { className: 'apf-head' },
           h(
             'div',
-            { style: { display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 } },
-            renderBrandLogo(36),
+            { className: 'apf-head-brand' },
+            renderBrandLogo(40),
             h(
               'div',
               { style: { minWidth: 0 } },
-              h('h3', { className: 'ap-title' }, `澄文 · AutoProof${pluginVersion ? ` v${pluginVersion}` : ''} 設定`),
-              h('div', { className: 'ap-sub' }, '點擊各項目 ? 查看細節 · 配色自動跟隨酒館皮膚')
+              h('h3', { className: 'apf-title' }, `澄文 · AutoProof${pluginVersion ? ` v${pluginVersion}` : ''} 設定`),
+              h('div', { className: 'apf-sub' }, '點擊各項目 ? 查看細節 · 支援右上角亮暗與繁簡切換')
             )
           ),
           h(
-            'button',
-            {
-              type: 'button',
-              onClick: close,
-              className: 'ap-btn',
-              style: {
-                padding: '5px 10px',
-                border: '1px solid var(--ap-border)',
-                background: 'transparent',
-                color: 'var(--ap-muted)',
-                flexShrink: 0,
-              },
-            },
-            '✕'
+            'div',
+            { className: 'apf-head-actions' },
+            h(ThemeSwitch, null),
+            h(LocaleSwitch, null),
+            h('button', { type: 'button', onClick: close, className: 'apf-btn apf-btn-icon', 'aria-label': '關閉' }, apIcon('close', 14))
           )
         ),
         h(
           'div',
-          {
-            style: {
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              flexWrap: 'wrap',
-              marginBottom: '8px',
-            },
-          },
-          h('span', { style: { fontSize: '11px', color: 'var(--ap-muted)', fontWeight: 600 } }, '一鍵預設：'),
+          { className: 'apf-presets' },
+          h('span', { className: 'apf-preset-lbl' }, '一鍵預設'),
           ...SETTINGS_PRESETS.map((p) =>
             h(
               'button',
@@ -1809,42 +2521,36 @@ window.__ModuleLoader__.load({
                 disabled: saving,
                 title: p.desc,
                 onClick: () => applyPreset(p),
-                className: 'ap-btn',
-                style: {
-                  padding: '3px 9px',
-                  fontSize: '11px',
-                  border: '1px solid var(--ap-border)',
-                  background: 'var(--ap-panel)',
-                  color: 'var(--ap-ink)',
-                },
+                className: 'apf-btn apf-btn-sm',
               },
-              p.label
+              apIcon(p.icon, 13),
+              h('span', null, p.label)
             )
           )
         ),
         h(
           'div',
-          { className: 'ap-tab-bar' },
+          { className: 'apf-tab-bar', role: 'tablist' },
           ...GROUP_TABS.map((t) =>
             h(
               'button',
               {
                 key: t.id,
                 type: 'button',
+                role: 'tab',
+                'aria-selected': activeTab === t.id,
                 onClick: () => setActiveTab(t.id),
-                className: 'ap-tab',
-                style: {
-                  background: activeTab === t.id ? 'var(--ap-accent)' : 'transparent',
-                  color: activeTab === t.id ? 'var(--ap-accent-ink)' : 'var(--ap-muted)',
-                },
+                className: `apf-tab${activeTab === t.id ? ' is-active' : ''}`,
               },
-              t.label
+              apIcon(t.icon, 13),
+              h('span', null, t.label),
+              tabCounts[t.id] ? h('span', { className: 'apf-tab-cnt' }, String(tabCounts[t.id])) : null
             )
           )
         ),
         h(
           'div',
-          { className: 'ap-scroll', style: { overflowY: 'auto', maxHeight: '58vh', paddingRight: '2px' } },
+          { className: 'apf-modal-scroll apf-scroll' },
           loading
             ? h('div', { style: { padding: '24px', textAlign: 'center', color: 'var(--ap-muted)', fontSize: '13px' } }, '載入設定中…')
             : h(
@@ -1882,14 +2588,15 @@ window.__ModuleLoader__.load({
                               type: 'button',
                               disabled: extracting,
                               onClick: () => fileInputRef.current?.click(),
-                              className: 'ap-btn',
+                              className: 'apf-btn',
                               style: {
                                 border: '1px solid var(--ap-good-border)',
                                 background: 'var(--ap-good-soft)',
                                 color: 'var(--ap-good)',
                               },
                             },
-                            '上傳文本 (.txt/.md/.epub)'
+                            apIcon('upload', 13),
+                            h('span', null, '上傳文本 (.txt/.md/.epub)')
                           ),
                           h(
                             'button',
@@ -1897,20 +2604,21 @@ window.__ModuleLoader__.load({
                               type: 'button',
                               disabled: extracting,
                               onClick: handleExtractStyle,
-                              className: 'ap-btn ap-btn-primary',
+                              className: 'apf-btn apf-btn-primary',
                               style: {
                                 border: '1px solid var(--ap-accent)',
                                 background: 'var(--ap-accent)',
                                 color: 'var(--ap-accent-ink)',
                               },
                             },
-                            extracting
+                            apIcon('spark', 13),
+                            h('span', null, extracting
                               ? '萃取中…'
                               : (extractPrefs.extractVoices
-                                ? '✦ 一鍵萃取文風與基因'
+                                ? '一鍵萃取文風與基因'
                                 : (extractPrefs.extractAnchors
-                                  ? (extractPrefs.anchorMode === 'anonymized' ? '✦ 萃取純文風＋脫敏範例' : '✦ 萃取純文風＋範例')
-                                  : '✦ 僅萃取正面文風'))
+                                  ? (extractPrefs.anchorMode === 'anonymized' ? '萃取純文風＋脫敏範例' : '萃取純文風＋範例')
+                                  : '僅萃取正面文風')))
                           )
                         )
                       ),
@@ -1933,8 +2641,8 @@ window.__ModuleLoader__.load({
                           'div',
                           { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
                           [
-                            { id: 'style_only', label: '🎨 僅借文風（原創／通用）' },
-                            { id: 'full_novel', label: '📚 完整萃取（同人／小說）' },
+                            { id: 'style_only', label: '僅借文風（原創／通用）' },
+                            { id: 'full_novel', label: '完整萃取（同人／小說）' },
                           ].map((mOpt) => {
                             const active = extractPrefs.mode === mOpt.id
                             return h(
@@ -1944,7 +2652,7 @@ window.__ModuleLoader__.load({
                                 type: 'button',
                                 disabled: extracting,
                                 onClick: () => applyExtractMode(mOpt.id),
-                                className: 'ap-btn',
+                                className: 'apf-btn',
                                 style: {
                                   padding: '3px 9px',
                                   fontSize: '11px',
@@ -1989,7 +2697,7 @@ window.__ModuleLoader__.load({
                                 'select',
                                 {
                                   'aria-label': '寫作範例類型',
-                                  className: 'ap-select',
+                                  className: 'apf-select',
                                   disabled: extracting,
                                   value: extractPrefs.anchorMode,
                                   onChange: (e) => {
@@ -2036,7 +2744,7 @@ window.__ModuleLoader__.load({
                             lineHeight: 1.5,
                           },
                         },
-                        '📌 適用說明：原創／非同人卡可用預設「僅借文風」，只抽出純筆法節奏與去人名／設定的「脫敏範例」，不會覆寫你手動填寫的角色語言基因；同人／小說卡切到「完整萃取」即可同步抽取出場高頻角色基因與原作摘錄。'
+                        '適用說明：原創／非同人卡可用預設「僅借文風」，只抽出純筆法節奏與去人名／設定的「脫敏範例」，不會覆寫你手動填寫的角色語言基因；同人／小說卡切到「完整萃取」即可同步抽取出場高頻角色基因與原作摘錄。'
                       ),
                       uploadedBookMeta
                         ? h(
@@ -2050,11 +2758,12 @@ window.__ModuleLoader__.load({
                                 wordBreak: 'break-word',
                               },
                             },
-                            `已載入：${uploadedBookMeta}`
+                            h('span', null, '已載入：'),
+                            rawText(uploadedBookMeta)
                           )
                         : null,
                       h('textarea', {
-                        className: 'ap-textarea',
+                        className: 'apf-textarea',
                         value: sampleText,
                         rows: 4,
                         placeholder: '可點「上傳文本 (.txt/.md/.epub)」自動統計節奏並採樣（支援 UTF-8／GBK／Big5 與無 DRM 電子書），或直接貼上一段範文後按上方萃取按鈕…',
@@ -2093,13 +2802,10 @@ window.__ModuleLoader__.load({
                       return h(
                         'div',
                         {
+                          className: 'apf-field is-wide',
                           style: {
-                            padding: '10px 12px',
-                            borderRadius: 'var(--ap-radius-md)',
-                            background: 'var(--ap-panel)',
-                            border: '1px solid var(--ap-border)',
-                            marginBottom: '8px',
-                            opacity: tier2Inactive ? 0.72 : 1,
+                            marginBottom: '10px',
+                            opacity: tier2Inactive ? 0.74 : 1,
                             transition: 'opacity 150ms ease',
                           },
                         },
@@ -2111,8 +2817,8 @@ window.__ModuleLoader__.load({
                             { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
                             h('span', { style: { fontSize: '13px', fontWeight: 600, color: 'var(--ap-ink)' } }, '專用校對模型與推理強度（可選）'),
                             tier2Inactive
-                              ? h('span', { className: 'ap-pill', style: { color: 'var(--ap-warn)', background: 'var(--ap-warn-soft)', borderColor: 'var(--ap-warn-border)' } }, '僅供文風萃取（自動校對不調用雲端）')
-                              : h('span', { className: 'ap-pill', style: { color: 'var(--ap-accent)', background: 'var(--ap-accent-soft)', borderColor: 'var(--ap-accent-border)' } }, '🔵 線上校對／萃取')
+                              ? h('span', { className: 'apf-pill', style: { color: 'var(--ap-warn)', background: 'var(--ap-warn-soft)', borderColor: 'var(--ap-warn-border)' } }, '僅供文風萃取（自動校對不調用雲端）')
+                              : h('span', { className: 'apf-pill', style: { color: 'var(--ap-accent)', background: 'var(--ap-accent-soft)', borderColor: 'var(--ap-accent-border)' } }, '線上校對／萃取')
                           ),
                           h(
                             'button',
@@ -2120,7 +2826,7 @@ window.__ModuleLoader__.load({
                               type: 'button',
                               disabled: saving || modelCatalog.loading || !modelCatalog.supported,
                               onClick: refreshModelCatalog,
-                              className: 'ap-btn',
+                              className: 'apf-btn',
                               style: {
                                 padding: '3px 9px',
                                 fontSize: '11px',
@@ -2134,12 +2840,12 @@ window.__ModuleLoader__.load({
                         ),
                         h(
                           'div',
-                          { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' } },
+                          { className: 'apf-model-row' },
                           h(
                             'select',
                             {
                               'aria-label': '專用校對模型',
-                              className: 'ap-select',
+                              className: 'apf-select',
                               disabled: saving || (!modelCatalog.supported && !selectedModelKey),
                               value: selectedModelKey,
                               onChange: (e) => {
@@ -2162,7 +2868,7 @@ window.__ModuleLoader__.load({
                                 }
                                 setStatusMsg('')
                               },
-                              style: { flex: '2 1 220px', minWidth: '170px', padding: '6px 8px', cursor: 'pointer' },
+                              style: { flex: '2 1 220px', minWidth: 0, maxWidth: '100%', padding: '6px 8px', cursor: 'pointer' },
                             },
                             h('option', { value: '' }, `跟隨酒館後台模型${hostBgModel ? `（目前：${hostBgModel}）` : ''}`),
                             !selectedInCatalog
@@ -2185,11 +2891,11 @@ window.__ModuleLoader__.load({
                             'select',
                             {
                               'aria-label': '專用校對模型推理強度',
-                              className: 'ap-select',
+                              className: 'apf-select',
                               disabled: saving || !selectedModelKey || (reasoningState.loading && !efforts.length && !savedEffort),
                               value: savedEffort,
                               onChange: (e) => updateField('customModelReasoningEffort', e.target.value),
-                              style: { flex: '1 1 130px', minWidth: '120px', padding: '6px 8px', cursor: 'pointer' },
+                              style: { flex: '1 1 130px', minWidth: 0, maxWidth: '100%', padding: '6px 8px', cursor: 'pointer' },
                             },
                             h('option', { value: '' }, reasoningState.loading ? '讀取推理等級…' : '推理：模型預設'),
                             !savedEffortInList
@@ -2212,25 +2918,26 @@ window.__ModuleLoader__.load({
                       )
                     })()
                   : null,
-                ...primaryFields.map(renderFieldRow),
+                h('div', { className: 'apf-fields' }, ...primaryFields.map(renderFieldRow)),
                 advancedFields.length > 0
                   ? h(
                       'details',
                       {
                         style: {
-                          marginTop: '6px',
+                          marginTop: '10px',
                           borderRadius: 'var(--ap-radius-md)',
                           border: '1px solid var(--ap-border)',
-                          background: 'var(--ap-panel-soft)',
-                          padding: '6px 10px',
+                          background: 'var(--ap-panel)',
+                          padding: '8px 10px',
                         },
                       },
                       h(
                         'summary',
-                        { style: { cursor: 'pointer', fontSize: '12px', fontWeight: 600, color: 'var(--ap-muted)', padding: '2px 0' } },
-                        `⚙️ 進階調參與觀察門檻（${advancedFields.length} 項，預設已最佳化）`
+                        { style: { cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 650, color: 'var(--ap-muted)', padding: '2px 0' } },
+                        apIcon('sliders', 13),
+                        h('span', null, `進階調參與觀察門檻（${advancedFields.length} 項，預設已最佳化）`)
                       ),
-                      h('div', { style: { marginTop: '8px' } }, ...advancedFields.map(renderFieldRow))
+                      h('div', { className: 'apf-fields', style: { marginTop: '8px' } }, ...advancedFields.map(renderFieldRow))
                     )
                   : null
               )
@@ -2252,7 +2959,7 @@ window.__ModuleLoader__.load({
             },
           },
           storageInfo
-            ? h('span', null, `💾 儲存：${formatBytes(storageInfo.usedBytes)} / ${formatBytes(storageInfo.maxBytes)}（${Math.round((storageInfo.ratio || 0) * 100)}%）· 已存 ${storageInfo.savedCardCount || 0} 張卡文風`)
+            ? h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px' } }, apIcon('db', 13), h('span', null, `儲存：${formatBytes(storageInfo.usedBytes)} / ${formatBytes(storageInfo.maxBytes)}（${Math.round((storageInfo.ratio || 0) * 100)}%）· 已存 ${storageInfo.savedCardCount || 0} 張卡文風`))
             : h('span', null, ''),
           h(
             'div',
@@ -2270,7 +2977,7 @@ window.__ModuleLoader__.load({
                 type: 'button',
                 disabled: saving,
                 onClick: handleExportSettings,
-                className: 'ap-btn',
+                className: 'apf-btn',
                 style: { padding: '2px 8px', fontSize: '11px', border: '1px solid var(--ap-border)', background: 'transparent', color: 'var(--ap-muted)' },
               },
               '匯出 JSON'
@@ -2281,7 +2988,7 @@ window.__ModuleLoader__.load({
                 type: 'button',
                 disabled: saving,
                 onClick: () => importJsonRef.current?.click(),
-                className: 'ap-btn',
+                className: 'apf-btn',
                 style: { padding: '2px 8px', fontSize: '11px', border: '1px solid var(--ap-border)', background: 'transparent', color: 'var(--ap-muted)' },
               },
               '匯入 JSON'
@@ -2319,14 +3026,14 @@ window.__ModuleLoader__.load({
           : null,
         h(
           'div',
-          { style: { display: 'flex', gap: '8px', justifyContent: 'space-between', alignItems: 'center', marginTop: '12px', paddingTop: '12px', borderTop: '1px solid var(--ap-border)', flexWrap: 'wrap' } },
+          { className: 'apf-foot' },
           h(
             'button',
             {
               type: 'button',
               disabled: saving,
               onClick: handleReset,
-              className: 'ap-btn',
+              className: 'apf-btn',
               style: {
                 border: '1px solid var(--ap-border)',
                 background: 'transparent',
@@ -2337,14 +3044,14 @@ window.__ModuleLoader__.load({
           ),
           h(
             'div',
-            { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'flex-end' } },
+            { className: 'apf-foot-group' },
             h(
               'button',
               {
                 type: 'button',
                 disabled: saving,
                 onClick: () => handleSave('global'),
-                className: 'ap-btn',
+                className: 'apf-btn',
                 style: {
                   border: '1px solid var(--ap-accent-border)',
                   background: 'var(--ap-accent-soft)',
@@ -2359,21 +3066,22 @@ window.__ModuleLoader__.load({
                 type: 'button',
                 disabled: saving,
                 onClick: () => handleSave('game'),
-                className: 'ap-btn ap-btn-primary',
+                className: 'apf-btn apf-btn-primary',
                 style: {
                   border: '1px solid var(--ap-accent)',
                   background: 'var(--ap-accent)',
                   color: 'var(--ap-accent-ink)',
                 },
               },
-              '儲存至本角色卡'
+              apIcon('check', 13),
+              h('span', null, '儲存至本角色卡')
             ),
             h(
               'button',
               {
                 type: 'button',
                 onClick: close,
-                className: 'ap-btn',
+                className: 'apf-btn',
                 style: {
                   border: '1px solid var(--ap-border)',
                   background: 'transparent',
@@ -2390,6 +3098,8 @@ window.__ModuleLoader__.load({
     // v1.21：點「重新校對」立刻出這個窗口——先顯示連續旋轉進度，跑完原地換成報告，失敗也顯示原因
     function ProofRunner({ ui, gameId, turn, close }) {
       ensureAutoProofStyles()
+      useLocale()
+      useTheme()
       const [report, setReport] = React.useState(null)
       const [error, setError] = React.useState('')
       const [elapsed, setElapsed] = React.useState(0)
@@ -2409,65 +3119,60 @@ window.__ModuleLoader__.load({
       if (error) {
         return h(
           'div',
-          { className: 'ap-modal', style: { width: 'min(420px, calc(100vw - 24px))', margin: '10vh auto', padding: '18px' } },
-          h('div', { style: { color: 'var(--ap-bad)', fontWeight: 600, fontSize: '13px', marginBottom: '12px', lineHeight: 1.55 } }, '校對失敗：' + error),
-          h('button', { type: 'button', onClick: close, className: 'ap-btn', style: { border: '1px solid var(--ap-border)', background: 'transparent', color: 'var(--ap-ink)' } }, '關閉')
+          shellProps('', { width: 'min(440px, calc(100vw - 24px))', margin: '10vh auto', padding: '18px', maxHeight: 'calc(100dvh - 24px)', overflowY: 'auto' }),
+          renderAtmos(),
+          h(
+            'div',
+            { className: 'apf-head' },
+            h('div', { className: 'apf-head-brand' }, renderBrandLogo(36), h('h3', { className: 'apf-title' }, '澄文 · AutoProof')),
+            h('div', { className: 'apf-head-actions' }, h(ThemeSwitch, null), h(LocaleSwitch, null))
+          ),
+          h('div', { style: { color: 'var(--ap-bad)', fontWeight: 600, fontSize: '13px', marginBottom: '14px', lineHeight: 1.55 } }, h('span', null, '校對失敗：'), rawText(error)),
+          h('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, h('button', { type: 'button', onClick: close, className: 'apf-btn' }, '關閉'))
         )
       }
       if (report) return renderReportOverlay(ui, gameId, turn, report, close)
 
-      const gradId = 'ap-spin-grad'
       return h(
         'div',
-        {
-          className: 'ap-modal',
-          style: {
-            width: 'min(440px, calc(100vw - 24px))',
-            margin: '8vh auto',
-            padding: '22px 20px',
-            textAlign: 'center',
-          },
-        },
+        shellProps('', { width: 'min(460px, calc(100vw - 24px))', margin: '8vh auto', padding: '20px 20px 22px', textAlign: 'center', maxHeight: 'calc(100dvh - 24px)', overflowY: 'auto' }),
+        renderAtmos(),
+        h('div', { className: 'apf-head-actions', style: { justifyContent: 'flex-end', marginBottom: '2px' } }, h(ThemeSwitch, null), h(LocaleSwitch, null)),
         h(
           'div',
-          { style: { position: 'relative', width: '76px', height: '76px', margin: '0 auto 12px', display: 'flex', alignItems: 'center', justifyContent: 'center' } },
+          { className: 'apf-live' },
           h(
-            'svg',
-            { className: 'ap-spinner-ring', width: 76, height: 76, viewBox: '0 0 76 76', style: { position: 'absolute', inset: 0 } },
+            'div',
+            { className: 'apf-run-rings' },
             h(
-              'defs',
-              null,
-              h(
-                'linearGradient',
-                { id: gradId, x1: '0%', y1: '0%', x2: '100%', y2: '100%' },
-                h('stop', { offset: '0%', stopColor: 'var(--ap-accent)', stopOpacity: 1 }),
-                h('stop', { offset: '70%', stopColor: 'var(--ap-accent)', stopOpacity: 0.45 }),
-                h('stop', { offset: '100%', stopColor: 'var(--ap-accent)', stopOpacity: 0.06 })
-              )
+              'svg',
+              { className: 'apf-run-ring', width: 96, height: 96, viewBox: '0 0 96 96', 'aria-hidden': 'true' },
+              h('circle', { cx: 48, cy: 48, r: 41, fill: 'none', stroke: 'var(--ap-panel-soft)', strokeWidth: 5 })
             ),
-            h('circle', {
-              cx: 38,
-              cy: 38,
-              r: 31,
-              fill: 'none',
-              stroke: 'var(--ap-border)',
-              strokeWidth: 4.5,
-            }),
-            h('circle', {
-              cx: 38,
-              cy: 38,
-              r: 31,
-              fill: 'none',
-              stroke: `url(#${gradId})`,
-              strokeWidth: 4.5,
-              strokeDasharray: '146 50',
-              strokeLinecap: 'round',
-            })
-          ),
-          renderBrandLogo(38)
+            h(
+              'svg',
+              { className: 'apf-run-ring apf-run-a', width: 96, height: 96, viewBox: '0 0 96 96', 'aria-hidden': 'true' },
+              h('circle', { cx: 48, cy: 48, r: 41, fill: 'none', stroke: 'var(--ap-accent)', strokeWidth: 5, strokeLinecap: 'round', strokeDasharray: '102 160' })
+            ),
+            h(
+              'svg',
+              { className: 'apf-run-ring apf-run-b', width: 74, height: 74, viewBox: '0 0 74 74', 'aria-hidden': 'true' },
+              h('circle', { cx: 37, cy: 37, r: 31, fill: 'none', stroke: 'var(--ap-secondary)', strokeWidth: 3.5, strokeLinecap: 'round', strokeDasharray: '58 140' })
+            ),
+            h('div', { className: 'apf-run-core' }, renderBrandLogo(38))
+          )
         ),
-        h('div', { className: 'ap-title', style: { fontSize: '15px' } }, `澄文 · AutoProof 校對中（第 ${turn} 輪）`),
-        h('div', { className: 'ap-sub', style: { fontSize: '12px', marginTop: '6px', lineHeight: 1.6 } }, `已執行 ${elapsed} 秒 · 採用 5 段批次精編與低訊號過濾`),
+        h('div', { className: 'apf-title', style: { fontSize: '16px' } }, `澄文 · AutoProof 校對中（第 ${turn} 輪）`),
+        h('div', { className: 'apf-sub', style: { fontSize: '12px', marginTop: '6px', lineHeight: 1.6 } }, `已執行 ${elapsed} 秒 · 採用 5 段批次精編與低訊號過濾`),
+        h('div', { className: 'apf-live apf-run-beam-track', 'aria-hidden': 'true' }, h('div', { className: 'apf-run-beam' })),
+        h(
+          'div',
+          { className: 'apf-run-stages' },
+          h('span', { className: 'apf-run-stage' }, 'Tier 1 本地 0-Token 淨化'),
+          h('span', { className: 'apf-run-stage' }, '低訊號段落跳過'),
+          h('span', { className: 'apf-run-stage' }, 'Tier 2 批次精修'),
+          h('span', { className: 'apf-run-stage' }, '防改壞校驗寫回')
+        ),
         h(
           'div',
           {
@@ -2475,7 +3180,7 @@ window.__ModuleLoader__.load({
               marginTop: '12px',
               padding: '10px 12px',
               borderRadius: 'var(--ap-radius-md)',
-              background: 'var(--ap-panel)',
+              background: 'var(--ap-surface)',
               border: '1px solid var(--ap-border)',
               fontSize: '11px',
               color: 'var(--ap-muted)',
@@ -2483,15 +3188,16 @@ window.__ModuleLoader__.load({
               textAlign: 'left',
             },
           },
-          '處理流程：Tier 1 本地 0-Token 淨化與濃度掃描 → 低訊號段落跳過 → Tier 2 批次精修寫回。含模型改寫時約需 15 秒～2 分鐘，可先關掉視窗，跑完後點訊息下方「校對」查看結果。'
+          '含模型改寫時約需 15 秒～2 分鐘，可先關掉視窗，跑完後點訊息下方「校對結果」查看報告。'
         ),
         h(
           'div',
           { style: { marginTop: '14px', display: 'flex', justifyContent: 'center' } },
-          h('button', { type: 'button', onClick: close, className: 'ap-btn', style: { border: '1px solid var(--ap-border)', background: 'transparent', color: 'var(--ap-ink)', padding: '6px 16px' } }, '背景運行並關閉')
+          h('button', { type: 'button', onClick: close, className: 'apf-btn', style: { padding: '6px 18px' } }, '背景運行並關閉')
         )
       )
     }
+
 
     function openSettingsModal(ui, gameId) {
       if (typeof ui.openOverlay !== 'function') return
@@ -2513,6 +3219,7 @@ window.__ModuleLoader__.load({
       flat_pacing: '句長／段長扁平',
       telling_heavy: '心理直寫偏多',
       dialogue_sandwich: '三明治對話模板',
+      dialogue_banter_loop: '冷面互嗆／複讀反問對白模板',
       verb_triple_parallel: '動詞三連排比',
       info_dump_dialogue: '台詞設定百科科普',
       dialogue_ai_tone: '對白書面／AI 腔',
@@ -2554,74 +3261,42 @@ window.__ModuleLoader__.load({
 
     function ReportOverlay({ ui, gameId, turn, initialReport, close }) {
       ensureAutoProofStyles()
+      useLocale()
+      useTheme()
       const [report, setReport] = React.useState(initialReport)
       const [undoBusy, setUndoBusy] = React.useState(false)
       const [undoError, setUndoError] = React.useState('')
 
-      const item = (label, value, color) =>
+      const item = (label, value, color, raw) =>
         h(
           'div',
-          {
-            key: label + String(value),
-            style: {
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'flex-start',
-              gap: '12px',
-              padding: '6px 0',
-              borderBottom: '1px solid var(--ap-border)',
-              fontSize: '13px',
-            },
-          },
-          h('span', { style: { color: 'var(--ap-muted)', flexShrink: 0 } }, label),
+          { key: label + (Array.isArray(value) ? 'arr' : String(value)), className: 'apf-kv' },
+          h('span', { className: 'apf-kv-k' }, label),
           h(
             'strong',
-            { style: { textAlign: 'right', wordBreak: 'break-word', color: color || 'var(--ap-ink)' } },
-            String(value ?? '-')
+            { className: 'apf-kv-v', style: color ? { color } : undefined },
+            ...(Array.isArray(value) ? value : [raw ? rawText(String(value ?? '-')) : String(value ?? '-')])
           )
         )
 
-      const section = (title) =>
-        h(
-          'div',
-          {
-            key: `sec-${title}`,
-            style: {
-              marginTop: '14px',
-              marginBottom: '4px',
-              paddingBottom: '4px',
-              borderBottom: '1px solid var(--ap-accent-border)',
-              fontSize: '12px',
-              fontWeight: 700,
-              fontFamily: 'var(--ap-display-font)',
-              color: 'var(--ap-accent)',
-              letterSpacing: '0.03em',
-            },
-          },
-          title
-        )
+      const section = (title) => h('div', { key: `sec-${title}`, className: 'apf-sec' }, title)
+
 
       if (!report) {
         return h(
           'div',
-          {
-            className: 'ap-modal',
-            style: {
-              width: 'min(520px, calc(100vw - 24px))',
-              margin: '8vh auto',
-              padding: '20px',
-            },
-          },
+          shellProps('', { width: 'min(520px, calc(100vw - 24px))', margin: '8vh auto', padding: '20px', maxHeight: 'calc(100dvh - 24px)', overflowY: 'auto' }),
+          renderAtmos(),
           h(
             'div',
-            { style: { display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '12px' } },
-            renderBrandLogo(36),
-            h('h3', { className: 'ap-title', style: { fontSize: '16px' } }, `澄文 · AutoProof 報告（第 ${turn} 輪）`)
+            { className: 'apf-head' },
+            h('div', { className: 'apf-head-brand' }, renderBrandLogo(38), h('h3', { className: 'apf-title', style: { fontSize: '16px' } }, `澄文 · AutoProof 報告（第 ${turn} 輪）`)),
+            h('div', { className: 'apf-head-actions' }, h(ThemeSwitch, null), h(LocaleSwitch, null))
           ),
           h('p', { style: { fontSize: '13px', color: 'var(--ap-muted)', margin: 0 } }, '尚無本輪校對資料，請點擊下方按鈕執行校對。'),
           h(
             'div',
-            { style: { display: 'flex', gap: '8px', justifyContent: 'flex-end', marginTop: '16px', flexWrap: 'wrap' } },
+            { className: 'apf-foot', style: { justifyContent: 'flex-end' } },
             h(
               'button',
               {
@@ -2630,14 +3305,15 @@ window.__ModuleLoader__.load({
                   close()
                   openSettingsModal(ui, gameId)
                 },
-                className: 'ap-btn',
+                className: 'apf-btn',
                 style: {
-                  border: '1px solid var(--ap-accent-border)',
+                  borderColor: 'var(--ap-accent-border)',
                   background: 'var(--ap-accent-soft)',
                   color: 'var(--ap-accent)',
                 },
               },
-              '⚙ 設定'
+              apIcon('sliders', 13),
+              h('span', null, '設定')
             ),
             h(
               'button',
@@ -2651,7 +3327,7 @@ window.__ModuleLoader__.load({
                     render: ({ close: close2 }) => h(ProofRunner, { ui, gameId, turn, close: close2 }),
                   })
                 },
-                className: 'ap-btn ap-btn-primary',
+                className: 'apf-btn apf-btn-primary',
                 style: {
                   border: '1px solid var(--ap-accent)',
                   background: 'var(--ap-accent)',
@@ -2665,7 +3341,7 @@ window.__ModuleLoader__.load({
               {
                 type: 'button',
                 onClick: close,
-                className: 'ap-btn',
+                className: 'apf-btn',
                 style: {
                   border: '1px solid var(--ap-border)',
                   background: 'transparent',
@@ -2754,12 +3430,12 @@ window.__ModuleLoader__.load({
                     wordBreak: 'break-all',
                   },
                 },
-                fixesSummary
+                rawText(fixesSummary)
               )
             )
           )
         } else {
-          rows.push(item('第一層字級與詞組修復', fixesSummary))
+          rows.push(item('第一層字級與詞組修復', fixesSummary, undefined, true))
         }
       }
       if (f && (f.preCleanedCount || 0) > 0) {
@@ -3262,8 +3938,8 @@ window.__ModuleLoader__.load({
       }
       if (report.tier2 && (report.tier2.nsfwPreview || []).length) {
         report.tier2.nsfwPreview.forEach((p, i) => {
-          rows.push(item(`NSFW 改寫預覽 ${i + 1}（前）`, p.before))
-          rows.push(item(`NSFW 改寫預覽 ${i + 1}（後）`, p.after))
+          rows.push(item(`NSFW 改寫預覽 ${i + 1}（前）`, p.before, undefined, true))
+          rows.push(item(`NSFW 改寫預覽 ${i + 1}（後）`, p.after, undefined, true))
         })
       }
 
@@ -3277,7 +3953,8 @@ window.__ModuleLoader__.load({
         const lvl = c?.level || 'low'
         const lvlMap = { low: '低（自然真人筆感）', mid: '中（有模板痕跡）', high: '高（明顯 AI 味）', severe: '極高（建議重校）' }
         const ringColor = lvl === 'low' ? 'var(--ap-good)' : lvl === 'mid' ? 'var(--ap-warn)' : 'var(--ap-bad)'
-        const radius = 24
+        const ringStroke = lvl === 'low' ? 'url(#apf-ring-grad)' : ringColor
+        const radius = 26
         const circ = 2 * Math.PI * radius
         const dashOffset = circ * (1 - score)
         const subDesc = c
@@ -3295,38 +3972,35 @@ window.__ModuleLoader__.load({
 
         return h(
           'div',
-          {
-            style: {
-              padding: '12px 14px',
-              borderRadius: 'var(--ap-radius-md)',
-              background: 'var(--ap-panel)',
-              border: '1px solid var(--ap-border)',
-              marginBottom: '10px',
-              display: 'flex',
-              flexWrap: 'wrap',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '12px',
-            },
-          },
+          { className: 'apf-hero' },
           h(
             'div',
-            { style: { display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0, flex: '1 1 240px' } },
+            { style: { display: 'flex', alignItems: 'center', gap: '14px', minWidth: 0, flex: '1 1 200px' } },
             c
               ? h(
                   'div',
-                  { style: { position: 'relative', width: '56px', height: '56px', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 } },
+                  { style: { position: 'relative', width: '64px', height: '64px', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 } },
                   h(
                     'svg',
-                    { width: 56, height: 56, viewBox: '0 0 56 56', style: { transform: 'rotate(-90deg)' } },
-                    h('circle', { cx: 28, cy: 28, r: radius, fill: 'none', stroke: 'var(--ap-border)', strokeWidth: 5 }),
+                    { width: 64, height: 64, viewBox: '0 0 64 64', style: { transform: 'rotate(-90deg)' } },
+                    h(
+                      'defs',
+                      null,
+                      h(
+                        'linearGradient',
+                        { id: 'apf-ring-grad', x1: '0%', y1: '0%', x2: '100%', y2: '100%' },
+                        h('stop', { offset: '0%', stopColor: 'var(--ap-accent)' }),
+                        h('stop', { offset: '100%', stopColor: 'var(--ap-secondary)' })
+                      )
+                    ),
+                    h('circle', { cx: 32, cy: 32, r: radius, fill: 'none', stroke: 'var(--ap-panel-soft)', strokeWidth: 6 }),
                     h('circle', {
-                      cx: 28,
-                      cy: 28,
+                      cx: 32,
+                      cy: 32,
                       r: radius,
                       fill: 'none',
-                      stroke: ringColor,
-                      strokeWidth: 5,
+                      stroke: ringStroke,
+                      strokeWidth: 6,
                       strokeLinecap: 'round',
                       strokeDasharray: circ.toFixed(1),
                       strokeDashoffset: dashOffset.toFixed(1),
@@ -3335,7 +4009,7 @@ window.__ModuleLoader__.load({
                   ),
                   h(
                     'span',
-                    { style: { position: 'absolute', fontSize: '12px', fontWeight: 700, fontVariantNumeric: 'tabular-nums', color: ringColor } },
+                    { style: { position: 'absolute', fontSize: '13px', fontWeight: 800, fontVariantNumeric: 'tabular-nums', color: ringColor } },
                     score.toFixed(2)
                   )
                 )
@@ -3345,7 +4019,7 @@ window.__ModuleLoader__.load({
               { style: { minWidth: 0 } },
               h(
                 'div',
-                { style: { fontSize: '13px', fontWeight: 700, color: c ? ringColor : 'var(--ap-ink)' } },
+                { style: { fontSize: '13.5px', fontWeight: 750, color: c ? ringColor : 'var(--ap-ink)' } },
                 c ? `AI 味綜合濃度：${lvlMap[lvl] || lvl}` : '校對摘要'
               ),
               h('div', { style: { fontSize: '11px', color: 'var(--ap-muted)', marginTop: '3px', lineHeight: 1.45 } }, subDesc)
@@ -3355,28 +4029,27 @@ window.__ModuleLoader__.load({
             ? h(
                 'div',
                 { style: { display: 'flex', flexWrap: 'wrap', gap: '6px' } },
-                ...pills.map((txt, idx) =>
-                  h(
+                ...pills.map((txt, idx) => {
+                  const warnPill = idx === pills.length - 1 && report.reverted
+                  return h(
                     'span',
                     {
                       key: `pill-${idx}`,
+                      className: 'apf-pill',
                       style: {
-                        fontSize: '11px',
-                        fontWeight: 600,
-                        padding: '3px 8px',
-                        borderRadius: '999px',
-                        background: idx === pills.length - 1 && report.reverted ? 'var(--ap-warn-soft)' : 'var(--ap-accent-soft)',
-                        color: idx === pills.length - 1 && report.reverted ? 'var(--ap-warn)' : 'var(--ap-accent)',
-                        border: idx === pills.length - 1 && report.reverted ? '1px solid var(--ap-warn-border)' : '1px solid var(--ap-accent-border)',
+                        background: warnPill ? 'var(--ap-warn-soft)' : 'var(--ap-accent-soft)',
+                        color: warnPill ? 'var(--ap-warn)' : 'var(--ap-accent)',
+                        borderColor: warnPill ? 'var(--ap-warn-border)' : 'var(--ap-accent-border)',
                       },
                     },
                     txt
                   )
-                )
+                })
               )
             : null
         )
       }
+
 
       const statusPillText = report.reverted
         ? '已還原原文並鎖定'
@@ -3389,52 +4062,68 @@ window.__ModuleLoader__.load({
       const statusPillBg = report.reverted ? 'var(--ap-warn-soft)' : report.writeOk ? 'var(--ap-good-soft)' : 'var(--ap-panel)'
       const statusPillBorder = report.reverted ? 'var(--ap-warn-border)' : report.writeOk ? 'var(--ap-good-border)' : 'var(--ap-border)'
 
+      const t2ms = report.tier2 && report.tier2.timing ? Number(report.tier2.timing.tier2Ms) || 0 : 0
+      const diffCount = Array.isArray(report.diffs) ? report.diffs.length : 0
+      const kpis = [
+        { k: '正文字數', v: String(m.chars ?? 0), s: `${m.paragraphs ?? 0} 段` },
+        { k: 'Tier 2 耗時', v: t2ms > 0 ? `${(t2ms / 1000).toFixed(1)}s` : '0 Token', s: report.tier2 && report.tier2.ran ? `請求 ${(report.tier2.timing && report.tier2.timing.llmCalls) || 0} 次` : '純本地' },
+        { k: '實質改動', v: `${diffCount} 段`, s: report.writeOk ? '已寫回正文' : '原文保留' },
+        { k: '對舉句式', v: `${m.antithesisCount ?? 0} 處`, s: `${m.antithesisDensityPer500 ?? 0}/500字` },
+      ]
+
       return h(
         'div',
-        {
-          className: 'ap-modal ap-scroll',
-          style: {
-            width: 'min(620px, calc(100vw - 24px))',
-            maxWidth: '100%',
-            margin: '16px auto',
-            padding: '16px',
-            maxHeight: '88vh',
-            overflowY: 'auto',
-          },
-        },
+        shellProps('apf-modal-flex', { width: 'min(680px, calc(100vw - 24px))', maxWidth: '100%', margin: '16px auto', padding: '16px', maxHeight: 'min(88vh, calc(100dvh - 24px))' }),
+        renderAtmos(),
         h(
           'div',
-          { style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px', paddingBottom: '12px', marginBottom: '12px', borderBottom: '1px solid var(--ap-border)' } },
+          { className: 'apf-head' },
           h(
             'div',
-            { style: { display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 } },
-            renderBrandLogo(36),
+            { className: 'apf-head-brand' },
+            renderBrandLogo(40),
             h(
               'div',
               { style: { minWidth: 0 } },
-              h('h3', { className: 'ap-title', style: { fontSize: '15px' } }, `澄文 · AutoProof${report?.pluginVersion ? ` v${report.pluginVersion}` : ''} 校對報告`),
-              h('div', { className: 'ap-sub' }, `第 ${turn} 輪 · 配色與字體自動跟隨酒館皮膚`)
+              h('h3', { className: 'apf-title' }, `澄文 · AutoProof${report?.pluginVersion ? ` v${report.pluginVersion}` : ''} 校對報告`),
+              h('div', { className: 'apf-sub' }, `第 ${turn} 輪 · 支援右上角亮暗與繁簡切換`)
             )
           ),
           h(
-            'span',
-            {
-              style: {
-                fontSize: '11px',
-                fontWeight: 600,
-                padding: '3px 9px',
-                borderRadius: '999px',
-                background: statusPillBg,
-                color: statusPillColor,
-                border: `1px solid ${statusPillBorder}`,
-                whiteSpace: 'nowrap',
+            'div',
+            { className: 'apf-head-actions' },
+            h(
+              'span',
+              {
+                className: 'apf-pill',
+                style: { background: statusPillBg, color: statusPillColor, borderColor: statusPillBorder, whiteSpace: 'nowrap' },
               },
-            },
-            `第 ${turn} 輪 · ${statusPillText}`
+              statusPillText
+            ),
+            h(ThemeSwitch, null),
+            h(LocaleSwitch, null),
+            h('button', { type: 'button', onClick: close, className: 'apf-btn apf-btn-icon', 'aria-label': '關閉' }, apIcon('close', 14))
           )
         ),
-        renderConcentrationCard(),
-        h('div', null, ...rows),
+        h(
+          'div',
+          { className: 'apf-modal-scroll apf-scroll' },
+          renderConcentrationCard(),
+          h(
+            'div',
+            { className: 'apf-kpis' },
+            ...kpis.map((kp) =>
+              h(
+                'div',
+                { key: kp.k, className: 'apf-kpi' },
+                h('div', { className: 'apf-kpi-k' }, kp.k),
+                h('div', { className: 'apf-kpi-v' }, kp.v),
+                h('div', { className: 'apf-kpi-s' }, kp.s)
+              )
+            )
+          ),
+          h('div', { className: 'apf-kv-list' }, ...rows),
+
         f?.thermostatReceipt && ((f.thermostatReceipt.injectedItems || []).length > 0 || (f.thermostatReceipt.droppedParts || []).length > 0)
           ? h(
               'details',
@@ -3458,7 +4147,7 @@ window.__ModuleLoader__.load({
                     fontWeight: 600,
                   },
                 },
-                `🧭 恆溫器歸因回執（生成前注入 ${f.thermostatReceipt.chars || 0}/${f.thermostatReceipt.budget || 2200} 字：穩態 ${f.thermostatReceipt.stablePrefixChars || 0} / 動態 ${f.thermostatReceipt.dynamicDeltaChars || 0}）`
+                h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } }, apIcon('compass', 13), h('span', null, `恆溫器歸因回執（生成前注入 ${f.thermostatReceipt.chars || 0}/${f.thermostatReceipt.budget || 2200} 字：穩態 ${f.thermostatReceipt.stablePrefixChars || 0} / 動態 ${f.thermostatReceipt.dynamicDeltaChars || 0}）`))
               ),
               h(
                 'div',
@@ -3466,7 +4155,7 @@ window.__ModuleLoader__.load({
                 ...(f.thermostatReceipt.injectedItems || []).map((it, idx) =>
                   h(
                     'div',
-                    { key: `tr-item-${idx}`, style: { display: 'flex', justifyContent: 'space-between', gap: '8px' } },
+                    { key: `tr-item-${idx}`, className: 'apf-tr-row' },
                     h('span', { style: { color: 'var(--ap-text)' } }, `[${it.layer || 'dynamic'}] ${it.tag}`),
                     h('span', { style: { color: 'var(--ap-muted)', textAlign: 'right' } }, it.detail || '')
                   )
@@ -3507,41 +4196,36 @@ window.__ModuleLoader__.load({
                     fontWeight: 600,
                   },
                 },
-                `📝 本輪實質改動明細（共 ${report.diffs.length} 段，點擊展開改前／改後對比）`
+                h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } }, apIcon('edit', 13), h('span', null, `本輪實質改動明細（共 ${report.diffs.length} 段，點擊展開改前／改後對比）`))
               ),
               h(
                 'div',
-                { className: 'ap-scroll', style: { padding: '10px', display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '260px', overflowY: 'auto' } },
+                { className: 'apf-diff-list apf-scroll' },
                 ...report.diffs.map((d, dIdx) =>
                   h(
                     'div',
-                    {
-                      key: `diff-${dIdx}-${d.index}`,
-                      style: {
-                        padding: '8px 10px',
-                        borderRadius: 'var(--ap-radius-sm)',
-                        background: 'var(--ap-panel)',
-                        border: '1px solid var(--ap-border)',
-                        lineHeight: 1.5,
-                      },
-                    },
+                    { key: `diff-${dIdx}-${d.index}`, className: 'apf-diff' },
                     h(
                       'div',
-                      { style: { color: 'var(--ap-muted)', marginBottom: '5px', fontSize: '11px', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '4px' } },
-                      h('span', { style: { fontWeight: 600 } }, `第 ${Number(d.index) + 1} 行`),
-                      Array.isArray(d.reasons) && d.reasons.length
-                        ? h('span', { style: { color: 'var(--ap-accent)' } }, d.reasons.join(' / '))
-                        : null
+                      { className: 'apf-diff-meta' },
+                      h('span', null, `第 ${Number(d.index) + 1} 行`),
+                      Array.isArray(d.reasons) && d.reasons.length ? h('b', null, d.reasons.join(' / ')) : null
                     ),
                     h(
                       'div',
-                      { style: { padding: '5px 7px', borderRadius: 'var(--ap-radius-sm)', background: 'var(--ap-bad-soft)', border: '1px solid var(--ap-bad-border)', color: 'var(--ap-bad)', marginBottom: '4px', whiteSpace: 'pre-wrap' } },
-                      `改前：${d.before || '（空）'}`
-                    ),
-                    h(
-                      'div',
-                      { style: { padding: '5px 7px', borderRadius: 'var(--ap-radius-sm)', background: 'var(--ap-good-soft)', border: '1px solid var(--ap-good-border)', color: 'var(--ap-good)', whiteSpace: 'pre-wrap' } },
-                      `改後：${d.after || '（已整行清理）'}`
+                      { className: 'apf-diff-cols' },
+                      h(
+                        'div',
+                        { className: 'apf-diff-before' },
+                        h('span', { className: 'apf-diff-tag' }, '改前'),
+                        d.before ? rawText(d.before) : h('span', null, '（空）')
+                      ),
+                      h(
+                        'div',
+                        { className: 'apf-diff-after' },
+                        h('span', { className: 'apf-diff-tag' }, '改後'),
+                        d.after ? rawText(d.after) : h('span', null, '（已整行清理）')
+                      )
                     )
                   )
                 )
@@ -3618,9 +4302,10 @@ window.__ModuleLoader__.load({
           },
           violationText
         ),
+        ),
         h(
           'div',
-          { style: { display: 'flex', gap: '8px', justifyContent: 'space-between', alignItems: 'center', marginTop: '14px', paddingTop: '12px', borderTop: '1px solid var(--ap-border)', flexWrap: 'wrap' } },
+          { className: 'apf-foot' },
           h(
             'button',
             {
@@ -3629,25 +4314,26 @@ window.__ModuleLoader__.load({
                 close()
                 openSettingsModal(ui, gameId)
               },
-              className: 'ap-btn',
+              className: 'apf-btn',
               style: {
-                border: '1px solid var(--ap-accent-border)',
+                borderColor: 'var(--ap-accent-border)',
                 background: 'var(--ap-accent-soft)',
                 color: 'var(--ap-accent)',
               },
             },
-            '⚙ 功能設定'
+            apIcon('sliders', 13),
+            h('span', null, '功能設定')
           ),
           h(
             'div',
-            { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
+            { className: 'apf-foot-group' },
             (report.canUndo && !report.reverted)
               ? h(
                   'button',
                   {
                     type: 'button',
                     disabled: undoBusy,
-                    className: 'ap-btn',
+                    className: 'apf-btn',
                     onClick: async () => {
                       if (undoBusy) return
                       setUndoBusy(true)
@@ -3673,14 +4359,15 @@ window.__ModuleLoader__.load({
                       color: 'var(--ap-warn)',
                     },
                   },
-                  undoBusy ? '還原中…' : (report.sessionOnlyUndo ? '↩ 還原原文（僅本次會話）' : '↩ 一鍵還原原文')
+                  apIcon('undo', 13),
+                  h('span', null, undoBusy ? '還原中…' : (report.sessionOnlyUndo ? '還原原文（僅本次會話）' : '一鍵還原原文'))
                 )
               : null,
             h(
               'button',
               {
                 type: 'button',
-                className: 'ap-btn ap-btn-primary',
+                className: 'apf-btn apf-btn-primary',
                 onClick: async () => {
                   try {
                     close()
@@ -3706,7 +4393,7 @@ window.__ModuleLoader__.load({
               {
                 type: 'button',
                 onClick: close,
-                className: 'ap-btn',
+                className: 'apf-btn',
                 style: {
                   border: '1px solid var(--ap-border)',
                   background: 'transparent',
@@ -3727,6 +4414,16 @@ window.__ModuleLoader__.load({
         try {
           if (!ctx || !ctx.tavernUi) return
           ensureAutoProofStyles()
+          if (typeof ctx.effect === 'function') {
+            ctx.effect(() => () => {
+              try {
+                if (typeof document !== 'undefined') {
+                  document.getElementById('dsh-autoproof-ui-style')?.remove?.()
+                  document.getElementById('dsh-autoproof-ripple-stage')?.remove?.()
+                }
+              } catch {}
+            })
+          }
           const ui = ctx.tavernUi
 
           try {
@@ -3740,7 +4437,7 @@ window.__ModuleLoader__.load({
 
           ui.registerMessageAction({
             id: 'proof',
-            label: '校對結果',
+            label: tl('校對結果'),
             when: ({ settled }) => settled,
             run: async ({ gameId, turn }) => {
               const report = await ui.callHost('dsh-tavern-autoproof/report', { gameId, turn }).catch(() => null)
@@ -3756,7 +4453,7 @@ window.__ModuleLoader__.load({
 
           ui.registerComposerAction({
             id: 'rerun-proof',
-            label: '重新校對',
+            label: tl('重新校對'),
             when: ({ busy, turn }) => !busy && Number.isInteger(turn) && turn > 0,
             run: async ({ gameId, turn }) => {
               if (typeof ui.openOverlay === 'function') {
@@ -3773,7 +4470,7 @@ window.__ModuleLoader__.load({
 
           ui.registerComposerAction({
             id: 'proof-settings',
-            label: '校對設定',
+            label: tl('校對設定'),
             when: () => true,
             run: async ({ gameId }) => {
               openSettingsModal(ui, gameId)
@@ -3789,6 +4486,17 @@ window.__ModuleLoader__.load({
         htmlToNovelText,
         decodeEpubBuffer,
         sampleNovelInBrowser,
+        toSimplified,
+        getLocale,
+        setLocale,
+        getTheme,
+        getThemePref,
+        setTheme,
+        STYLE_VER,
+        rawText,
+        SettingsOverlay,
+        ProofRunner,
+        ReportOverlay,
       },
     }
   },

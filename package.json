@@ -1,7 +1,7 @@
 {
   "name": "dsh-tavern-autoproof",
-  "version": "1.49.0",
-  "description": "澄文-AutoProof-自適應敘事精修與去AI味引擎（v1.49.0：群聊劇場 Group-DM 深度適配 — 氣泡標記與非正文標籤全鏈路保護、全域設定與單卡資產隔離、跨插件在場角色感知、群聊分泡節奏與同構校準、高頻簡轉繁詞組補全）",
+  "version": "1.50.2",
+  "description": "澄文-AutoProof-自適應敘事精修與去AI味引擎（v1.50.2：琉璃光學顯微艙 Prism UI、繁簡與亮暗切換、行動端適配與 .apf-* 樣式隔離、LCS 差異對齊、泛化防算帳／跨輪高頻詞與抖機靈對白壓制引擎）",
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.mjs"
