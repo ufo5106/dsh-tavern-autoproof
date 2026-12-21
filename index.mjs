@@ -99,6 +99,13 @@ import {
   isFencedToolJsonBlock,
   isProtectedToolTraceHtml,
   computeL1StyleFingerprint,
+  mergeSoftWrappedNarration,
+  sliceTextBySampleRange,
+  isDirtyAnchorSegment,
+  normalizeTradVariants,
+  maskAnchorEntities,
+  computeStyleStructuralEvidence,
+  auditExtractedStyleResult,
   classifyAnchorScene,
   deriveStyleDnaOverrides,
   scanLedgerMetaphors,
@@ -2014,6 +2021,8 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
     resolvedHabits = [],
     behaviorHints = [],
     maxTotalChars = 3400,
+    maxHints = 9,
+    writerTier = 'flagship',
   } = extra
 
   const resolvedSet = new Set(Array.isArray(resolvedHabits) ? resolvedHabits : [])
@@ -2123,7 +2132,7 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
   let curCard = String(styleCardText || '').trim()
   let curAnchors = Array.isArray(sampleAnchors) ? sampleAnchors.map((x) => String(x || '').trim()).filter(Boolean) : []
   let curVoice = String(voiceBlock || '').trim()
-  let curHints = hints.slice(0, 9)
+  let curHints = hints.slice(0, Math.max(1, Number(maxHints) || 9))
   const budget = (Number.isFinite(maxTotalChars) && maxTotalChars > 0) ? Math.floor(maxTotalChars) : 0
 
   if (!curVsBlock && !curHints.length && !curCard && !curAnchors.length && !curVoice) {
@@ -2288,6 +2297,7 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
     droppedParts,
     injectedItems: injectedItems.slice(0, 12),
     verbalizedSamplingInjected: Boolean(curVsBlock),
+    writerTier: writerTier === 'flash' ? 'flash' : 'flagship',
     stablePrefixChars: layers.stablePrefixChars,
     dynamicDeltaChars: layers.dynamicDeltaChars,
   }
@@ -2919,14 +2929,56 @@ export function apply(ctx) {
     return normalizeSettings(base)
   }
 
+  function extractCardVoiceMeta(card) {
+    const hints = []
+    let dedicatedVoiceEntry = false
+    if (!card || typeof card !== 'object') return { addressingHints: hints, hasBuiltInVoices: false }
+    const data = (card.data && typeof card.data === 'object') ? card.data : card
+    const cueRe = /(?:稱呼|称呼|自稱|自称|口吻|語氣|语气|聲線|声线|口癖|禁稱|禁称|禁止稱呼|禁止称呼|不可稱呼|不可称呼)/
+    const pushLines = (text) => {
+      if (!text || hints.length >= 12) return
+      for (const rawLine of String(text).split(/\r?\n/)) {
+        if (hints.length >= 12) break
+        const s = rawLine.trim()
+        if (!s || s.length < 4) continue
+        if (cueRe.test(s)) {
+          const clipped = s.slice(0, 80)
+          if (!hints.includes(clipped)) hints.push(clipped)
+        }
+      }
+    }
+    pushLines(data.description || card.description)
+    pushLines(data.personality || card.personality)
+    pushLines(data.system_prompt || card.system_prompt)
+    pushLines(data.mes_example || card.mes_example)
+    const book = data.character_book || card.character_book || data.worldbook || card.worldbook
+    const rawEntries = Array.isArray(book?.entries)
+      ? book.entries
+      : (book?.entries && typeof book.entries === 'object' ? Object.values(book.entries) : [])
+    for (const ent of rawEntries) {
+      if (!ent || typeof ent !== 'object') continue
+      const title = String(ent.comment || ent.name || ent.title || '').trim()
+      if (/(?:聲線|声线|口吻|語氣|语气|稱呼表|称呼表|台詞|台词|對話風格|对话风格|說話方式|说话方式)/.test(title)) {
+        dedicatedVoiceEntry = true
+      }
+      pushLines(ent.content || ent.text)
+      if (hints.length >= 12) break
+    }
+    return {
+      addressingHints: hints,
+      hasBuiltInVoices: dedicatedVoiceEntry || hints.length >= 3,
+    }
+  }
+
   async function getCardSpec(gameId) {
     if (cardSpecCache.has(gameId)) return cardSpecCache.get(gameId)
-    let spec = { script: 'trad', limits: null, styleGuide: '', entityLocks: [], properNouns: [], englishNames: [], cardKey: '', cardName: '' }
+    let spec = { script: 'trad', limits: null, styleGuide: '', entityLocks: [], properNouns: [], englishNames: [], cardKey: '', cardName: '', addressingHints: [], hasBuiltInVoices: false }
     if (typeof ctx.tavern.getCard === 'function') {
       try {
         const card = await ctx.tavern.getCard({ gameId })
         if (card) {
           const { limits, styleGuide } = readCardStyleSpec(card)
+          const voiceMeta = extractCardVoiceMeta(card)
           const rawCardId = String(card.id || card.cardId || card.uuid || '').trim()
           const rawCardName = String(card.name || card.title || '').trim()
           const cardKey = rawCardId ? `id:${rawCardId}` : (rawCardName ? `name:${rawCardName}` : '')
@@ -2939,6 +2991,8 @@ export function apply(ctx) {
             englishNames: extractCardEnglishNames(card),
             cardKey,
             cardName: rawCardName,
+            addressingHints: voiceMeta.addressingHints,
+            hasBuiltInVoices: voiceMeta.hasBuiltInVoices,
           }
         }
       } catch {
@@ -3242,13 +3296,17 @@ export function apply(ctx) {
               }
             }
           }
+          const writerTier = cfg.writerTier === 'flash' ? 'flash' : 'flagship'
+          const isFlashTier = writerTier === 'flash'
+          const turnBudget = isFlashTier ? 1400 : 3400
+          const anchorLimit = isFlashTier ? 2 : 3
           const rotated = anchorsPool
-            ? rotateSampleAnchors(anchorsPool, { offset: rotOffset, limit: 3, sceneHint: predictedSceneKind, driftVector: driftRes })
+            ? rotateSampleAnchors(anchorsPool, { offset: rotOffset, limit: anchorLimit, sceneHint: predictedSceneKind, driftVector: driftRes })
             : { selected: [], total: 0, matchedScene: '', matchedCount: 0, driftAligned: false, driftAlignedReason: '' }
           const voiceBlock = formatVoiceInjectionBlock(voiceProfiles, {
             presentOnly: true,
-            maxActive: 6,
-            fallbackCoreCount: 2,
+            maxActive: isFlashTier ? 3 : 6,
+            fallbackCoreCount: isFlashTier ? 1 : 2,
             includeSamples: true,
             activeText: activeVoiceText,
             activeCastNames: activeCast.activeNames,
@@ -3256,7 +3314,8 @@ export function apply(ctx) {
           })
           const rawVerbalizedSampling = Boolean(cfg.verbalizedSampling)
           const vsLeakAutoPaused = Boolean(rawVerbalizedSampling && history.slice(-3).some((h) => Boolean(h?.vsLeakDetected)))
-          const effectiveRawVs = rawVerbalizedSampling && !vsLeakAutoPaused
+          const vsSuppressedByFlash = Boolean(isFlashTier && rawVerbalizedSampling && !vsLeakAutoPaused)
+          const effectiveRawVs = rawVerbalizedSampling && !vsLeakAutoPaused && !vsSuppressedByFlash
           const ugMode = cfg.utteranceGate || 'adaptive'
           const recentInfoDump = history.slice(-2).some(h => (h.structuralFlags || []).includes('info_dump_dialogue'))
           const utteranceGateActive = ugMode === 'always' || (ugMode === 'adaptive' && recentInfoDump)
@@ -3291,19 +3350,22 @@ export function apply(ctx) {
                 pacingNovelty: pacingRes.avgNovelty,
                 pacingGenInjected: false,
                 preHintActive: false,
+                writerTier,
                 turnSectionChars: 0,
-                turnSectionBudget: 3400,
+                turnSectionBudget: turnBudget,
                 turnSectionTruncated: false,
                 turnSectionDropped: [],
-                thermostatReceipt: vsLeakAutoPaused
+                thermostatReceipt: (vsLeakAutoPaused || vsSuppressedByFlash)
                   ? {
                       chars: 0,
-                      budget: 3400,
+                      budget: turnBudget,
                       stablePrefixChars: 0,
                       dynamicDeltaChars: 0,
                       truncated: false,
                       droppedParts: [],
-                      injectedItems: [{ layer: 'dynamic', tag: 'Verbalized Sampling（已自動熔斷）', detail: '近期偵測到取樣草稿外洩至正文，暫停注入以防污染' }],
+                      injectedItems: vsLeakAutoPaused
+                        ? [{ layer: 'dynamic', tag: 'Verbalized Sampling（已自動熔斷）', detail: '近期偵測到取樣草稿外洩至正文，暫停注入以防污染' }]
+                        : [{ layer: 'dynamic', tag: 'Verbalized Sampling（Flash 檔位已自動略過）', detail: '目前為 Flash 輕量檔位，自動停用思考期取樣以防草稿外洩；切換至「旗艦模型全功能」即可啟用' }],
                       resolvedHabits: [],
                       escalatedHabits: [],
                     }
@@ -3395,6 +3457,9 @@ export function apply(ctx) {
             vsMirrorNotes: efficacy.vsMirrorNotes,
             resolvedHabits: efficacy.resolvedHabits,
             behaviorHints: behaviorAdapt.hints,
+            maxTotalChars: turnBudget,
+            maxHints: isFlashTier ? 2 : 9,
+            writerTier,
           })
 
           const resolvedSet = new Set(efficacy.resolvedHabits || [])
@@ -3408,6 +3473,8 @@ export function apply(ctx) {
           const injectedItems = Array.isArray(builtMeta.injectedItems) ? [...builtMeta.injectedItems] : []
           if (vsLeakAutoPaused) {
             injectedItems.push({ layer: 'dynamic', tag: 'Verbalized Sampling（已自動熔斷）', detail: '近期偵測到取樣草稿外洩至正文，暫停注入以防污染' })
+          } else if (vsSuppressedByFlash) {
+            injectedItems.push({ layer: 'dynamic', tag: 'Verbalized Sampling（Flash 檔位已自動略過）', detail: '目前為 Flash 輕量檔位，自動停用思考期取樣以防草稿外洩；切換至「旗艦模型全功能」即可啟用' })
           }
           if (decisionRouteRecord?.attempted) {
             if (decisionRouteRecord.ok) {
@@ -3449,6 +3516,7 @@ export function apply(ctx) {
               verbalizedSampling,
               verbalizedSamplingInjected: Boolean(builtMeta.verbalizedSamplingInjected),
               verbalizedSamplingAutoPaused: vsLeakAutoPaused,
+              writerTier,
               utteranceGateActive,
               povLeakActive,
               pacingState: pacingRes.state,
@@ -5759,6 +5827,11 @@ export function apply(ctx) {
   track(ctx.tavern.handle('dsh-tavern-autoproof/report', async ({ gameId, turn } = {}) => {
     if (disposed) return null
     const key = `${gameId}:${turn}`
+    for (let waitRound = 0; waitRound < 3 && running.has(key); waitRound++) {
+      await running.get(key).catch(() => null)
+      if (disposed) return null
+      if (pendingSettled.has(key)) await Promise.resolve()
+    }
     let rpt = reports.get(key) || null
     let snap = snapshots.get(key) || null
     let liveVer = ''
@@ -5996,7 +6069,7 @@ export function apply(ctx) {
 
   track(ctx.tavern.handle('dsh-tavern-autoproof/get-settings', async ({ gameId } = {}) => {
     const settings = await getEffectiveSettings(gameId)
-    const cardSpec = (gameId && settingsByCard.size > 0) ? await getCardSpec(gameId) : null
+    const cardSpec = gameId ? await getCardSpec(gameId) : null
     const cardKey = cardSpec?.cardKey || ''
     const hostBg = typeof ctx.tavern.backgroundModel === 'function'
       ? await ctx.tavern.backgroundModel({ gameId }).catch(() => null)
@@ -6007,6 +6080,8 @@ export function apply(ctx) {
       settings,
       hasGameOverride: Boolean((gameId && settingsByGame.has(gameId)) || (cardKey && settingsByCard.has(cardKey))),
       hasGlobalOverride: Boolean(globalSettings),
+      cardHasBuiltInVoices: Boolean(cardSpec?.hasBuiltInVoices),
+      cardAddressingHintsCount: cardSpec?.addressingHints?.length || 0,
       hostBgModel: hostBg?.model ? `${hostBg.provider ? `${hostBg.provider}/` : ''}${hostBg.model}` : '',
       hostDecisionStatus: await readHostDecisionStatus(),
       decisionKeyStatus: buildDecisionKeyStatusMap(),
@@ -6223,6 +6298,8 @@ export function apply(ctx) {
     extractStyleCard = true,
     extractAnchors = true,
     anchorMode = 'raw',
+    sampleRange = 'full',
+    writerTier = '',
     targetAnchorsPerScene = 3,
     extractVoices = true,
     targetVoiceCount = 16,
@@ -6243,7 +6320,13 @@ export function apply(ctx) {
     if (!wantStyleCard && !wantAnchors && !wantVoices) {
       return { ok: false, error: '請至少勾選一項萃取目標（正面文風卡／寫作範例／多角色語言基因）。' }
     }
-    const resolvedAnchorMode = !wantAnchors ? 'off' : (anchorMode === 'anonymized' ? 'anonymized' : 'raw')
+    const resolvedAnchorMode = !wantAnchors
+      ? 'off'
+      : (anchorMode === 'anonymized' ? 'anonymized' : (anchorMode === 'masked' ? 'masked' : 'raw'))
+    const resolvedSampleRange = sampleRange === 'opening_15' || sampleRange === 'early_30' ? sampleRange : 'full'
+    const resolvedWriterTier = writerTier === 'flash' || writerTier === 'flagship'
+      ? writerTier
+      : (cfg.writerTier === 'flash' ? 'flash' : 'flagship')
     const perScene = Math.max(2, Math.min(4, Number(targetAnchorsPerScene) || 3))
     const voiceCap = Math.max(10, Math.min(20, Number(targetVoiceCount) || 16))
     const resolvedMergeMode = mergeMode === 'merge' ? 'merge' : 'replace'
@@ -6285,9 +6368,15 @@ export function apply(ctx) {
 
     const preSampled = raw.startsWith('【客觀語言指紋')
     const analyzed = preSampled
-      ? { statsSummary: String(bookStatsSummary || '').trim(), excerpt: raw.slice(0, 12400) }
-      : analyzeAndSampleNovel(raw, { maxTotalChars: 12000, sliceCount: 8 })
+      ? {
+          totalChars: raw.length,
+          statsSummary: String(bookStatsSummary || '').trim(),
+          excerpt: raw.slice(0, 12400),
+          fingerprint: computeL1StyleFingerprint(raw.slice(0, 12400)),
+        }
+      : analyzeAndSampleNovel(raw, { maxTotalChars: 12000, sliceCount: 8, sampleRange: resolvedSampleRange })
     const statsBlock = String(bookStatsSummary || analyzed.statsSummary || '').trim()
+    const structuralEvidence = computeStyleStructuralEvidence(analyzed.excerpt || raw, analyzed.fingerprint || null)
 
     const knownCardNames = [...new Set([
       ...(cardSpec.properNouns || []),
@@ -6310,6 +6399,7 @@ export function apply(ctx) {
           maxCharacters: 36,
           maxSamples: 6,
           knownNames: knownCardNames,
+          sampleRange: resolvedSampleRange,
         })
         rankedOrder = ranked.map((r) => r.name)
         freqCandidatesBlock = formatFrequentCharactersForPrompt(ranked, { maxChars: 9000 })
@@ -6346,6 +6436,7 @@ export function apply(ctx) {
 
     const normalizeTagPrefix = (item) => {
       let clean = applyCharFixes(String(item || ''), { enablePhrases: true, toScript }).text
+      if (toScript === 'trad') clean = normalizeTradVariants(clean)
       clean = normalizeQuotes(clean, quoteStyle).text.trim()
       if (clean.replace(/\s+/g, '').length < 20) return ''
       const tagM = clean.match(/^\[([^\]]{2,10})\]\s*/)
@@ -6362,15 +6453,23 @@ export function apply(ctx) {
       return `[${SCENE_TAG_MAP[scene] || '日常過場'}] ${clean}`
     }
 
-    // 準備階段 ② 的原作候選池
+    // 準備階段 ② 的原作候選池（raw 與 masked 共用，先過濾譯註／亂碼／引號未閉合髒片段）
     let anchorPool = []
-    if (resolvedAnchorMode === 'raw') {
+    const anchorStatsRef = { filteredDirtyCount: 0 }
+    if (resolvedAnchorMode === 'raw' || resolvedAnchorMode === 'masked') {
       if (Array.isArray(preExtractedAnchorPool) && preExtractedAnchorPool.length > 0) {
         anchorPool = preExtractedAnchorPool
           .map((item, idx) => {
             const rawText = typeof item === 'string' ? item : String(item?.text || '')
+            if (isDirtyAnchorSegment(rawText)) {
+              anchorStatsRef.filteredDirtyCount += 1
+              return null
+            }
             const norm = normalizeTagPrefix(rawText)
-            if (!norm) return null
+            if (!norm || isDirtyAnchorSegment(norm)) {
+              anchorStatsRef.filteredDirtyCount += 1
+              return null
+            }
             const scene = (typeof item === 'object' && item?.scene && SCENE_TAG_MAP[item.scene])
               ? item.scene
               : classifyAnchorScene(norm)
@@ -6386,17 +6485,24 @@ export function apply(ctx) {
       } else if (Array.isArray(preExtractedAnchors) && preExtractedAnchors.length > 0) {
         anchorPool = preExtractedAnchors
           .map((item, idx) => {
+            if (isDirtyAnchorSegment(item)) {
+              anchorStatsRef.filteredDirtyCount += 1
+              return null
+            }
             const norm = normalizeTagPrefix(item)
-            if (!norm) return null
+            if (!norm || isDirtyAnchorSegment(norm)) {
+              anchorStatsRef.filteredDirtyCount += 1
+              return null
+            }
             const scene = classifyAnchorScene(norm)
             return { id: `A${String(idx + 1).padStart(2, '0')}`, scene, tag: SCENE_TAG_MAP[scene] || '日常過場', text: norm }
           })
           .filter(Boolean)
           .slice(0, 80)
       } else {
-        anchorPool = collectSceneAnchorPool(raw, { perScene: 10, maxTotal: 80, tagScene: true })
+        anchorPool = collectSceneAnchorPool(raw, { perScene: 10, maxTotal: 80, tagScene: true, sampleRange: resolvedSampleRange, statsOut: anchorStatsRef })
           .map((item) => ({ ...item, text: normalizeTagPrefix(item.text) }))
-          .filter((item) => item.text)
+          .filter((item) => item.text && !isDirtyAnchorSegment(item.text))
       }
     }
 
@@ -6416,19 +6522,23 @@ export function apply(ctx) {
           const t0 = Date.now()
           updateStage('styleCard', { status: 'running' })
           try {
+            const styleLenHint = resolvedWriterTier === 'flash'
+              ? '輸出 180～240 字、極度具體可執行的「5 槽位正面文風卡（Style Card）」，每點寫明可直接照做的寫法指令，'
+              : '輸出 200～320 字、結構清晰的「5 槽位正面文風卡（Style Card）」，兼具量化精準度與筆法細節，'
             const s1System = [
               !wantVoices
-                ? '你是跨題材小說文體分析專家。請綜合「客觀語言統計指紋」與「小說範文」，深度萃取出可移植的純文風（嚴禁帶入原作人名、地名與世界觀設定）。'
-                : '你是小說文體分析專家。請綜合「客觀語言統計指紋」與「小說範文」，深度萃取這部作品的筆法節奏與敘事質感。',
+                ? '你是跨題材小說文體分析專家。請綜合「程式預計算結構證據」與「小說範文」，萃取出可移植的純文風（嚴禁帶入原作人名、地名與世界觀設定）。'
+                : '你是小說文體分析專家。請綜合「程式預計算結構證據」與「小說範文」，萃取這部作品的筆法節奏與敘事質感。',
               scriptHint,
               '',
               '===STYLE_CARD===',
-              '輸出 180～340 字的「正面文風指南（Style Card）」，必須包含：',
-              '1) 第一行寫「【量化節奏基準】」直接轉錄客觀語言指紋中的短句(<=15字)佔比、段均句數、破折號/省略號/括號千字密度；',
-              '2) 句長起伏、段落換行呼吸與敘事視角距離；',
-              '3) 對話接話密度、留白方式與動作／感官顆粒度；',
-              '4) 情緒表達特徵與標點習慣。',
-              '嚴格禁止在 ===STYLE_CARD=== 中出現原作人名、地名、書名或組織，也不要寫「不准/禁止/不要」負面清單。',
+              `${styleLenHint}必須依序包含以下 5 槽位：`,
+              '【量化節奏基準】直接轉錄純敘事短句(<=15字)佔比、純敘事段均句數與字數區間(P25~P75)、對白行佔比、邏輯連接詞與破折號/省略號/括號千字密度（切勿把對白短行誤判為敘事碎段）；',
+              '【句法與段落】描述純敘事的實際段長與句法結構（如長複句推進 vs 俐落短句）；',
+              '【敘事視角與心理】明確指出人稱距離與內心／推理活動呈現方式；',
+              '【對白與動作比例】說明對白密度、接話節奏與動作描寫顆粒度；',
+              '【詞彙與標點質感】說明用詞域（理性說明／口語／古風／冷硬等）與標點習慣。',
+              '禁止使用「一收一放」「距離忽近忽遠」「剛柔並濟」等空泛評論詞，也不要出現原作人名、地名、書名、組織或「不准/禁止/不要」負面清單。',
               !wantVoices
                 ? '此文風卡將跨題材套用於其他原創故事，必須徹底抽離所有原作人名、地名、朝代／組織名稱與特定設定詞彙，僅保留可遷移的純筆法。'
                 : '',
@@ -6436,6 +6546,7 @@ export function apply(ctx) {
             const s1User = [
               fileName ? `【檔案參考】${String(fileName).slice(0, 80)}` : '',
               statsBlock && !analyzed.excerpt.startsWith('【客觀語言指紋') ? statsBlock : '',
+              structuralEvidence,
               `【範文樣本】\n${analyzed.excerpt}`,
             ].filter(Boolean).join('\n\n')
             const out = await callStage(s1System, s1User)
@@ -6443,6 +6554,7 @@ export function apply(ctx) {
             let cleaned = cleanModelText(styleRaw).slice(0, 1400)
             if (cleaned) {
               cleaned = applyCharFixes(cleaned, { enablePhrases: true, toScript }).text
+              if (toScript === 'trad') cleaned = normalizeTradVariants(cleaned)
               cleaned = normalizeQuotes(cleaned, quoteStyle).text
             }
             if (!cleaned) throw new Error('模型回傳文風卡為空')
@@ -6456,14 +6568,30 @@ export function apply(ctx) {
         })())
       }
 
-      // 階段 ②：8 大場景寫作範例精選（raw）或 4+4 兩批並行脫敏（anonymized）
+      // 階段 ②：8 大場景寫作範例精選（raw / masked）或 4+4 兩批並行脫敏（anonymized）
       if (wantAnchors) {
         stageTasks.push((async () => {
           const t0 = Date.now()
           updateStage('anchors', { status: 'running' })
           try {
-            if (resolvedAnchorMode === 'raw') {
+            if (resolvedAnchorMode === 'raw' || resolvedAnchorMode === 'masked') {
               const targetTotal = Math.min(32, perScene * 8)
+              const applyMaskIfNeeded = (list) => {
+                if (resolvedAnchorMode !== 'masked') return list
+                const localRankedNames = rankedOrder.length > 0
+                  ? rankedOrder
+                  : rankFrequentDialogueCharacters(raw, {
+                      maxCharacters: 36,
+                      maxSamples: 2,
+                      knownNames: knownCardNames,
+                      sampleRange: resolvedSampleRange,
+                    }).map((r) => r.name)
+                const maskNames = [...new Set([
+                  ...knownCardNames,
+                  ...localRankedNames,
+                ].filter(Boolean))]
+                return list.map((seg) => maskAnchorEntities(seg, maskNames, { toScript }))
+              }
               if (anchorPool.length > 0) {
                 let pickedItems = []
                 try {
@@ -6494,16 +6622,17 @@ export function apply(ctx) {
                       if (arr[r]) pickedItems.push(arr[r])
                     }
                   }
-                  updateStage('anchors', { status: 'fallback', ms: Date.now() - t0, count: Math.min(targetTotal, pickedItems.length) })
+                  anchorsList = applyMaskIfNeeded([...new Set(pickedItems)].slice(0, targetTotal))
+                  updateStage('anchors', { status: 'fallback', ms: Date.now() - t0, count: anchorsList.length })
                 } else {
-                  updateStage('anchors', { status: 'done', ms: Date.now() - t0, count: Math.min(targetTotal, pickedItems.length) })
+                  anchorsList = applyMaskIfNeeded([...new Set(pickedItems)].slice(0, targetTotal))
+                  updateStage('anchors', { status: 'done', ms: Date.now() - t0, count: anchorsList.length })
                 }
-                anchorsList = [...new Set(pickedItems)].slice(0, targetTotal)
               } else {
-                const fallbackList = extractStyleAnchorsFromText(raw, { maxAnchors: targetTotal, tagScene: true })
+                const fallbackList = extractStyleAnchorsFromText(raw, { maxAnchors: targetTotal, tagScene: true, sampleRange: resolvedSampleRange, statsOut: anchorStatsRef })
                   .map(normalizeTagPrefix)
-                  .filter(Boolean)
-                anchorsList = [...new Set(fallbackList)].slice(0, targetTotal)
+                  .filter((x) => x && !isDirtyAnchorSegment(x))
+                anchorsList = applyMaskIfNeeded([...new Set(fallbackList)].slice(0, targetTotal))
                 updateStage('anchors', { status: 'fallback', ms: Date.now() - t0, count: anchorsList.length })
               }
             } else {
@@ -6544,7 +6673,7 @@ export function apply(ctx) {
                 const sourceText = anchorRaw || res.value
                 let fixedAnchorRaw = applyCharFixes(sourceText, { enablePhrases: true, toScript }).text
                 fixedAnchorRaw = normalizeQuotes(fixedAnchorRaw, quoteStyle).text
-                collected.push(...parseAnonymizedStyleAnchors(fixedAnchorRaw, { maxAnchors: perScene * 4, tagScene: true }))
+                collected.push(...parseAnonymizedStyleAnchors(fixedAnchorRaw, { maxAnchors: perScene * 4, tagScene: true }).filter((x) => !isDirtyAnchorSegment(x)))
               }
               anchorsList = [...new Set(collected)].slice(0, 32)
               if (okBatches === 0) throw new Error('脫敏範例兩批呼叫皆失敗')
@@ -6573,17 +6702,20 @@ export function apply(ctx) {
               '【嚴格過濾路人 NPC】剔除只在單一章節出現的路人、店員／守衛／司機／老師等泛稱職位，以及無鮮明口吻特徵的龍套；若書中具名重要角色不足 10 位，則有多少寫多少，切勿虛構角色。',
               `每行 1 位，嚴格使用格式：${voiceSchemaHint}（某一空白可選欄位可省略該小項）。`,
               '【台詞範例規範】`例句=` 請挑選 2～3 句該角色最具代表性的真實原話（優先直接取自下方【原話】清單，以 `／` 分隔，嚴禁自行編造假台詞）。`關係口吻=` 僅在該角色對不同對象說話反差明顯時填寫。',
+              cardSpec.addressingHints?.length ? '【卡片稱呼權威鎖】若下方附有角色卡規定之稱呼／自稱／禁稱，必須嚴格遵守，絕不可套用與角色卡相反的稱呼。' : '',
               '若文本完全無人名對白或無法分辨角色，請只輸出 NONE。',
-            ].join('\n')
+            ].filter(Boolean).join('\n')
             const s3User = [
               fileName ? `【檔案參考】${String(fileName).slice(0, 80)}` : '',
+              cardSpec.addressingHints?.length ? `【角色卡權威稱呼與人名鎖（最高優先，嚴禁與此衝突）】\n${cardSpec.addressingHints.join('\n')}` : '',
               freqCandidatesBlock,
               `【範文樣本】\n${analyzed.excerpt.slice(0, 6500)}`,
             ].filter(Boolean).join('\n\n')
             const out = await callStage(s3System, s3User)
             const { voiceRaw } = splitExtractStyleSections(out)
             if (voiceRaw) {
-              const fixedVoiceRaw = applyCharFixes(voiceRaw, { enablePhrases: true, toScript }).text
+              let fixedVoiceRaw = applyCharFixes(voiceRaw, { enablePhrases: true, toScript }).text
+              if (toScript === 'trad') fixedVoiceRaw = normalizeTradVariants(fixedVoiceRaw)
               const parsedVoices = parseCharacterVoices(fixedVoiceRaw)
               sortedVoices = parsedVoices
               if (rankedOrder.length > 0 && parsedVoices.length > 1) {
@@ -6635,7 +6767,23 @@ export function apply(ctx) {
         return { ok: false, error: errMsg, errorCode: errCode, stages: progress.stages }
       }
 
-      const sceneCoverage = countAnchorsByScene(anchorsText)
+      const qualityReport = auditExtractedStyleResult({
+        styleCard: cleanedStyleCard,
+        anchorsList,
+        characterVoicesText,
+        fingerprint: analyzed.fingerprint || computeL1StyleFingerprint(analyzed.excerpt || raw),
+        sampleRange: resolvedSampleRange,
+        anchorMode: resolvedAnchorMode,
+        extractVoices: wantVoices,
+        totalChars: analyzed.totalChars || raw.length,
+        cardAddressingHints: cardSpec.addressingHints || [],
+        filteredDirtyCount: anchorStatsRef.filteredDirtyCount,
+      })
+      if (wantAnchors && qualityReport.cleanedAnchors.length > 0 && qualityReport.cleanedAnchors.length !== anchorsList.length) {
+        anchorsList = qualityReport.cleanedAnchors
+      }
+      const finalAnchorsText = anchorsList.join('\n---\n')
+      const sceneCoverage = countAnchorsByScene(finalAnchorsText)
       const extractedParts = []
       if (wantStyleCard && cleanedStyleCard) extractedParts.push('styleCard')
       if (wantAnchors && anchorsList.length) extractedParts.push('anchors')
@@ -6650,21 +6798,28 @@ export function apply(ctx) {
         styleCardChars: cleanedStyleCard.length,
         anchorsCount: anchorsList.length,
         anchorMode: resolvedAnchorMode,
+        sampleRange: resolvedSampleRange,
+        writerTier: resolvedWriterTier,
         extractStyleCard: wantStyleCard,
         extractVoices: wantVoices,
         characterVoicesCount,
         targetVoiceCount: voiceCap,
         mergeMode: resolvedMergeMode,
         rankedCandidatesCount: rankedOrder.length,
+        qualityStatus: qualityReport.status,
+        filteredDirtyCount: qualityReport.filteredDirtyCount,
         stages: progress.stages,
         ok: true,
       })
       return {
         ok: true,
         styleCard: cleanedStyleCard,
-        anchorsText,
+        anchorsText: finalAnchorsText,
         anchorsCount: anchorsList.length,
         anchorMode: resolvedAnchorMode,
+        sampleRange: resolvedSampleRange,
+        writerTier: resolvedWriterTier,
+        qualityReport,
         sceneCoverage,
         characterVoicesText,
         characterVoicesCount,
@@ -6851,6 +7006,13 @@ export const __test = Object.freeze({
   isFencedToolJsonBlock,
   isProtectedToolTraceHtml,
   computeL1StyleFingerprint,
+  mergeSoftWrappedNarration,
+  sliceTextBySampleRange,
+  isDirtyAnchorSegment,
+  normalizeTradVariants,
+  maskAnchorEntities,
+  computeStyleStructuralEvidence,
+  auditExtractedStyleResult,
   classifyAnchorScene,
   deriveStyleDnaOverrides,
   scanLedgerMetaphors,

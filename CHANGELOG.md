@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.52.0
+
+### Feature & Optimization：文風萃取全面升級、Flash／旗艦雙檔位自由選擇與即時校對進度畫面
+
+#### 為什麼有這次更新？
+- 實測發現過去的文風統計容易把「短對白行」與電子書句中軟換行混進敘事統計，導致原本中長段敘事的作品被誤標為「短句碎段／一句一段」。
+- 長篇小說若預設「全書均勻 + 原文精選」，開局遊玩時容易把後段劇透與掃圖譯註／方括號對白抽進範例庫；而請輕量模型（Flash 級）從零重寫脫敏範本時，又容易出現「二次 AI 化」語感塌陷。
+- 前台模型能力差異大：Flash 級模型同時吃下 3,400 字規則＋Verbalized Sampling（VS）容易注意力過載或外洩草稿；但旗艦模型玩家仍需要完整能力，因此改為雙檔位自由選擇，不強制一刀切。
+- 正文剛生成仍在結算時，點擊「校對結果」原本會等到校對結束才彈出視窗，體感像是卡住。
+
+#### 核心升級
+1. **純敘事／對白統計分離 ＋ 軟換行合併 (`lib/local-rules.mjs` / `lib/multi-turn-thermostat.mjs` / `client.js`)**：
+   - 新增 `mergeSoftWrappedNarration()` 合併句中軟換行；L1 指紋分離計算純敘事段均（含 `P25/P50/P75` 區間）、純敘事短句佔比、對白短句佔比與邏輯連接詞千字密度，並保留所有舊欄位與 `平均句長` 向後相容。
+   - `parseStyleCardTargets()` 與 `deriveStyleDnaOverrides()` 優先採用純敘事指標，避免短對白誤觸發電報體豁免。
+2. **程式預計算結構證據 ＋ 5 槽位可執行文風卡 (`lib/local-rules.mjs` / `index.mjs`)**：
+   - 新增 `computeStyleStructuralEvidence()`，於 Stage ① 注入實測結構數據與代表摘錄，並升級為 `【量化節奏基準】【句法與段落】【敘事視角與心理】【對白與動作比例】【詞彙與標點質感】` 五槽位具體指令（禁用空泛評論詞，並依 `writerTier` 調整精簡度）。
+3. **髒片段／方括號對白過濾 ＋ 防劇透採樣範圍 ＋ 三種範例模式 (`lib/local-rules.mjs` / `index.mjs` / `client.js`)**：
+   - `isDirtyAnchorSegment()` 過濾譯者注、掃圖組資訊、網址、亂碼、引號未閉合及非標準方括號對白（如 `[哈！]`、`[……。]`）；新增 `normalizeTradVariants()` 歸一 `爲/着/衆/纔/峯` 舊異體字。
+   - 新增 `sampleRange` 選項：`full`（全書均勻）、`early_30`（前 30% 防後期劇透）、`opening_15`（前 15% 開局防劇透）。
+   - `anchorMode` 擴充為三選一：新增 **`masked`（0-Token 原文實體脫敏 · 保原句法 · Flash 推薦）**，僅替換高信心角色名／卡片專名與自動辨識的校名／機構後綴，並防誤切複合名詞內部；同時完整保留 `anonymized`（4+4 AI 重寫脫敏 · 旗艦推薦）與 `raw`（原文精選 · 同人原作）。
+4. **高信心對白歸屬 ＋ 角色卡稱呼權威鎖 (`lib/local-rules.mjs` / `index.mjs` / `client.js`)**：
+   - 收緊跨行對白推測線索，原話範例優先採用直接命中（`directSamples`）。
+   - `getCardSpec()` 新增 `extractCardVoiceMeta()` 偵測角色卡／世界書內建聲線表與稱呼規則；Stage ③ 自動注入【角色卡權威稱呼與人名鎖】，介面於偵測到內建聲線時提供非阻塞提醒。
+5. **Flash／旗艦雙檔位自由選擇 (`writerTier`) (`lib/local-rules.mjs` / `index.mjs` / `client.js`)**：
+   - 預設維持 **`flagship`（旗艦全功能）**：`3,400` 字預算、最多 `3` 段範例、最多 `9` 條動態提醒、完整啟用 `Verbalized Sampling` 與恆溫器。
+   - 新增 **`flash`（Flash 輕量精準）** 與對應一鍵預設：`1,400` 字預算、最多 `2` 段範例、最多 `2` 條最優先提醒，預設自動略過 `Verbalized Sampling` 並記入回執；「正面文風」分頁新增即時切換按鈕。
+6. **後置 0-Token 品質門控 (`auditExtractedStyleResult`) (`lib/local-rules.mjs` / `index.mjs` / `client.js`)**：
+   - 自動二次清理髒範例、檢查「段落極短／一句一段」與純敘事統計的矛盾、未閉合引號／譯註殘留、長篇全書原文劇透風險及角色卡禁稱衝突，於萃取面板以綠／琥珀色提示框呈現。
+7. **即時「校對中」載入畫面 (`client.js` / `index.mjs`)**：
+   - 正文剛生成仍在結算時點擊「校對結果」，會立即開啟「校對中」進度視窗，`dsh-tavern-autoproof/report` 會等待進行中的校對完成後再切換顯示最新報告。
+- **測試覆蓋 (`tests/autoproof.test.mjs`)**：
+  - 新增即時載入畫面測試與文風萃取六項優化／雙檔位／防誤切複合詞／異體字歸一／方括號對白過濾整合測試（79 項測試全數通過）。
+
 ## 1.51.3
 
 ### Fix & Guard：修復 Verbalized Sampling 外洩行含引號漏清、`self_golden` 防污染與自動熔斷（Fixes #2）

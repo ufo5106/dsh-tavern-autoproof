@@ -1187,13 +1187,30 @@ window.__ModuleLoader__.load({
         },
       },
       {
+        id: 'flash_lite',
+        label: 'Flash 輕量精準',
+        icon: 'bolt',
+        desc: '專為 Flash／輕量前台模型設計：1400 字低雜訊預算＋1～2 段範例＋最多 2 條提醒＋關閉 VS 避免思考外洩',
+        values: {
+          enabled: true, nsfwRouting: 'bypass_local', tier2: true, tier2Route: 'text',
+          mode: 'standard', writerTier: 'flash', charFixMode: 'full', aiLexiconLevel: 'balanced',
+          localRhythmAudit: 'full', preCleanFillers: true, metaLeakGuard: 'clean',
+          protectDialogue: 'smart', hallucinationGuard: 'strict', modelFamilyAdapt: 'behavioral',
+          aestheticPrompt: 'deep', preHint: true, targetedFeedback: true,
+          contrastiveExemplars: true, bestOfN: '1', tier2BatchMode: 'batch',
+          cooldownPool: 'inject', narrativeSteering: 'inject', entityLockMode: 'auto_and_custom',
+          utteranceGate: 'adaptive', povLeakGuard: 'adaptive', stagnationNudge: 'adaptive',
+          styleCardEnabled: true, sampleAnchorsEnabled: true, verbalizedSampling: false,
+        },
+      },
+      {
         id: 'balanced',
         label: '日常長篇平衡（推薦）',
         icon: 'scale',
         desc: 'NSFW 留本地＋安全段 5 批送修＋智能對話保護＋全本地防護全開',
         values: {
           enabled: true, nsfwRouting: 'bypass_local', tier2: true, tier2Route: 'text',
-          mode: 'standard', charFixMode: 'full', aiLexiconLevel: 'balanced',
+          mode: 'standard', writerTier: 'flagship', charFixMode: 'full', aiLexiconLevel: 'balanced',
           localRhythmAudit: 'full', preCleanFillers: true, metaLeakGuard: 'clean',
           protectDialogue: 'smart', hallucinationGuard: 'strict', modelFamilyAdapt: 'behavioral',
           aestheticPrompt: 'deep', preHint: true, targetedFeedback: true,
@@ -1209,6 +1226,7 @@ window.__ModuleLoader__.load({
         desc: '積極力道＋智能雙候補 Best-of-N＋Verbalized Sampling＋開啟正面文風與範例輪轉',
         values: {
           enabled: true, nsfwRouting: 'bypass_local', tier2: true, mode: 'aggressive',
+          writerTier: 'flagship',
           charFixMode: 'full', aiLexiconLevel: 'strict', localRhythmAudit: 'full',
           preCleanFillers: true, metaLeakGuard: 'clean', protectDialogue: 'smart',
           hallucinationGuard: 'strict', modelFamilyAdapt: 'behavioral', aestheticPrompt: 'deep',
@@ -1739,7 +1757,69 @@ window.__ModuleLoader__.load({
       return { text, title, chapterCount: extractedChapters || readableChapters.length }
     }
 
+    const BROWSER_CHAPTER_RE = /^(?:第[一二三四五六七八九十百千萬\d]+[章回節卷部集篇]|Chapter\s+\d+|序章|楔子|尾聲|後記|番外)[^\n]{0,40}$/i
+    const BROWSER_DIRTY_TRANS_RE = /(?:譯者注|译者注|譯註|译注|譯按|译按|校對註|校对注|掃圖|扫图|錄入|录入|修圖|修图|轉載請註明|转载请注明出处|僅供試閱|仅供试阅|【[^】]{0,16}(?:譯者|译者|校對|校对|吐槽|潤色|润色|編註|编注|註解|注解|注|註)[^】]{0,16}】|(?:^|\s)(?:注|註)[：:]\s*\S)/
+    const BROWSER_DIRTY_META_RE = /(?:https?:\/\/|www\.|ISBN\s*[\d-]{8,}|Copyright|All Rights Reserved|\.epub|\.txt)/i
+    const BROWSER_DIRTY_OCR_RE = /(?:\uFFFD+|[^\u4e00-\u9fffA-Za-z0-9\s，。！？；：、…—「」『』“”‘’（）()《》〈〉【】\[\].,!?;:'"~\-·]{2,})/
+    const BROWSER_LOGIC_RE = /(?:不過|然而|但是|因此|所以|也就是說|換句話說|雖然|儘管|事實上|實際上|相較之下|反之|換言之|不僅如此|更重要的是|即便如此|無論如何|既然如此|只不過|話雖如此|不過話說回來|也就是|簡而言之|總而言之)/g
+
+    function isBrowserDialogueLine(l) {
+      return /^[「『“"‘']/.test(l) || /[」』”"]\s*$/.test(l)
+    }
+    function mergeSoftWrappedNarrationInBrowser(rawText) {
+      const src = String(rawText || '').replace(/\r\n?/g, '\n')
+      if (!src.trim()) return ''
+      const lines = src.split('\n').map((l) => l.trim()).filter(Boolean)
+      const out = []
+      const termPunctRe = /[。！？!?…」』”"：:；;】）)]$/
+      const startNoMergeRe = /^(?:[「『“"‘'【\[\-=*#]|第[一二三四五六七八九十百千萬\d]+[章回節卷部集篇]|Chapter\s+\d+|序章|楔子|尾聲|後記|番外)/i
+      for (const line of lines) {
+        if (out.length === 0) {
+          out.push(line)
+          continue
+        }
+        const prev = out[out.length - 1]
+        if (!BROWSER_CHAPTER_RE.test(prev) && !isBrowserDialogueLine(prev) && !isBrowserDialogueLine(line) && !startNoMergeRe.test(line) && !termPunctRe.test(prev)) {
+          const asciiJoin = /[A-Za-z0-9]$/.test(prev) && /^[A-Za-z0-9]/.test(line)
+          out[out.length - 1] = `${prev}${asciiJoin ? ' ' : ''}${line}`
+        } else {
+          out.push(line)
+        }
+      }
+      return out.join('\n')
+    }
+    function sliceTextBySampleRangeInBrowser(rawText, sampleRange) {
+      const src = String(rawText || '').replace(/\r\n?/g, '\n').trim()
+      if (!src) return ''
+      const range = sampleRange === 'opening_15' || sampleRange === 'early_30' ? sampleRange : 'full'
+      if (range === 'full') return src
+      const frac = range === 'opening_15' ? 0.15 : 0.30
+      const minFloor = range === 'opening_15' ? 12000 : 15000
+      const targetLen = Math.max(Math.min(src.length, minFloor), Math.floor(src.length * frac))
+      if (targetLen >= src.length) return src
+      let cut = targetLen
+      const nl = src.indexOf('\n', cut)
+      if (nl >= 0 && nl - cut < 600) cut = nl
+      return src.slice(0, cut).trim()
+    }
+    function isDirtyAnchorSegmentInBrowser(text) {
+      const s = String(text || '').trim()
+      if (!s) return true
+      const body = s.replace(/^\[[\u4e00-\u9fff／/]{2,8}\]\s*/, '').trim()
+      if (!body) return true
+      if (BROWSER_DIRTY_TRANS_RE.test(body) || BROWSER_DIRTY_META_RE.test(body) || BROWSER_DIRTY_OCR_RE.test(body)) return true
+      if (/^\[[^\]\n]{1,120}\]/.test(body) || /\[[^\]\n]{1,120}[。！？!?…，,]\]/.test(body)) return true
+      if (/^[^「『“"]*[」』”"]/.test(body) || /^[，、；。！？]/.test(body)) return true
+      for (const [open, close] of [['「', '」'], ['『', '』'], ['“', '”'], ['（', '）'], ['【', '】']]) {
+        if ((body.split(open).length - 1) !== (body.split(close).length - 1)) return true
+      }
+      return false
+    }
+
     function rankFrequentCharactersInBrowser(src, options = {}) {
+      const fullSrc = String(src || '').replace(/\r\n?/g, '\n').trim()
+      if (!fullSrc) return { block: '', count: 0 }
+      src = sliceTextBySampleRangeInBrowser(fullSrc, options?.sampleRange || 'full')
       if (!src) return { block: '', count: 0 }
       const maxCandidates = Math.max(1, Math.min(40, Number(options.maxCandidates) || 36))
       const knownMap = new Map()
@@ -1833,7 +1913,7 @@ window.__ModuleLoader__.load({
       const postRe = new RegExp(`([「『“"][^」』”"\\n]{2,140}[」』”"])[ \\t]*${NAME_PAT}(?:${PVERBS})`, 'g')
       const colRe = new RegExp(`(?:^|\\n)\\s*${NAME_PAT}\\s*[：:]\\s*([「『“"][^」』”"\\n]{2,140}[」』”"])`, 'g')
       const crossNamePat = '([A-Z][a-zA-Z\'-]{1,18}|[\\u4e00-\\u9fff]{2,3})'
-      const crossCues = '的|也|則|则|卻|却|並|并|立刻|馬上|立即|連忙|连忙|微微|輕輕|轻轻|慢慢|冷冷|淡淡|笑著|笑着|苦笑|點頭|点头|搖頭|摇头|看著|看着|望著|望着|盯著|盯着|轉頭|转头|回頭|回头|低聲|低声|輕聲|轻声|開口|开口|回答|回應|回应|解釋|解释|補充|补充|反問|反问|追問|追问|說|说|問|问|道|笑|嘆|叹|哼|喊|叫|露|皺|皱|抿|對|对|向|朝|把|將|将|聽|听|聞|闻'
+      const crossCues = '語氣|语气|也|則|则|卻|却|並|并|立刻|馬上|立即|連忙|连忙|微微|輕輕|轻轻|慢慢|冷冷|淡淡|笑著|笑着|苦笑|點頭|点头|搖頭|摇头|看著|看着|望著|望着|盯著|盯着|轉頭|转头|回頭|回头|低聲|低声|輕聲|轻声|開口|开口|回答|回應|回应|解釋|解释|補充|补充|反問|反问|追問|追问|說|说|問|问|道|笑|嘆|叹|哼|喊|叫|露|皺|皱|抿|蹙|對|对|向|朝'
       const crossPostRe = new RegExp(`([「『“"][^」』”"\\n]{2,140}[」』”"])\\n+[ \\t]*${crossNamePat}(?:${crossCues})(?![^\\n]*[「“"])`, 'g')
       const crossPreRe = new RegExp(`(?:^|\\n)[ \\t]*${crossNamePat}(?:${crossCues})[^。！？「“"\\n]{0,28}[。：:，,]?\\n+[ \\t]*([「『“"][^」』”"\\n]{2,140}[」』”"])`, 'g')
       const stats = new Map()
@@ -1841,16 +1921,17 @@ window.__ModuleLoader__.load({
         const core = String(q || '').replace(/[\s「」『』“”"…—，、；：。！？,.!?]/g, '')
         return core.length >= 8 && core.length <= 85
       }
-      const hit = (rawName, quote, segIdx) => {
+      const hit = (rawName, quote, segIdx, isDirect = false) => {
         const name = isValid(rawName)
         if (!name) return
-        if (!stats.has(name)) stats.set(name, { name, dialogueCount: 0, segs: new Set(), samples: [], shortSamples: [], sampleSegs: new Set() })
+        if (!stats.has(name)) stats.set(name, { name, dialogueCount: 0, segs: new Set(), directSamples: [], samples: [], shortSamples: [], sampleSegs: new Set() })
         const e = stats.get(name)
         e.dialogueCount += 1
         e.segs.add(segIdx)
         const q = String(quote || '').replace(/\s+/g, ' ').trim().slice(0, 100)
         if (!q) return
         if (isInfoQuote(q)) {
+          if (isDirect && e.directSamples.length < 6 && !e.directSamples.includes(q)) e.directSamples.push(q)
           if (e.samples.length < 6 && !e.samples.includes(q) && (e.samples.length === 0 || !e.sampleSegs.has(segIdx))) {
             e.samples.push(q)
             e.sampleSegs.add(segIdx)
@@ -1862,18 +1943,18 @@ window.__ModuleLoader__.load({
       for (const ch of chunks) {
         let m
         preRe.lastIndex = 0
-        while ((m = preRe.exec(ch.text)) !== null) hit(m[1], m[2], ch.segIdx)
+        while ((m = preRe.exec(ch.text)) !== null) hit(m[1], m[2], ch.segIdx, true)
         postRe.lastIndex = 0
-        while ((m = postRe.exec(ch.text)) !== null) hit(m[2], m[1], ch.segIdx)
+        while ((m = postRe.exec(ch.text)) !== null) hit(m[2], m[1], ch.segIdx, true)
         colRe.lastIndex = 0
-        while ((m = colRe.exec(ch.text)) !== null) hit(m[1], m[2], ch.segIdx)
+        while ((m = colRe.exec(ch.text)) !== null) hit(m[1], m[2], ch.segIdx, true)
         crossPostRe.lastIndex = 0
-        while ((m = crossPostRe.exec(ch.text)) !== null) hit(m[2], m[1], ch.segIdx)
+        while ((m = crossPostRe.exec(ch.text)) !== null) hit(m[2], m[1], ch.segIdx, false)
         crossPreRe.lastIndex = 0
-        while ((m = crossPreRe.exec(ch.text)) !== null) hit(m[1], m[2], ch.segIdx)
+        while ((m = crossPreRe.exec(ch.text)) !== null) hit(m[1], m[2], ch.segIdx, false)
       }
       for (const ch of chunks) {
-        for (const [re, ni, qi] of [[preRe, 1, 2], [postRe, 2, 1], [crossPostRe, 2, 1], [crossPreRe, 1, 2]]) {
+        for (const [re, ni, qi, isDirect] of [[preRe, 1, 2, true], [postRe, 2, 1, true], [crossPostRe, 2, 1, false], [crossPreRe, 1, 2, false]]) {
           re.lastIndex = 0
           let m
           while ((m = re.exec(ch.text)) !== null) {
@@ -1882,11 +1963,15 @@ window.__ModuleLoader__.load({
             const ent = stats.get(nm)
             if (!ent || ent.samples.length >= 6) continue
             const q = String(m[qi] || '').replace(/\s+/g, ' ').trim().slice(0, 100)
-            if (q && isInfoQuote(q) && !ent.samples.includes(q)) ent.samples.push(q)
+            if (q && isInfoQuote(q)) {
+              if (isDirect && ent.directSamples.length < 6 && !ent.directSamples.includes(q)) ent.directSamples.push(q)
+              if (!ent.samples.includes(q)) ent.samples.push(q)
+            }
           }
         }
       }
       const mergeSmps = (target, donor) => {
+        for (const smp of (donor.directSamples || [])) if (target.directSamples.length < 6 && !target.directSamples.includes(smp)) target.directSamples.push(smp)
         for (const smp of donor.samples) if (target.samples.length < 6 && !target.samples.includes(smp)) target.samples.push(smp)
         for (const smp of donor.shortSamples) if (target.shortSamples.length < 2 && !target.shortSamples.includes(smp)) target.shortSamples.push(smp)
       }
@@ -1937,7 +2022,8 @@ window.__ModuleLoader__.load({
         const spreadBonus = spreadCount >= 3 ? spreadCount * 22 : spreadCount * 10
         const cardBonus = isCardKnown ? 120 : 0
         const score = Math.round((item.dialogueCount * 3 + Math.min(mentionCount, item.dialogueCount * 5 + 45) + spreadBonus) * singlePenalty + cardBonus)
-        const finalSamples = item.samples.length > 0 ? item.samples.slice(0, 6) : item.shortSamples.slice(0, 2)
+        const prioritizedSamples = [...new Set([...(item.directSamples || []), ...item.samples])]
+        const finalSamples = prioritizedSamples.length > 0 ? prioritizedSamples.slice(0, 6) : item.shortSamples.slice(0, 2)
         ranked.push({ name: item.name, dialogueCount: item.dialogueCount, mentionCount, spreadCount, isCardKnown, score, samples: finalSamples })
       }
       ranked.sort((a, b) => b.score - a.score || b.spreadCount - a.spreadCount || b.dialogueCount - a.dialogueCount || b.mentionCount - a.mentionCount)
@@ -1997,9 +2083,15 @@ window.__ModuleLoader__.load({
     }
 
     function extractStyleAnchorsInBrowser(rawText, optOrMax = 6) {
-      const src = String(rawText || '').replace(/\r\n?/g, '\n').trim()
-      if (!src) return []
+      const fullSrc = String(rawText || '').replace(/\r\n?/g, '\n').trim()
+      if (!fullSrc) return []
       const asPool = optOrMax && typeof optOrMax === 'object'
+      const sampleRange = asPool && (optOrMax.sampleRange === 'opening_15' || optOrMax.sampleRange === 'early_30')
+        ? optOrMax.sampleRange
+        : 'full'
+      const statsOut = asPool && optOrMax.statsOut && typeof optOrMax.statsOut === 'object' ? optOrMax.statsOut : null
+      const src = sliceTextBySampleRangeInBrowser(fullSrc, sampleRange)
+      if (!src) return []
       const perScene = asPool ? Math.max(2, Math.min(12, Number(optOrMax.perScene) || 8)) : 4
       const limit = asPool ? Math.max(8, Math.min(80, Number(optOrMax.maxTotal) || 64)) : Math.max(1, Math.min(32, Number(optOrMax) || 6))
       const SCENE_TAG = Object.fromEntries(SCENE_META_8.map((x) => [x.key, x.tag]))
@@ -2063,13 +2155,18 @@ window.__ModuleLoader__.load({
       const collect = (minLen, maxLen) => {
         const out = []
         for (const ch of chunks) {
-          const paras = ch.text
+          const mergedChunk = mergeSoftWrappedNarrationInBrowser(ch.text)
+          const paras = mergedChunk
             .split(/\n+/)
             .map((p) => p.trim())
             .filter((p) => p && !CHAP_RE.test(p) && !/(?:求月票|求推薦|加更|作者的話)/.test(p) && !/^(?:【客觀語言指紋|---\s*採樣片段|===|角色介紹|簡介)/.test(p))
           for (const p of paras) {
             const len = p.replace(/\s+/g, '').length
-            if (len < minLen || len > maxLen || /^[^「『“"]*[」』”"]/.test(p)) continue
+            if (len < minLen || len > maxLen) continue
+            if (isDirtyAnchorSegmentInBrowser(p)) {
+              if (statsOut) statsOut.filteredDirtyCount = (statsOut.filteredDirtyCount || 0) + 1
+              continue
+            }
             const scene = classify(p)
             const q = (p.match(/[「“"][^」”"\n]{5,}[」”"]/g) || []).length
             out.push({ scene, segIdx: ch.segIdx, text: p, score: strengthOf(p, scene, q) * 30 - Math.abs(len - 135) })
@@ -2096,6 +2193,10 @@ window.__ModuleLoader__.load({
             if (dCount >= 2 && len >= Math.max(45, minLen) && len <= 270 && /[」』”"。！？…]$/.test(buf[buf.length - 1])) {
               const joined = buf.join('\n')
               if (!isBal(joined)) continue
+              if (isDirtyAnchorSegmentInBrowser(joined)) {
+                if (statsOut) statsOut.filteredDirtyCount = (statsOut.filteredDirtyCount || 0) + 1
+                continue
+              }
               const sc = classify(joined)
               const resolved = (sc === 'conflict' || sc === 'intimate') ? sc : 'dialogue'
               out.push({ scene: resolved, segIdx: ch.segIdx, text: joined, score: 90 + dCount * 25 + (resolved !== 'dialogue' ? 20 : 0) - Math.abs(len - 145) })
@@ -2175,51 +2276,67 @@ window.__ModuleLoader__.load({
     function sampleNovelInBrowser(rawText, options = {}) {
       const CHAPTER_RE = /^(?:第[一二三四五六七八九十百千萬\d]+[章回節卷部集篇]|Chapter\s+\d+|序章|楔子|尾聲|後記|番外)[^\n]{0,40}$/i
       const src = String(rawText || '').replace(/\r\n?/g, '\n').trim()
-      if (!src) return { totalChars: 0, statsSummary: '', previewText: '', characterCandidates: '', topCharacterCount: 0, preExtractedAnchors: [], preExtractedAnchorPool: [] }
+      const sampleRange = options?.sampleRange === 'opening_15' || options?.sampleRange === 'early_30' ? options.sampleRange : 'full'
+      if (!src) return { totalChars: 0, rangeChars: 0, sampleRange, filteredDirtyCount: 0, statsSummary: '', previewText: '', characterCandidates: '', topCharacterCount: 0, preExtractedAnchors: [], preExtractedAnchorPool: [] }
       const totalChars = src.replace(/\s+/g, '').length
-      let scanText = src
-      if (src.length > 120000) {
-        const step = Math.floor(src.length / 12)
+      const sampleSrc = sliceTextBySampleRangeInBrowser(src, sampleRange)
+      const rangeChars = sampleSrc.replace(/\s+/g, '').length
+      let scanText = sampleSrc
+      if (sampleSrc.length > 120000) {
+        const step = Math.floor(sampleSrc.length / 12)
         const blocks = []
         for (let i = 0; i < 12; i++) {
-          const start = Math.min(src.length - 8000, i * step)
-          blocks.push(src.slice(Math.max(0, start), Math.max(0, start) + 8000))
+          const start = Math.min(sampleSrc.length - 8000, i * step)
+          blocks.push(sampleSrc.slice(Math.max(0, start), Math.max(0, start) + 8000))
         }
         scanText = blocks.join('\n')
       }
-      const bodyLines = scanText.split('\n').map((l) => l.trim()).filter(Boolean).filter((l) => !CHAPTER_RE.test(l))
-      const dialogueLines = bodyLines.filter((l) => /^[「『“"‘']/.test(l) || /[」』”"]\s*$/.test(l))
-      const dialogueRatio = bodyLines.length ? Math.round((dialogueLines.length / bodyLines.length) * 100) : 0
-      const sentLens = scanText
-        .split(/[。！？!?\n]+/)
-        .map((s) => s.replace(/[\s「」『』“”"（）()《》…—，、；：,.]/g, '').length)
-        .filter((n) => n >= 2)
+      const mergedScan = mergeSoftWrappedNarrationInBrowser(scanText)
+      const mergedLines = mergedScan.split('\n').map((l) => l.trim()).filter(Boolean).filter((l) => !CHAPTER_RE.test(l))
+      const dialogueLines = mergedLines.filter(isBrowserDialogueLine)
+      const narrationLines = mergedLines.filter((l) => !isBrowserDialogueLine(l))
+      const dialogueRatio = mergedLines.length ? Math.round((dialogueLines.length / mergedLines.length) * 100) : 0
+      const getLens = (t) => String(t || '').split(/[。！？!?\n]+/).map((s) => s.replace(/[\s「」『』“”"（）()《》…—，、；：,.]/g, '').length).filter((n) => n >= 2)
+      const sentLens = getLens(scanText)
       const sentCount = sentLens.length
       const avgSentLen = sentCount ? Math.round((sentLens.reduce((a, b) => a + b, 0) / sentCount) * 10) / 10 : 0
       const shortSentRatio = sentCount ? Math.round((sentLens.filter((n) => n <= 15).length / sentCount) * 100) : 0
       const longSentRatio = sentCount ? Math.round((sentLens.filter((n) => n >= 50).length / sentCount) * 100) : 0
-      const paraLens = bodyLines.map((l) => l.replace(/\s+/g, '').length).filter((n) => n > 0)
-      const avgParaLen = paraLens.length ? Math.round(paraLens.reduce((a, b) => a + b, 0) / paraLens.length) : 0
-      const avgParaSents = bodyLines.length ? Math.round((sentCount / bodyLines.length) * 10) / 10 : 0
+      const narrParaLens = (narrationLines.length ? narrationLines : mergedLines).map((l) => l.replace(/\s+/g, '').length).filter((n) => n > 0).sort((a, b) => a - b)
+      const narrAvgParaLen = narrParaLens.length ? Math.round(narrParaLens.reduce((a, b) => a + b, 0) / narrParaLens.length) : 0
+      const pAt = (p) => narrParaLens.length ? narrParaLens[Math.max(0, Math.min(narrParaLens.length - 1, Math.floor((narrParaLens.length - 1) * p)))] : 0
+      const narrParaP25 = pAt(0.25)
+      const narrParaP75 = pAt(0.75)
+      const narrSentLens = getLens(narrationLines.join('\n'))
+      const narrShortSentRatio = narrSentLens.length ? Math.round((narrSentLens.filter((n) => n <= 15).length / narrSentLens.length) * 100) : shortSentRatio
+      const narrAvgParaSents = narrationLines.length ? Math.round((narrSentLens.length / narrationLines.length) * 10) / 10 : 0
+      const dialSentLens = getLens(dialogueLines.join('\n'))
+      const dialShortSentRatio = dialSentLens.length ? Math.round((dialSentLens.filter((n) => n <= 15).length / dialSentLens.length) * 100) : 0
       const scanChars = Math.max(1, scanText.replace(/\s+/g, '').length / 1000)
       const dashPer1k = Math.round((((scanText.match(/——|──/g) || []).length) / scanChars) * 10) / 10
       const ellipsisPer1k = Math.round((((scanText.match(/……|\.{3,}/g) || []).length) / scanChars) * 10) / 10
       const parensPer1k = Math.round((((scanText.match(/[（(][^）)\n]{1,40}[）)]/g) || []).length) / scanChars) * 10) / 10
-      const wanLabel = totalChars >= 10000 ? `約 ${(totalChars / 10000).toFixed(1)} 萬字` : `${totalChars} 字`
-      const statsSummary = `【客觀語言指紋（${wanLabel}）】對話行佔比 ${dialogueRatio}%｜平均句長 ${avgSentLen} 字｜短句(<=15字) ${shortSentRatio}%｜長句(>=50字) ${longSentRatio}%｜段均 ${avgParaSents} 句(${avgParaLen}字)｜破折號 ${dashPer1k}/千字｜省略號 ${ellipsisPer1k}/千字｜括號 ${parensPer1k}/千字`
+      const logicConnPer1k = Math.round((((scanText.match(BROWSER_LOGIC_RE) || []).length) / scanChars) * 10) / 10
+      const rangeLabel = sampleRange === 'opening_15' ? '·前15%開局' : (sampleRange === 'early_30' ? '·前30%' : '')
+      const wanLabel = totalChars >= 10000 ? `約 ${(totalChars / 10000).toFixed(1)} 萬字${rangeLabel}` : `${totalChars} 字${rangeLabel}`
+      const statsSummary = `【客觀語言指紋（${wanLabel}）】對話行佔比 ${dialogueRatio}%｜平均句長 ${avgSentLen} 字｜純敘事短句(<=15字) ${narrShortSentRatio}%（對白短句 ${dialShortSentRatio}%／全篇短句 ${shortSentRatio}%）｜純敘事段均 ${narrAvgParaSents} 句(${narrAvgParaLen}字，P25-P75:${narrParaP25}~${narrParaP75}字)｜全篇長句(>=50字) ${longSentRatio}%｜邏輯連接詞 ${logicConnPer1k}/千字｜破折號 ${dashPer1k}/千字｜省略號 ${ellipsisPer1k}/千字｜括號 ${parensPer1k}/千字`
 
+      const anchorStats = { filteredDirtyCount: 0 }
       const charRank = options?.skipCharacterRanking
         ? { block: '', count: 0 }
-        : rankFrequentCharactersInBrowser(src, { maxCandidates: 36, knownNames: options?.knownNames || [] })
+        : rankFrequentCharactersInBrowser(sampleSrc, { maxCandidates: 36, knownNames: options?.knownNames || [], sampleRange: 'full' })
       const preExtractedAnchorPool = options?.skipRawAnchors
         ? []
-        : extractStyleAnchorsInBrowser(src, { perScene: 8, maxTotal: 64 })
+        : extractStyleAnchorsInBrowser(sampleSrc, { perScene: 8, maxTotal: 64, sampleRange: 'full', statsOut: anchorStats })
       const preExtractedAnchors = preExtractedAnchorPool.slice(0, 24).map((x) => x.text)
-      if (src.length <= 11800) {
+      if (sampleSrc.length <= 11800) {
         return {
           totalChars,
+          rangeChars,
+          sampleRange,
+          filteredDirtyCount: anchorStats.filteredDirtyCount,
           statsSummary,
-          previewText: `${statsSummary}\n\n${src}`,
+          previewText: `${statsSummary}\n\n${sampleSrc}`,
           characterCandidates: charRank.block,
           topCharacterCount: charRank.count,
           preExtractedAnchors,
@@ -2233,19 +2350,20 @@ window.__ModuleLoader__.load({
       let prevEnd = 0
       for (let i = 0; i < anchors.length; i++) {
         const pct = Math.round(anchors[i] * 100)
-        let cursor = Math.max(prevEnd + 80, Math.floor(src.length * anchors[i]))
-        if (cursor >= src.length - 120) break
-        const nl = src.indexOf('\n', cursor)
+        let cursor = Math.max(prevEnd + 80, Math.floor(sampleSrc.length * anchors[i]))
+        if (cursor >= sampleSrc.length - 120) break
+        const nl = sampleSrc.indexOf('\n', cursor)
         if (nl >= 0 && nl - cursor < 400) cursor = nl + 1
         const chunkLines = []
         let collected = 0
-        while (cursor < src.length && collected < perSlice) {
-          const nextNl = src.indexOf('\n', cursor)
-          const end = nextNl >= 0 ? nextNl : src.length
-          const line = src.slice(cursor, end).trim()
+        while (cursor < sampleSrc.length && collected < perSlice) {
+          const nextNl = sampleSrc.indexOf('\n', cursor)
+          const end = nextNl >= 0 ? nextNl : sampleSrc.length
+          const line = sampleSrc.slice(cursor, end).trim()
           cursor = end + 1
           if (!line || CHAPTER_RE.test(line)) continue
           if (/(?:求月票|求推薦|加更|作者的話|第.{1,6}章\s+\S+$)/.test(line) && line.length < 36) continue
+          if (BROWSER_DIRTY_TRANS_RE.test(line) || BROWSER_DIRTY_META_RE.test(line)) continue
           chunkLines.push(line)
           collected += line.length + 1
         }
@@ -2254,9 +2372,12 @@ window.__ModuleLoader__.load({
           excerpts.push(`--- 採樣片段 ${excerpts.length + 1}（約 ${pct}% 處）---\n${chunkLines.join('\n')}`)
         }
       }
-      const previewText = `${statsSummary}\n\n${excerpts.join('\n\n') || src.slice(0, 11400)}`
+      const previewText = `${statsSummary}\n\n${excerpts.join('\n\n') || sampleSrc.slice(0, 11400)}`
       return {
         totalChars,
+        rangeChars,
+        sampleRange,
+        filteredDirtyCount: anchorStats.filteredDirtyCount,
         statsSummary,
         previewText,
         characterCandidates: charRank.block,
@@ -2288,6 +2409,8 @@ window.__ModuleLoader__.load({
       const [uploadedBookMeta, setUploadedBookMeta] = React.useState('')
       const [extracting, setExtracting] = React.useState(false)
       const [extractProgress, setExtractProgress] = React.useState(null)
+      const [extractQuality, setExtractQuality] = React.useState(null)
+      const [cardHasBuiltInVoices, setCardHasBuiltInVoices] = React.useState(false)
       const [hostBgModel, setHostBgModel] = React.useState('')
       const [hostDecisionStatus, setHostDecisionStatus] = React.useState({ supported: false, available: false, provider: '', model: '' })
       const [decisionKeyStatus, setDecisionKeyStatus] = React.useState({})
@@ -2304,6 +2427,7 @@ window.__ModuleLoader__.load({
         extractStyleCard: true,
         extractAnchors: true,
         anchorMode: 'anonymized',
+        sampleRange: 'full',
         extractVoices: false,
         targetVoiceCount: 16,
         mergeMode: 'replace',
@@ -2315,11 +2439,14 @@ window.__ModuleLoader__.load({
           const parsed = JSON.parse(rawSaved)
           if (!parsed || typeof parsed !== 'object') return DEFAULT_EXTRACT_PREFS
           const vc = Number(parsed.targetVoiceCount)
+          const am = parsed.anchorMode === 'raw' ? 'raw' : (parsed.anchorMode === 'masked' ? 'masked' : 'anonymized')
+          const sr = parsed.sampleRange === 'opening_15' || parsed.sampleRange === 'early_30' ? parsed.sampleRange : 'full'
           return {
             mode: parsed.mode === 'full_novel' ? 'full_novel' : 'style_only',
             extractStyleCard: parsed.extractStyleCard !== false,
             extractAnchors: parsed.extractAnchors !== false,
-            anchorMode: parsed.anchorMode === 'raw' ? 'raw' : 'anonymized',
+            anchorMode: am,
+            sampleRange: sr,
             extractVoices: Boolean(parsed.extractVoices),
             targetVoiceCount: Number.isFinite(vc) ? Math.max(10, Math.min(20, Math.round(vc))) : 16,
             mergeMode: parsed.mergeMode === 'merge' ? 'merge' : 'replace',
@@ -2367,7 +2494,8 @@ window.__ModuleLoader__.load({
         if (mode === 'full_novel') {
           saveExtractPrefs((prev) => ({ ...prev, mode: 'full_novel', extractStyleCard: true, extractAnchors: true, anchorMode: 'raw', extractVoices: true }))
         } else {
-          saveExtractPrefs((prev) => ({ ...prev, mode: 'style_only', extractStyleCard: true, extractAnchors: true, anchorMode: 'anonymized', extractVoices: false }))
+          const defaultAnchor = draft.writerTier === 'flash' ? 'masked' : 'anonymized'
+          saveExtractPrefs((prev) => ({ ...prev, mode: 'style_only', extractStyleCard: true, extractAnchors: true, anchorMode: defaultAnchor, extractVoices: false }))
         }
       }
 
@@ -2401,19 +2529,20 @@ window.__ModuleLoader__.load({
             .split(/\r?\n/)
             .map((l) => l.split('|')[0].trim())
             .filter((n) => n && !n.startsWith('#') && !n.startsWith('//'))
+          const sampleRange = prefs.sampleRange === 'opening_15' || prefs.sampleRange === 'early_30' ? prefs.sampleRange : 'full'
           let charCands = ''
           if (wantVoices) {
             charCands = meta.characterCandidates || ''
             if (!charCands && uploadedRawRef.current) {
-              charCands = rankFrequentCharactersInBrowser(uploadedRawRef.current, { maxCandidates: 36, knownNames: existingVoicesNames }).block
+              charCands = rankFrequentCharactersInBrowser(uploadedRawRef.current, { maxCandidates: 36, knownNames: existingVoicesNames, sampleRange }).block
             }
           }
           let preExtractedAnchors = []
           let preExtractedAnchorPool = []
-          if (wantAnchors && prefs.anchorMode === 'raw') {
+          if (wantAnchors && (prefs.anchorMode === 'raw' || prefs.anchorMode === 'masked')) {
             preExtractedAnchorPool = Array.isArray(meta.preExtractedAnchorPool) && meta.preExtractedAnchorPool.length
               ? meta.preExtractedAnchorPool
-              : (uploadedRawRef.current ? extractStyleAnchorsInBrowser(uploadedRawRef.current, { perScene: 8, maxTotal: 64 }) : [])
+              : (uploadedRawRef.current ? extractStyleAnchorsInBrowser(uploadedRawRef.current, { perScene: 8, maxTotal: 64, sampleRange }) : [])
             preExtractedAnchors = Array.isArray(meta.preExtractedAnchors) && meta.preExtractedAnchors.length
               ? meta.preExtractedAnchors
               : preExtractedAnchorPool.slice(0, 24).map((x) => x.text)
@@ -2429,6 +2558,8 @@ window.__ModuleLoader__.load({
             extractStyleCard: wantStyleCard,
             extractAnchors: wantAnchors,
             anchorMode: prefs.anchorMode,
+            sampleRange,
+            writerTier: draft.writerTier === 'flash' ? 'flash' : 'flagship',
             extractVoices: wantVoices,
             targetVoiceCount: Math.max(10, Math.min(20, Number(prefs.targetVoiceCount) || 16)),
             mergeMode: prefs.mergeMode === 'merge' ? 'merge' : 'replace',
@@ -2436,6 +2567,7 @@ window.__ModuleLoader__.load({
             existingVoicesText: String(draft.characterVoices || ''),
           })
           if (res?.stages) setExtractProgress({ active: false, stages: res.stages })
+          if (res?.qualityReport) setExtractQuality(res.qualityReport)
           if (res?.ok) {
             setDraft((prev) => ({
               ...prev,
@@ -2446,7 +2578,8 @@ window.__ModuleLoader__.load({
             const extras = []
             if (wantStyleCard && res.styleCard) extras.push('正面文風卡')
             if (wantAnchors && res.anchorsCount) {
-              extras.push(`${res.anchorsCount} 段${res.anchorMode === 'anonymized' ? '脫敏' : '輪轉'}範例`)
+              const amLabel = res.anchorMode === 'masked' ? '實體脫敏' : (res.anchorMode === 'anonymized' ? 'AI脫敏' : '輪轉')
+              extras.push(`${res.anchorsCount} 段${amLabel}範例`)
             }
             if (wantVoices && res.characterVoicesCount) extras.push(`${res.characterVoicesCount} 位核心角色基因`)
             const mergeNote = res.mergeMode === 'merge' ? '（已合併追加）' : ''
@@ -2507,17 +2640,19 @@ window.__ModuleLoader__.load({
             .split(/\r?\n/)
             .map((l) => l.split('|')[0].trim())
             .filter((n) => n && !n.startsWith('#') && !n.startsWith('//'))
-          const sampled = sampleNovelInBrowser(decoded, { skipCharacterRanking: skipVoices, knownNames: existingVoicesNames })
+          const activeSampleRange = extractPrefs.sampleRange === 'opening_15' || extractPrefs.sampleRange === 'early_30' ? extractPrefs.sampleRange : 'full'
+          const sampled = sampleNovelInBrowser(decoded, { skipCharacterRanking: skipVoices, knownNames: existingVoicesNames, sampleRange: activeSampleRange })
           if (sampled.totalChars < 60) {
             setExtracting(false)
             setStatusMsg('檔案內容過短或無法解碼（請確認為有效 .txt / .md / .epub 檔，且非掃描圖檔或 DRM 加密書）')
             return
           }
           setSampleText(sampled.previewText)
-          setUploadedBookMeta(`${file.name}${epubMeta}｜${sampled.statsSummary.replace(/^【客觀語言指紋（|）】/g, (m) => (m === '）】' ? '：' : ''))}${sampled.topCharacterCount ? `｜偵測高頻角色 ${sampled.topCharacterCount} 位` : ''}${sampled.preExtractedAnchorPool?.length ? `｜候選範例 ${sampled.preExtractedAnchorPool.length} 段` : ''}`)
+          const dirtyNote = sampled.filteredDirtyCount ? `｜已過濾髒片段 ${sampled.filteredDirtyCount} 段` : ''
+          setUploadedBookMeta(`${file.name}${epubMeta}｜${sampled.statsSummary.replace(/^【客觀語言指紋（|）】/g, (m) => (m === '）】' ? '：' : ''))}${sampled.topCharacterCount ? `｜偵測高頻角色 ${sampled.topCharacterCount} 位` : ''}${sampled.preExtractedAnchorPool?.length ? `｜候選範例 ${sampled.preExtractedAnchorPool.length} 段` : ''}${dirtyNote}`)
           const modeLabel = extractPrefs.extractVoices
             ? '全書統計、8 場景候選池與高頻角色排行'
-            : (extractPrefs.extractAnchors && extractPrefs.anchorMode === 'anonymized' ? '純文風與 8 場景脫敏採樣' : '純文風節奏採樣')
+            : (extractPrefs.extractAnchors && extractPrefs.anchorMode === 'masked' ? '純文風與 0-Token 實體脫敏採樣' : (extractPrefs.extractAnchors && extractPrefs.anchorMode === 'anonymized' ? '純文風與 8 場景 AI 脫敏採樣' : '純文風節奏採樣'))
           await runExtractStyle(sampled.previewText, {
             fileName: file.name,
             statsSummary: sampled.statsSummary,
@@ -2558,6 +2693,7 @@ window.__ModuleLoader__.load({
             if (!alive) return
             setSchema(Array.isArray(res?.schema) ? res.schema : [])
             setDraft(res?.settings && typeof res.settings === 'object' ? res.settings : {})
+            setCardHasBuiltInVoices(Boolean(res?.cardHasBuiltInVoices))
             setHostBgModel(res?.hostBgModel || '')
             if (res?.hostDecisionStatus) setHostDecisionStatus(res.hostDecisionStatus)
             if (res?.decisionKeyStatus) setDecisionKeyStatus(res.decisionKeyStatus)
@@ -3080,9 +3216,54 @@ window.__ModuleLoader__.load({
                               : (extractPrefs.extractVoices
                                 ? '一鍵萃取文風與基因'
                                 : (extractPrefs.extractAnchors
-                                  ? (extractPrefs.anchorMode === 'anonymized' ? '萃取純文風＋脫敏範例' : '萃取純文風＋範例')
+                                  ? (extractPrefs.anchorMode === 'masked' ? '萃取純文風＋實體脫敏' : (extractPrefs.anchorMode === 'anonymized' ? '萃取純文風＋AI脫敏' : '萃取純文風＋範例'))
                                   : '僅萃取正面文風')))
                           )
+                        )
+                      ),
+                      h(
+                        'div',
+                        {
+                          style: {
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '8px',
+                            marginBottom: '8px',
+                            padding: '6px 9px',
+                            borderRadius: 'var(--ap-radius-sm)',
+                            background: 'var(--ap-panel)',
+                            border: '1px solid var(--ap-border)',
+                          },
+                        },
+                        h('span', { style: { fontSize: '11px', fontWeight: 700, color: 'var(--ap-ink)' } }, '前台寫作模型檔位（自由選擇）'),
+                        h(
+                          'div',
+                          { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
+                          [
+                            { id: 'flagship', label: '旗艦全功能 (3400字)' },
+                            { id: 'flash', label: 'Flash 輕量精準 (1400字)' },
+                          ].map((tOpt) => {
+                            const activeTier = (draft.writerTier === 'flash' ? 'flash' : 'flagship') === tOpt.id
+                            return h(
+                              'button',
+                              {
+                                key: tOpt.id,
+                                type: 'button',
+                                onClick: () => setDraft((prev) => ({ ...prev, writerTier: tOpt.id })),
+                                className: 'apf-btn',
+                                style: {
+                                  padding: '2px 9px',
+                                  fontSize: '11px',
+                                  border: `1px solid ${activeTier ? 'var(--ap-accent)' : 'var(--ap-border)'}`,
+                                  background: activeTier ? 'var(--ap-accent)' : 'transparent',
+                                  color: activeTier ? 'var(--ap-accent-ink)' : 'var(--ap-ink)',
+                                },
+                              },
+                              tOpt.label
+                            )
+                          })
                         )
                       ),
                       h(
@@ -3172,15 +3353,33 @@ window.__ModuleLoader__.load({
                                   disabled: extracting,
                                   value: extractPrefs.anchorMode,
                                   onChange: (e) => {
-                                    const nextMode = e.target.value === 'raw' ? 'raw' : 'anonymized'
+                                    const nextMode = e.target.value === 'raw' ? 'raw' : (e.target.value === 'masked' ? 'masked' : 'anonymized')
                                     saveExtractPrefs((prev) => ({ ...prev, anchorMode: nextMode }))
                                   },
                                   style: { padding: '2px 6px', fontSize: '11px', cursor: 'pointer' },
                                 },
-                                h('option', { value: 'anonymized' }, '脫敏範例（防串戲）'),
-                                h('option', { value: 'raw' }, '原文精選（8 場景）')
+                                h('option', { value: 'masked' }, '原文實體脫敏（0-Token 保句法 · Flash 推薦）'),
+                                h('option', { value: 'anonymized' }, 'AI 重寫脫敏（4+4 場景 · 旗艦推薦）'),
+                                h('option', { value: 'raw' }, '原文精選（8 場景 · 同人原作）')
                               )
                             : null,
+                          h(
+                            'select',
+                            {
+                              'aria-label': '採樣範圍',
+                              className: 'apf-select',
+                              disabled: extracting,
+                              value: extractPrefs.sampleRange || 'full',
+                              onChange: (e) => {
+                                const nextRange = e.target.value === 'opening_15' || e.target.value === 'early_30' ? e.target.value : 'full'
+                                saveExtractPrefs((prev) => ({ ...prev, sampleRange: nextRange }))
+                              },
+                              style: { padding: '2px 6px', fontSize: '11px', cursor: 'pointer' },
+                            },
+                            h('option', { value: 'full' }, '全書均勻採樣'),
+                            h('option', { value: 'early_30' }, '前 30%（防後期劇透）'),
+                            h('option', { value: 'opening_15' }, '前 15%（開局防劇透）')
+                          ),
                           h(
                             'label',
                             { style: { display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer' } },
@@ -3309,6 +3508,45 @@ window.__ModuleLoader__.load({
                             })
                           )
                         : null,
+                      extractQuality
+                        ? h(
+                            'div',
+                            {
+                              style: {
+                                fontSize: '10.5px',
+                                color: extractQuality.status === 'warn' ? 'var(--ap-warn)' : 'var(--ap-good)',
+                                background: 'var(--ap-panel-soft)',
+                                border: `1px solid ${extractQuality.status === 'warn' ? 'var(--ap-warn)' : 'var(--ap-good-border)'}`,
+                                borderRadius: 'var(--ap-radius-sm)',
+                                padding: '6px 8px',
+                                marginBottom: '8px',
+                                lineHeight: 1.5,
+                              },
+                            },
+                            h('div', { style: { fontWeight: 700 } }, extractQuality.summary || (extractQuality.status === 'warn' ? '品質提醒' : '品質門控通過')),
+                            ...(Array.isArray(extractQuality.warnings) ? extractQuality.warnings : []).map((w, idx) =>
+                              h('div', { key: `qw-${idx}`, style: { color: 'var(--ap-ink)', marginTop: '2px' } }, `• ${w}`)
+                            )
+                          )
+                        : null,
+                      cardHasBuiltInVoices && extractPrefs.extractVoices
+                        ? h(
+                            'div',
+                            {
+                              style: {
+                                fontSize: '10.5px',
+                                color: 'var(--ap-accent)',
+                                background: 'var(--ap-accent-soft)',
+                                border: '1px solid var(--ap-accent-border)',
+                                borderRadius: 'var(--ap-radius-sm)',
+                                padding: '6px 8px',
+                                marginBottom: '8px',
+                                lineHeight: 1.45,
+                              },
+                            },
+                            '偵測到本角色卡／世界書已內建角色聲線與稱呼規則；若想避免重複或衝突，可取消勾選「多角色語言基因」（萃取時亦會自動鎖定卡片稱呼為最高優先）。'
+                          )
+                        : null,
                       h(
                         'div',
                         {
@@ -3323,7 +3561,7 @@ window.__ModuleLoader__.load({
                             lineHeight: 1.5,
                           },
                         },
-                        '適用說明：原創／非同人卡可用預設「僅借文風」，只抽出純筆法節奏與去人名／設定的「脫敏範例」，不會覆寫你手動填寫的角色語言基因；同人／小說卡切到「完整萃取」即可同步抽取出場高頻角色基因與原作摘錄。'
+                        '適用說明：原創／非同人卡可用「僅借文風」，Flash 模型推薦「原文實體脫敏」（0-Token 保留原作者句法），旗艦模型可選「AI 重寫脫敏」；同人／小說卡切到「完整萃取」並可依進度選擇「前 15%／30%」防劇透。若酒館原生「文風參考」已開啟，可依需要單獨關閉此處範例輪轉以避免雙重注入。'
                       ),
                       uploadedBookMeta
                         ? h(
@@ -3970,11 +4208,14 @@ window.__ModuleLoader__.load({
     }
 
     // v1.21：點「重新校對」立刻出這個窗口——先顯示連續旋轉進度，跑完原地換成報告，失敗也顯示原因
-    function ProofRunner({ ui, gameId, turn, close }) {
+    // mode: 'proof'（強制重校）| 'report'（點擊「校對結果」時立即打開，等待校對完成或讀取報告後切換至報告視圖）
+    function ProofRunner({ ui, gameId, turn, close, mode = 'proof' }) {
       ensureAutoProofStyles()
       useLocale()
       useTheme()
+      const isReportMode = mode === 'report'
       const [report, setReport] = React.useState(null)
+      const [done, setDone] = React.useState(false)
       const [error, setError] = React.useState('')
       const [elapsed, setElapsed] = React.useState(0)
       React.useEffect(() => {
@@ -3982,14 +4223,22 @@ window.__ModuleLoader__.load({
         const timer = setInterval(() => { if (alive) setElapsed(v => v + 1) }, 1000)
         ;(async () => {
           try {
-            const r = await ui.callHost('dsh-tavern-autoproof/proof', { gameId, turn })
-            if (alive) setReport(r || { turn, metrics: {}, violations: [], edited: false })
+            const endpoint = isReportMode ? 'dsh-tavern-autoproof/report' : 'dsh-tavern-autoproof/proof'
+            const r = await ui.callHost(endpoint, { gameId, turn })
+            if (alive) {
+              if (isReportMode) {
+                setReport(r || null)
+              } else {
+                setReport(r || { turn, metrics: {}, violations: [], edited: false })
+              }
+              setDone(true)
+            }
           } catch (e) {
             if (alive) setError(String((e && e.message) || e).slice(0, 220))
           }
         })()
         return () => { alive = false; clearInterval(timer) }
-      }, [])
+      }, [gameId, turn, isReportMode])
       if (error) {
         return h(
           'div',
@@ -4009,7 +4258,7 @@ window.__ModuleLoader__.load({
           )
         )
       }
-      if (report) return renderReportOverlay(ui, gameId, turn, report, close)
+      if (done) return renderReportOverlay(ui, gameId, turn, report, close)
 
       return h(
         'div',
@@ -4044,7 +4293,7 @@ window.__ModuleLoader__.load({
           )
         ),
         h('div', { className: 'apf-title', style: { fontSize: '16px' } }, `澄文 · AutoProof 校對中（第 ${turn} 輪）`),
-        h('div', { className: 'apf-sub', style: { fontSize: '12px', marginTop: '6px', lineHeight: 1.6 } }, `已執行 ${elapsed} 秒 · 採用 5 段批次精編與低訊號過濾`),
+        h('div', { className: 'apf-sub', style: { fontSize: '12px', marginTop: '6px', lineHeight: 1.6 } }, isReportMode ? `已執行 ${elapsed} 秒 · 正在等待本輪校對完成並載入報告` : `已執行 ${elapsed} 秒 · 採用 5 段批次精編與低訊號過濾`),
         h('div', { className: 'apf-live apf-run-beam-track', 'aria-hidden': 'true' }, h('div', { className: 'apf-run-beam' })),
         h(
           'div',
@@ -5553,14 +5802,15 @@ window.__ModuleLoader__.load({
             label: tl('校對結果'),
             when: ({ settled }) => settled,
             run: async ({ gameId, turn }) => {
-              const report = await ui.callHost('dsh-tavern-autoproof/report', { gameId, turn }).catch(() => null)
               if (typeof ui.openOverlay === 'function') {
                 ui.openOverlay({
                   gameId,
                   dismissible: true,
-                  render: ({ close }) => renderReportOverlay(ui, gameId, turn, report, close),
+                  render: ({ close }) => h(ProofRunner, { ui, gameId, turn, close, mode: 'report' }),
                 })
+                return
               }
+              await ui.callHost('dsh-tavern-autoproof/report', { gameId, turn }).catch(() => null)
             },
           })
 

@@ -1,7 +1,7 @@
 {
   "name": "dsh-tavern-autoproof",
-  "version": "1.51.3",
-  "description": "澄文-AutoProof-自適應敘事精修與去AI味引擎（v1.51.3：修復 Verbalized Sampling 外洩行含引號漏清、self_golden 髒錨點自舉回餵與無思考模型自動熔斷）",
+  "version": "1.52.0",
+  "description": "澄文-AutoProof-自適應敘事精修與去AI味引擎（v1.52.0：文風萃取六大升級、Flash／旗艦雙檔位自由選擇、0-Token 實體脫敏與品質門控、即時校對中進度畫面）",
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.mjs"

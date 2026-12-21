@@ -6329,3 +6329,498 @@ test('Issue #2 回歸：VS 取樣草稿外洩清理（含行內引號）、防�
     dispose()
   }
 })
+
+test('點擊「校對結果」立即開啟「校對中」畫面，並於進行中的校對完成後切換為最新報告／空狀態', async () => {
+  const clientPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js')
+  const source = fs.readFileSync(clientPath, 'utf8')
+
+  const makeNode = (type, props, ...children) => ({ type, props: props || {}, children })
+  const collectText = (node) => {
+    if (node == null || typeof node === 'boolean') return ''
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (Array.isArray(node)) return node.map(collectText).join('')
+    if (typeof node.type === 'function') {
+      try { return collectText(node.type(node.props || {})) } catch { return '' }
+    }
+    return (node.children || []).map(collectText).join('')
+  }
+
+  let states = []
+  let stateIdx = 0
+  let effectFns = []
+  const cleanups = []
+  const mockReact = {
+    createElement: makeNode,
+    Fragment: 'Fragment',
+    useState(init) {
+      const idx = stateIdx++
+      if (!(idx in states)) states[idx] = typeof init === 'function' ? init() : init
+      const setter = (val) => {
+        states[idx] = typeof val === 'function' ? val(states[idx]) : val
+      }
+      return [states[idx], setter]
+    },
+    useEffect(fn) { effectFns.push(fn) },
+    useRef: (v) => ({ current: v }),
+  }
+
+  const resetHooks = () => {
+    states = []
+    stateIdx = 0
+    effectFns = []
+  }
+
+  const store = new Map()
+  const sandbox = {
+    window: { __ModuleLoader__: { load(spec) { loaded = spec } } },
+    document: {
+      head: { appendChild() {} },
+      getElementById: () => null,
+      createElement: () => ({ tagName: 'STYLE', id: '', dataset: {}, textContent: '', remove() {} }),
+    },
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => { store.set(k, String(v)) },
+    },
+    DecompressionStream: globalThis.DecompressionStream,
+    TextDecoder: globalThis.TextDecoder,
+    TextEncoder: globalThis.TextEncoder,
+    URL: globalThis.URL,
+    Blob: globalThis.Blob,
+    Map, Set, Uint8Array, DataView, ArrayBuffer, Error, Promise, console,
+    setTimeout, clearTimeout, setInterval, clearInterval,
+  }
+  let loaded = null
+  vm.runInNewContext(source, sandbox, { filename: 'client.js' })
+  const plugin = loaded.factory((id) => (id === 'react' ? mockReact : null))
+
+  // 1) 驗證點擊 proof 動作時，不等 RPC 完成即同步打開 overlay，且渲染 mode='report' 的校對中畫面
+  const actions = new Map()
+  const openedOverlays = []
+  let reportCalls = 0
+  let resolveReport = null
+  const ui = {
+    registerMessageAction(def) { actions.set(def.id, def) },
+    registerComposerAction() {},
+    openOverlay(opts) { openedOverlays.push(opts) },
+    callHost(name) {
+      if (name === 'dsh-tavern-autoproof/report') {
+        reportCalls++
+        return new Promise((res) => { resolveReport = res })
+      }
+      return Promise.resolve({})
+    },
+  }
+  plugin.apply({ tavernUi: ui })
+  const proofAction = actions.get('proof')
+  assert.ok(proofAction, '應註冊 proof message action')
+  await proofAction.run({ gameId: 'g-wait', turn: 7 })
+  assert.equal(openedOverlays.length, 1, '點擊「校對結果」應立即呼叫 openOverlay')
+  assert.equal(reportCalls, 0, '開啟 overlay 前不應阻塞等待 report RPC')
+
+  resetHooks()
+  const firstVnode = openedOverlays[0].render({ close: () => {} })
+  assert.equal(firstVnode.type, plugin.__test.ProofRunner)
+  assert.equal(firstVnode.props.mode, 'report')
+  const loadingTree = plugin.__test.ProofRunner(firstVnode.props)
+  const loadingText = collectText(loadingTree)
+  assert.ok(loadingText.includes('校對中') && loadingText.includes('正在等待本輪校對完成並載入報告'), `預期顯示等待校對中畫面，實際：${loadingText}`)
+
+  // 2a) ProofRunner mode='report'：RPC 完成後（有報告）切換至 ReportOverlay
+  for (const fn of effectFns) { const c = fn(); if (typeof c === 'function') cleanups.push(c) }
+  assert.equal(reportCalls, 1)
+  const freshReport = {
+    turn: 7,
+    mode: 'standard',
+    nsfwRouting: 'local_only',
+    writeOk: true,
+    edited: true,
+    metrics: { chars: 320, paragraphs: 3, antithesisCount: 0, antithesisDensityPer500: 0 },
+    charFixes: [],
+    diffs: [{ index: 0, before: '舊句', after: '新句', reasons: ['測試'] }],
+    features: { concentration: { score: 0.1, level: 'low', anchorHits: 1, imperfectionHits: 1, modalDensity: 1.0 } },
+    tier2: { ran: false, segments: 0, applied: 0, changed: 0 },
+  }
+  resolveReport(freshReport)
+  await new Promise((r) => setTimeout(r, 10))
+  stateIdx = 0
+  const afterTree = plugin.__test.ProofRunner(firstVnode.props)
+  assert.equal(afterTree.type, plugin.__test.ReportOverlay, 'RPC 完成後應切換至 ReportOverlay')
+  assert.equal(afterTree.props.initialReport.turn, 7)
+  while (cleanups.length) cleanups.pop()()
+
+  // 2b) ProofRunner mode='report'：RPC 回傳 null 時，切換至 ReportOverlay 空狀態（「尚無本輪校對資料」／「立即校對」）
+  resetHooks()
+  const nullUi = {
+    openOverlay() {},
+    callHost: async () => null,
+  }
+  plugin.__test.ProofRunner({ ui: nullUi, gameId: 'g-empty', turn: 8, close: () => {}, mode: 'report' })
+  for (const fn of effectFns) { const c = fn(); if (typeof c === 'function') cleanups.push(c) }
+  await new Promise((r) => setTimeout(r, 10))
+  stateIdx = 0
+  const emptyOverlayNode = plugin.__test.ProofRunner({ ui: nullUi, gameId: 'g-empty', turn: 8, close: () => {}, mode: 'report' })
+  assert.equal(emptyOverlayNode.type, plugin.__test.ReportOverlay)
+  assert.equal(emptyOverlayNode.props.initialReport, null)
+  const emptyText = collectText(plugin.__test.ReportOverlay(emptyOverlayNode.props))
+  assert.ok(emptyText.includes('尚無本輪校對資料') && emptyText.includes('立即校對'), `預期顯示空狀態提示，實際：${emptyText}`)
+  while (cleanups.length) cleanups.pop()()
+
+  // 3) Host 端 dsh-tavern-autoproof/report：即使已有舊快取報告，仍須等待進行中的 proof 完成並回傳新版
+  const handlers = new Map()
+  const turns = new Map()
+  let llmCallCount = 0
+  let callStarted = null
+  let releaseLlm = null
+  const llmStartedPromise = new Promise((res) => { callStarted = res })
+  const dispose = apply({
+    _disableLog: true,
+    tavern: {
+      apiVersion: 11,
+      gameSettings() {},
+      turnSection() {},
+      onTurnSettled() {},
+      onTimelineChanged() {},
+      onGameRemoved() {},
+      handle(name, fn) { handlers.set(name, fn) },
+      async readPluginData() { return null },
+      async savePluginData() {},
+      async readTurnData() { return null },
+      async saveTurnData() {},
+      async getGameSettings() {
+        return { enabled: true, tier2: true, nsfwRouting: 'send_all', mode: 'standard', customModelProvider: 'p', customModelId: 'm' }
+      },
+      async getCard() { return { name: 'WaitTest', description: '繁體。' } },
+      async getTurn({ gameId, turn }) { return turns.get(`${gameId}:${turn}`) || null },
+      async getTurnState() { return { turn: 2, textVersion: turns.get('g-inflight:2')?.textVersion || 'v1' } },
+      async editTurn({ gameId, turn, text }) {
+        const key = `${gameId}:${turn}`
+        const next = { gameId, turn, text, textVersion: `${turns.get(key)?.textVersion || 'v0'}-ed` }
+        turns.set(key, next)
+        return next
+      },
+    },
+    llm: {
+      async prepareCall() {
+        return {
+          config: {},
+          async *stream() {
+            llmCallCount++
+            if (llmCallCount === 1) {
+              yield { type: 'text-delta', text: '[0] <<<KEEP>>>' }
+              return
+            }
+            callStarted()
+            await new Promise((res) => { releaseLlm = res })
+            yield { type: 'text-delta', text: '[0] <<<KEEP>>>' }
+          },
+        }
+      },
+    },
+  })
+  try {
+    const prose = '不可否認的是，這不是他的錯，而是無可奈何的選擇，他低頭看著文件。'
+    turns.set('g-inflight:2', { gameId: 'g-inflight', turn: 2, text: prose, textVersion: 'v1' })
+    const firstRpt = await handlers.get('dsh-tavern-autoproof/proof')({ gameId: 'g-inflight', turn: 2 })
+    assert.ok(firstRpt, '首次校對應產生報告')
+
+    // 啟動第二次重校（將卡在 mock LLM 上）
+    const inflightProof = handlers.get('dsh-tavern-autoproof/proof')({ gameId: 'g-inflight', turn: 2 })
+    await llmStartedPromise
+
+    let reportResolved = false
+    const reportPromise = handlers.get('dsh-tavern-autoproof/report')({ gameId: 'g-inflight', turn: 2 }).then((r) => {
+      reportResolved = true
+      return r
+    })
+    await new Promise((r) => setTimeout(r, 25))
+    assert.equal(reportResolved, false, '校對進行中時，report handler 不得提早回傳舊快取')
+
+    releaseLlm()
+    const [freshProof, freshReportRes] = await Promise.all([inflightProof, reportPromise])
+    assert.ok(freshReportRes, '校對完成後 report 應正常回傳')
+    assert.equal(freshReportRes.textVersion, freshProof.textVersion)
+  } finally {
+    dispose()
+  }
+})
+
+test('文風萃取六項優化：純敘事分離、結構證據、髒片段過濾、0-Token 脫敏、雙檔位預算與品質門控', async () => {
+  const {
+    mergeSoftWrappedNarration,
+    sliceTextBySampleRange,
+    isDirtyAnchorSegment,
+    normalizeTradVariants,
+    maskAnchorEntities,
+    computeL1StyleFingerprint,
+    computeStyleStructuralEvidence,
+    collectSceneAnchorPool,
+    auditExtractedStyleResult,
+    parseStyleCardTargets,
+    deriveStyleDnaOverrides,
+    extractTurnStylometry,
+    buildTurnConstraintHintWithMeta,
+    normalizeSettings,
+  } = __test
+
+  // 1. Opt 1: 軟換行合併 + 純敘事 vs 對白 L1 分離 + thermostat/DNA 優先取純敘事指標
+  const softWrapped = [
+    '他在走廊的盡頭停下腳步，透過玻璃窗觀察著廣場上的人群流動',
+    '並暗自推測對方會從哪一個入口現身，因此決定暫時保持低調觀察。',
+    '「來了嗎？」',
+    '「嗯。」',
+    '「快點。」',
+    '「走吧。」',
+    '「好。」',
+    '由於這場演練牽涉到三個分組的協同調度，他必須在啟動之前確認所有人的位置與備用方案是否齊全。',
+  ].join('\n')
+  const merged = mergeSoftWrappedNarration(softWrapped)
+  assert.ok(merged.includes('人群流動並暗自推測對方'), '無句末標點的連續敘事行應被合併')
+  const fp = computeL1StyleFingerprint(softWrapped)
+  assert.ok(fp.softWrapMergedCount >= 1, '應偵測並合併軟換行')
+  assert.ok(fp.narrAvgParaLen > fp.avgParaLen, `純敘事段均 (${fp.narrAvgParaLen}) 應高於混合段均 (${fp.avgParaLen})`)
+  assert.ok(fp.dialShortSentRatio >= 80, `對白短句比例應偏高，實為 ${fp.dialShortSentRatio}%`)
+  assert.ok(fp.narrShortSentRatio < fp.dialShortSentRatio, '純敘事短句比例應低於對白短句比例')
+  assert.ok(fp.logicConnPer1k > 0, '應計算邏輯連接詞千字密度')
+  assert.ok(fp.summary.includes('平均句長') && fp.summary.includes('純敘事短句') && fp.summary.includes('P25-P75'))
+
+  const pureCard = '【量化節奏基準】純敘事短句(<=15字) 28%｜純敘事段均 2.1 句(56字，P25-P75:40~72字)｜對話行佔比 30%'
+  const targets = parseStyleCardTargets(pureCard)
+  assert.equal(targets.shortSentRatio, 28, 'parseStyleCardTargets 應優先讀取純敘事短句')
+  assert.equal(targets.avgParaLen, 56, 'parseStyleCardTargets 應優先讀取純敘事段均字數')
+  const dna = deriveStyleDnaOverrides(pureCard)
+  assert.equal(dna.exemptTelegraph, false, '純敘事短句 28% 不應誤觸發短句電報體豁免')
+  const stylo = extractTurnStylometry(softWrapped)
+  assert.ok(Number.isFinite(stylo.narrShortSentRatio) && Number.isFinite(stylo.narrAvgParaLen))
+
+  // 2. Opt 2: 程式預計算結構證據
+  const ev = computeStyleStructuralEvidence(softWrapped, fp)
+  assert.ok(ev.includes('程式預計算結構證據') && ev.includes('純敘事段均') && ev.includes('邏輯轉折詞'))
+
+  // 3. Opt 3: 髒片段過濾 + 方括號對白過濾 + 異體字歸一 + 防劇透採樣範圍 + 0-Token 實體遮罩脫敏
+  assert.equal(isDirtyAnchorSegment('譯者注：這裡的雙關語來自日文。'), true)
+  assert.equal(isDirtyAnchorSegment('【譯者吐槽】其實這段翻譯得很有趣。'), true)
+  assert.equal(isDirtyAnchorSegment('[哈！]他揮手迎擊。'), true)
+  assert.equal(isDirtyAnchorSegment('[我也這麼認為。]她點點頭。'), true)
+  assert.equal(isDirtyAnchorSegment('「這句話引號沒有閉合'), true)
+  assert.equal(isDirtyAnchorSegment('詳情請見 https://example.com/novel 掃圖組'), true)
+  assert.equal(isDirtyAnchorSegment('[日常過場] 午後的風穿過走廊窗隙，他整理好桌上的講義後緩緩起身走向門口。'), false)
+  assert.equal(normalizeTradVariants('爲了觀衆着想，這纔登上山峯。'), '為了觀眾著想，這才登上山峰。')
+
+  const bigBook = [
+    ...Array.from({ length: 10 }, (_, i) => `第${i + 1}章 開局\n林哲遠在星海學院的教室裡翻閱資料，林清雪微笑著遞來茶杯，兩人確認今天的社團行程沒有問題。`),
+    '譯者注：此處為後期補充說明，不應進入寫作範例候選池當中。',
+    ...Array.from({ length: 80 }, (_, i) => `第${i + 20}章 後期\n黑狼首領與趙無極在秘密據點討論陸沉的戰略部署，計畫對白氏家族發動突襲。`),
+  ].join('\n\n')
+  const earlySlice = sliceTextBySampleRange(bigBook, 'opening_15')
+  assert.ok(earlySlice.includes('林哲遠'), '前 15% 應保留開局內容')
+  const earlyLong = `${'開局平靜日常。\n'.repeat(4500)}${'後期劇透黑狼首領與趙無極登場。\n'.repeat(8000)}`
+  const earlyLongSlice = sliceTextBySampleRange(earlyLong, 'opening_15')
+  assert.ok(!earlyLongSlice.includes('黑狼首領'), '前 15% 開局防劇透不應包含後段劇透名詞')
+
+  const dirtyStats = { filteredDirtyCount: 0 }
+  const cleanPool = collectSceneAnchorPool(
+    [
+      '午後的微風穿過走廊，林哲遠在星海學院的社辦整理資料，順手檢查每一份紀錄的順序是否正確。',
+      '譯者注：這是一段長度超過五十五個字的掃圖譯者注說明文字，應該在候選池階段就直接被徹底過濾掉，絕對不能流出。',
+      '「等等，這份資料有錯吧？」\n「沒錯，但影響不大。」\n「你確定要現在交出去嗎？」\n「再拖下去反而會錯過截止時間。」',
+    ].join('\n\n'),
+    { perScene: 4, maxTotal: 16, statsOut: dirtyStats }
+  )
+  assert.ok(cleanPool.every((p) => !p.text.includes('譯者注')), '候選池不應包含譯者注')
+  assert.ok(dirtyStats.filteredDirtyCount >= 1, '應統計被過濾的髒片段數')
+
+  const masked = maskAnchorEntities('[日常過場] 林哲遠走進星海學院，對林清雪點頭示意後轉向玄山家。魔工器專賣店、一流研究機構、調整裝置、浪費時間與繼續細語都不該被破壞。', ['林哲遠', '林清雪', '星海學院', '玄山家', '時間', '研究', '繼續', '調整', '裝置', '魔工'])
+  assert.ok(masked.startsWith('[日常過場] '), '遮罩應保留場景標籤')
+  assert.ok(!masked.includes('林哲遠') && !masked.includes('林清雪') && !masked.includes('星海學院'))
+  assert.ok(masked.includes('該機構') && masked.includes('該處'), `機構與家族應轉為中性詞：${masked}`)
+  assert.ok(masked.includes('魔工器專賣店') && masked.includes('一流研究機構') && masked.includes('調整裝置') && masked.includes('浪費時間') && masked.includes('繼續細語'), `不應誤切普通複合詞：${masked}`)
+
+  // 4. Opt 5: buildTurnConstraintHintWithMeta 支援 Flash vs Flagship 預算與提醒數上限
+  const baseExtra = {
+    styleCardText: '【量化節奏基準】純敘事段均 55 字。',
+    sampleAnchors: ['[日常過場] ' + '一'.repeat(180), '[對白交鋒] ' + '二'.repeat(180), '[動作緊張] ' + '三'.repeat(180)],
+    cooldownWords: ['低頭', '嘆氣', '挑眉'],
+    structuralFlags: ['tidy_ending', 'flat_pacing', 'telling_heavy', 'cohesion_chain'],
+    utteranceGateActive: true,
+    povLeakActive: true,
+  }
+  const flashMeta = buildTurnConstraintHintWithMeta(['paired_reversal', 'action_inflation'], 'standard', { ...baseExtra, maxTotalChars: 1400, maxHints: 2, writerTier: 'flash', verbalizedSampling: false })
+  const flagMeta = buildTurnConstraintHintWithMeta(['paired_reversal', 'action_inflation'], 'standard', { ...baseExtra, maxTotalChars: 3400, maxHints: 9, writerTier: 'flagship', verbalizedSampling: true })
+  assert.ok(flashMeta.chars <= 1400, `Flash 檔位應壓在 1400 字內，實為 ${flashMeta.chars}`)
+  assert.equal(flashMeta.writerTier, 'flash')
+  assert.equal(flashMeta.verbalizedSamplingInjected, false)
+  assert.equal(flagMeta.writerTier, 'flagship')
+  assert.equal(flagMeta.verbalizedSamplingInjected, true)
+  assert.equal(normalizeSettings({}).writerTier, 'flagship', '預設檔位應保持 flagship 向後相容')
+  assert.equal(normalizeSettings({ writerTier: 'flash' }).writerTier, 'flash')
+
+  // 5. Opt 6: 後置品質門控（短段矛盾、髒片段二次過濾、劇透提醒、禁稱衝突）
+  const qRes = auditExtractedStyleResult({
+    styleCard: '段落極短，一至兩句即換行。',
+    anchorsList: [
+      '[日常過場] 午後的微風穿過走廊窗隙，他整理好桌上的講義後緩緩起身走向門口。',
+      '[日常過場] 【譯者吐槽】這段絕對是髒片段，而且引號還沒關「',
+    ],
+    characterVoicesText: '晴雪 | 語氣=溫柔恭敬 | 例句=「哲遠君，早安。」',
+    fingerprint: { narrAvgParaLen: 58, narrShortSentRatio: 26, totalChars: 500000 },
+    sampleRange: 'full',
+    anchorMode: 'raw',
+    extractVoices: true,
+    totalChars: 500000,
+    cardAddressingHints: ['林清雪稱呼林哲遠：禁止稱呼 哲遠君，一律稱兄長'],
+    filteredDirtyCount: 2,
+  })
+  assert.equal(qRes.status, 'warn')
+  assert.equal(qRes.cleanedAnchors.length, 1)
+  assert.ok(qRes.warnings.some((w) => w.includes('矛盾')), '應抓出純敘事與「段落極短」矛盾')
+  assert.ok(qRes.warnings.some((w) => w.includes('劇透')), '應提醒長篇全書原文劇透風險')
+  assert.ok(qRes.warnings.some((w) => w.includes('哲遠君')), '應抓出卡片禁稱衝突')
+
+  // 6. 端到端: extract-style (anchorMode='masked' + cardAddressingHints + qualityReport) & get-settings + Flash vs Flagship turnSection
+  const handlers = new Map()
+  const capturedPrompts = []
+  let turnSectionSpec = null
+  const mockCtx = {
+    _disableLog: true,
+    tavern: {
+      apiVersion: 8,
+      gameSettings() {},
+      turnSection(spec) { turnSectionSpec = spec },
+      onTurnSettled() {},
+      onTimelineChanged() {},
+      onGameRemoved() {},
+      async readPluginData() { return null },
+      async savePluginData() {},
+      async readTurnData() { return null },
+      async saveTurnData() {},
+      handle(name, fn) { handlers.set(name, fn); return () => {} },
+      async backgroundModel() { return { provider: 'mock', model: 'mock-flash' } },
+      async getCard() {
+        return {
+          name: '星海學院測試卡',
+          description: '林清雪對林哲遠禁止稱呼 哲遠君，一律稱呼兄長。',
+          character_book: {
+            entries: [
+              { comment: '角色聲線與稱呼表', content: '林哲遠 | 自稱=我\n林清雪 | 稱呼=兄長\n周晴嵐 | 口吻=爽朗直白' },
+            ],
+          },
+        }
+      },
+    },
+    llm: {
+      async prepareCall() {
+        return {
+          config: {},
+          async *stream(req) {
+            const sys = String(req?.system || '')
+            const usr = String(req?.messages?.[0]?.content?.[0]?.text || '')
+            capturedPrompts.push({ system: sys, user: usr })
+            if (sys.includes('===STYLE_CARD===')) {
+              yield { type: 'text-delta', text: '===STYLE_CARD===\n【量化節奏基準】純敘事短句(<=15字) 25%｜純敘事段均 2.2 句(60字，P25-P75:44~78字)。\n【句法與段落】以中長複句穩定推進。' }
+            } else if (sys.includes('===STYLE_ANCHORS===')) {
+              yield { type: 'text-delta', text: 'A01' }
+            } else {
+              yield { type: 'text-delta', text: '===CHARACTER_VOICES===\n林哲遠 | 語氣=冷靜平實\n林清雪 | 語氣=溫柔恭敬 | 例句=「兄長，我們走吧。」' }
+            }
+          },
+        }
+      },
+    },
+  }
+  const dispose = apply(mockCtx)
+  try {
+    const gs = await handlers.get('dsh-tavern-autoproof/get-settings')({ gameId: 'g-opt' })
+    assert.equal(gs.cardHasBuiltInVoices, true, 'get-settings 應偵測出卡片內建聲線／稱呼表')
+    assert.ok(gs.cardAddressingHintsCount >= 1)
+
+    const sampleNovel = [
+      '午後的微風穿過星海學院走廊窗隙，林哲遠停下腳步整理手中的講義，隨即與林清雪並肩走進社辦確認行程，並打算待會去魔工器專賣店採購調整裝置。',
+      '譯者注：這是一段長度超過五十五個字的掃圖譯者注說明文字，應該在候選池階段就直接被徹底過濾掉，絕對不能流出。',
+      '林清雪說道：「兄長，這份報告書已經確認完畢了，接下來要直接交給會長嗎？」',
+      '林哲遠說道：「不，我再檢查一遍啟動式結構，確認沒有冗餘節點再交出去。」',
+    ].join('\n\n')
+    const extRes = await handlers.get('dsh-tavern-autoproof/extract-style')({
+      gameId: 'g-opt',
+      sampleText: sampleNovel,
+      anchorMode: 'masked',
+      sampleRange: 'opening_15',
+      writerTier: 'flash',
+      extractStyleCard: true,
+      extractAnchors: true,
+      extractVoices: true,
+    })
+    assert.equal(extRes.ok, true)
+    assert.equal(extRes.anchorMode, 'masked')
+    assert.equal(extRes.sampleRange, 'opening_15')
+    assert.equal(extRes.writerTier, 'flash')
+    assert.ok(extRes.qualityReport && extRes.qualityReport.status === 'ok', `品質報告應通過：${JSON.stringify(extRes.qualityReport)}`)
+    assert.ok(!extRes.anchorsText.includes('譯者注'), 'masked 模式不應漏入譯者注')
+    assert.ok(!extRes.anchorsText.includes('林哲遠') && !extRes.anchorsText.includes('星海學院'), `masked 模式應遮罩專名：${extRes.anchorsText}`)
+    assert.ok(!extRes.anchorsText.includes('魔那名少女器') && !extRes.anchorsText.includes('這名青年調整'), `masked 模式不應誤切普通詞：${extRes.anchorsText}`)
+    assert.ok(capturedPrompts.some((p) => p.user.includes('程式預計算結構證據')), 'Stage ① 應注入結構證據')
+    assert.ok(capturedPrompts.some((p) => p.user.includes('角色卡權威稱呼與人名鎖')), 'Stage ③ 應注入卡片稱呼權威鎖')
+
+    // 驗證 Flash 檔位在 turnSection 中自動壓制 VS 並套用 1400 字預算
+    await handlers.get('dsh-tavern-autoproof/save-settings')({
+      gameId: 'g-opt',
+      scope: 'game',
+      settings: {
+        ...gs.settings,
+        writerTier: 'flash',
+        verbalizedSampling: true,
+        styleCardEnabled: true,
+        styleCardText: extRes.styleCard,
+        sampleAnchorsEnabled: true,
+        sampleAnchorsText: [
+          '[日常過場] ' + '午後微風拂過長廊窗框，青年靜靜整理桌面上疊齊的資料，偶爾抬眼確認時鐘刻度。',
+          '[對白交鋒] ' + '「你確定這樣真的可行嗎？」「只是機率上比較穩妥，沒有百分之百的保證。」「那就照你說的辦吧。」',
+          '[動作緊張] ' + '他迅速側身避開橫掃而來的衝擊，反手扣住對方的手腕借力卸勁，兩人幾乎同時拉開距離。',
+        ].join('\n---\n'),
+      },
+    })
+    assert.ok(turnSectionSpec && typeof turnSectionSpec.text === 'function')
+    const flashSection = await turnSectionSpec.text({ gameId: 'g-opt', turn: 1, input: '開始今天的訓練' })
+    assert.ok(flashSection.length <= 1400, `Flash turnSection 應 <=1400 字，實為 ${flashSection.length}`)
+    assert.ok(!flashSection.includes('Verbalized Sampling'), 'Flash 檔位應自動停用 Verbalized Sampling')
+    assert.ok(!flashSection.includes('（範例 3）'), 'Flash 檔位應最多保留 2 段範例')
+
+    // 切回 Flagship 檔位應恢復 VS 與 3400 字預算
+    await handlers.get('dsh-tavern-autoproof/save-settings')({
+      gameId: 'g-opt',
+      scope: 'game',
+      settings: {
+        ...gs.settings,
+        writerTier: 'flagship',
+        verbalizedSampling: true,
+        styleCardEnabled: true,
+        styleCardText: extRes.styleCard,
+        sampleAnchorsEnabled: true,
+        sampleAnchorsText: [
+          '[日常過場] ' + '午後微風拂過長廊窗框，青年靜靜整理桌面上疊齊的資料，偶爾抬眼確認時鐘刻度。',
+          '[對白交鋒] ' + '「你確定這樣真的可行嗎？」「只是機率上比較穩妥，沒有百分之百的保證。」「那就照你說的辦吧。」',
+          '[動作緊張] ' + '他迅速側身避開橫掃而來的衝擊，反手扣住對方的手腕借力卸勁，兩人幾乎同時拉開距離。',
+        ].join('\n---\n'),
+      },
+    })
+    const flagshipSection = await turnSectionSpec.text({ gameId: 'g-opt', turn: 2, input: '開始今天的訓練' })
+    assert.ok(flagshipSection.includes('Verbalized Sampling'), 'Flagship 檔位應保留 Verbalized Sampling 注入')
+  } finally {
+    dispose()
+  }
+
+  // 7. 瀏覽器端 mirror (client.js sampleNovelInBrowser) 支援 sampleRange 與髒片段過濾
+  const { testApi } = loadClientModuleForTest()
+  const browserSampled = testApi.sampleNovelInBrowser(
+    [
+      '午後的微風穿過走廊窗隙，他整理好桌上的講義後緩緩起身走向門口準備迎接今天的課程。',
+      '譯者注：這是一段長度超過五十五個字的掃圖譯者注說明文字，應該在瀏覽器端就被直接過濾掉，絕對不能進入候選池。',
+      '「我們走吧。」\n「好，這就過去。」\n「等等把資料也帶上吧。」',
+    ].join('\n\n'),
+    { skipCharacterRanking: true, sampleRange: 'opening_15' }
+  )
+  assert.equal(browserSampled.sampleRange, 'opening_15')
+  assert.ok(browserSampled.statsSummary.includes('平均句長') && browserSampled.statsSummary.includes('純敘事短句'))
+  assert.ok(browserSampled.filteredDirtyCount >= 1)
+  assert.ok(browserSampled.preExtractedAnchorPool.every((p) => !p.text.includes('譯者注')))
+})
