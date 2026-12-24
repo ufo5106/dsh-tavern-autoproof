@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.53.0
+
+### Feature & Optimization：預算防截斷打包、RRF 範例輪轉、單調不退化門控、長期教訓、外觀硬鎖與單段精準撤銷
+
+#### 1. Context-Mode 啟發引擎優化
+- **預算感知防截斷打包 (`index.mjs`)**：新增 `fitStyleCardNoCut` 貪心防半句截斷裝箱，確保高優先級 P0 警告不被低分提示擠掉，並於恆溫器回執誠實記錄 `injectedItems` 與裁切項目。
+- **KV-Cache 穩態前綴與高信心路由短路 (`lib/local-rules.mjs` / `lib/decision-judge.mjs` / `index.mjs`)**：`formatVoiceInjectionBlock()` 改採穩定字典序 `stableOrder` 減少前綴抖動；新增 `evaluateLocalPreRouteConfidence()` 於高信心本地判定時跳過額外路由請求。
+- **RRF 雙通道範例輪轉 (`lib/local-rules.mjs`)**：新增 `classifyAnchorSceneDetail()` 與 `rotateSampleAnchors()`，依場景相關性與多樣性輪轉範例。
+- **整數半衰期衰減與復發偵測 (`lib/multi-turn-thermostat.mjs`)**：新增 `computeDecayedRecurringHabits()` 支援舊習慣自然衰減、連續乾淨收斂關閉與復發偵測。
+- **58 KB 價值分層淘汰保護 (`lib/local-rules.mjs`)**：`prunePluginDataToBudget()` 依活躍度與價值層級淘汰冷卡詞頻基線與冷卡教訓，優先保留當前卡教訓、`settingsByCard`、`decisionSecrets` 與 `gainStats`。
+
+#### 2. Tier S 品質門控與可解釋體驗
+- **單段＋批次單調不退化門控與反偏差評分 (`lib/local-rules.mjs` / `index.mjs`)**：單段 `rewriteOne` 與批次 `runBatch`（含 `isMidStream`）皆接入 `evaluateMonotonicImprovement()`；單段未優於原文時支援最多 1 次診斷式定向重修。`scoreRewriteCandidate()` 加入無故篇幅膨脹（`>1.18x`）與新增 `POETIC_FLUFF_WORDS` 華麗空話懲罰。
+- **跨輪持久教訓 (`lib/multi-turn-thermostat.mjs` / `index.mjs` / `client.js`)**：`updateCardDurableLessons()` 支援 `pending → active` 升級、每卡上限 3 條、連續 5 輪乾淨自動畢業；新增 `dsh-tavern-autoproof/clear-lessons` RPC 與設定頁「清空長期教訓」按鈕。
+- **證據鏈對照 (`lib/local-rules.mjs` / `index.mjs` / `client.js`)**：`checkVoiceConsistency()`、`checkAddressConsistency()` 與不可變外觀鎖皆輸出 `evidence`；報告介面新增可折疊「證據鏈對照」卡片。
+- **短文本雜訊護欄、子句過載與相鄰複述偵測 (`lib/local-rules.mjs` / `lib/multi-turn-thermostat.mjs`)**：`calcAiConcentration(..., { guardShort: true })` 壓低短段純密度雜訊並保留明確缺陷分數；`extractTurnStylometry()` 標記 `tooShort` 使 EWMA 跳過短輪；新增 `detectClauseOverload()` 與 `detectAdjacentRestatement()`。
+- **單段精準撤銷 (`index.mjs` / `client.js`)**：`buildSegmentDiffs()` 記錄 `afterStart` / `afterEnd` 支援拆行重對齊；新增 `applySegmentRevert()`、`dsh-tavern-autoproof/revert-segment` RPC（綁定 `textVersion` 防覆蓋玩家手改、`polish: false`、全撤後自動轉 `reverted: true`）與每段 diff `↩ 僅還原此段` 按鈕。
+- **相對頻率新口癖自發現 (`lib/local-rules.mjs` / `index.mjs`)**：新增 `buildBaselinePhraseProfile()`（萃取文風時建立原作 top-48 詞頻基線）與 `discoverOverrepresentedPhrases()`。
+
+#### 3. Tier A 省流、解耦重修與外觀硬鎖
+- **省流與防護戰績 (`lib/multi-turn-thermostat.mjs` / `index.mjs` / `client.js`)**：新增 `createEmptyGainStats()`、`recordGainEvent()`、`dsh-tavern-autoproof/gain-stats` RPC 與報告內「省流與防護戰績」折疊卡片（序列化 `<300B`）。
+- **重災段解耦 2-Pass 精修 (`index.mjs`)**：新增 `decoupledHeavyPass`（預設 `'auto_severe'`，每輪上限 2 段），僅在多病灶且觸發角色聲線違規時執行 Pass 2 對白微調，並經單調保護驗收。
+- **不可變外觀特徵鎖 (`lib/local-rules.mjs` / `index.mjs`)**：新增 `extractCardImmutableTraits()` 與 `detectImmutableTraitDrift()` 鎖定髮色／瞳色互斥家族（繁簡雙通），攔截累計 `traitDriftBlocked` 並寫入 `evidenceFindings`。
+
+#### 4. 評分與測試補強
+- 修復 `calcContentOverlap()` 改以中文連續字元 2-gram 計算重疊率，消除整子句比對導致正常改寫誤扣分。
+- 修復 `hasGenuineImperfection()` 排除「那種說不清的東西」等 AI 模糊殼，避免反向獎勵套話。
+- 新增 0-Token 離線語料評測腳本 `tests/corpus-eval.mjs`（`npm run eval`，**7 / 7 閘門全綠**），並新增 `tests/context-mode-upgrades.test.mjs` 與 `tests/tier-sa-upgrades.test.mjs` 共 15 個對抗挑戰測試（總計 **94 / 94 通過**）。
+
 ## 1.52.0
 
 ### Feature & Optimization：文風萃取全面升級、Flash／旗艦雙檔位自由選擇與即時校對進度畫面

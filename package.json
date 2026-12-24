@@ -1,10 +1,11 @@
 {
   "name": "dsh-tavern-autoproof",
-  "version": "1.52.0",
-  "description": "澄文-AutoProof-自適應敘事精修與去AI味引擎（v1.52.0：文風萃取六大升級、Flash／旗艦雙檔位自由選擇、0-Token 實體脫敏與品質門控、即時校對中進度畫面）",
+  "version": "1.53.0",
+  "description": "澄文-AutoProof-自適應敘事精修與去AI味引擎（v1.53.0：預算防截斷打包與 RRF 範例輪轉、單調不退化門控與反偏差評分、長期教訓與證據鏈、不可變外觀硬鎖、省流戰績與單段精準撤銷）",
   "type": "module",
   "scripts": {
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "eval": "node tests/corpus-eval.mjs"
   },
   "exports": {
     ".": "./index.mjs",

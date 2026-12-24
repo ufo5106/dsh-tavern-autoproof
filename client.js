@@ -2414,6 +2414,7 @@ window.__ModuleLoader__.load({
       const [hostBgModel, setHostBgModel] = React.useState('')
       const [hostDecisionStatus, setHostDecisionStatus] = React.useState({ supported: false, available: false, provider: '', model: '' })
       const [decisionKeyStatus, setDecisionKeyStatus] = React.useState({})
+      const [durableLessons, setDurableLessons] = React.useState([])
       const [decisionKeyDraft, setDecisionKeyDraft] = React.useState('')
       const [decisionBusy, setDecisionBusy] = React.useState(false)
       const [decisionTestMsg, setDecisionTestMsg] = React.useState('')
@@ -2697,6 +2698,7 @@ window.__ModuleLoader__.load({
             setHostBgModel(res?.hostBgModel || '')
             if (res?.hostDecisionStatus) setHostDecisionStatus(res.hostDecisionStatus)
             if (res?.decisionKeyStatus) setDecisionKeyStatus(res.decisionKeyStatus)
+            setDurableLessons(Array.isArray(res?.durableLessons) ? res.durableLessons : [])
             setPluginVersion(res?.pluginVersion || '')
             setStorageInfo(res?.storage || null)
             if (modelRes) {
@@ -2818,6 +2820,26 @@ window.__ModuleLoader__.load({
           setStatusMsg(cnt > 0 ? `✓ 已清空本局自舉範例（共 ${cnt} 段）` : '✓ 本局目前沒有已採收的自舉範例')
         } catch (e) {
           setStatusMsg('清空失敗：' + String(e?.message || e).slice(0, 120))
+        } finally {
+          setSaving(false)
+        }
+      }
+
+      const handleClearLessons = async () => {
+        if (!gameId) return
+        setSaving(true)
+        setStatusMsg('')
+        try {
+          const res = await ui.callHost('dsh-tavern-autoproof/clear-lessons', { gameId })
+          if (res?.ok === false) {
+            setStatusMsg('清空教訓失敗：' + String(res.error || '寫入插件資料失敗'))
+            return
+          }
+          setDurableLessons([])
+          const cnt = Number(res?.clearedCount) || 0
+          setStatusMsg(cnt > 0 ? `✓ 已清空本卡長期教訓（共 ${cnt} 條）` : '✓ 本卡目前沒有累積長期教訓')
+        } catch (e) {
+          setStatusMsg('清空教訓失敗：' + String(e?.message || e).slice(0, 120))
         } finally {
           setSaving(false)
         }
@@ -4150,6 +4172,24 @@ window.__ModuleLoader__.load({
                     },
                   },
                   '清空自舉範例'
+                )
+              : null,
+            gameId && durableLessons.length > 0
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    disabled: saving,
+                    onClick: handleClearLessons,
+                    className: 'apf-btn',
+                    title: `目前單卡累積 ${durableLessons.length} 條長期教訓：${durableLessons.map((l) => l.text).join('；')}`,
+                    style: {
+                      border: '1px solid var(--ap-border)',
+                      background: 'transparent',
+                      color: 'var(--ap-muted)',
+                    },
+                  },
+                  `清空長期教訓(${durableLessons.length})`
                 )
               : null
           ),
@@ -5533,6 +5573,95 @@ window.__ModuleLoader__.load({
               )
             )
           : null,
+        Array.isArray(f?.evidenceFindings) && f.evidenceFindings.length > 0
+          ? h(
+              'details',
+              {
+                open: true,
+                style: {
+                  marginTop: '12px',
+                  borderRadius: 'var(--ap-radius-md)',
+                  background: 'var(--ap-warn-soft)',
+                  border: '1px solid var(--ap-warn-border)',
+                  overflow: 'hidden',
+                  fontSize: '12px',
+                },
+              },
+              h(
+                'summary',
+                {
+                  style: {
+                    cursor: 'pointer',
+                    padding: '8px 12px',
+                    color: 'var(--ap-warn)',
+                    fontWeight: 600,
+                  },
+                },
+                `證據鏈對照（共 ${f.evidenceFindings.length} 項：原文引句 vs 卡片規則）`
+              ),
+              h(
+                'div',
+                { style: { padding: '8px 12px', display: 'flex', flexDirection: 'column', gap: '6px' } },
+                ...f.evidenceFindings.map((ev, eIdx) =>
+                  h(
+                    'div',
+                    {
+                      key: `ev-${eIdx}`,
+                      style: {
+                        padding: '6px 8px',
+                        borderRadius: 'var(--ap-radius-sm)',
+                        background: 'var(--ap-panel-soft)',
+                        border: '1px solid var(--ap-border)',
+                        lineHeight: 1.5,
+                      },
+                    },
+                    h('div', { style: { color: 'var(--ap-bad)' } }, `引句：${ev.quote || '—'}`),
+                    h('div', { style: { color: 'var(--ap-good)' } }, `基準：${ev.expected || '—'}`)
+                  )
+                )
+              )
+            )
+          : null,
+        f?.gainStats
+          ? h(
+              'details',
+              {
+                style: {
+                  marginTop: '10px',
+                  borderRadius: 'var(--ap-radius-md)',
+                  background: 'var(--ap-panel-soft)',
+                  border: '1px solid var(--ap-border)',
+                  overflow: 'hidden',
+                  fontSize: '12px',
+                },
+              },
+              h(
+                'summary',
+                {
+                  style: {
+                    cursor: 'pointer',
+                    padding: '8px 12px',
+                    color: 'var(--ap-muted)',
+                    fontWeight: 600,
+                  },
+                },
+                `省流與防護戰績（累計估算省 ~${Number(f.gainStats.estTokensSaved) || 0} Token）`
+              ),
+              h(
+                'div',
+                { style: { padding: '8px 12px', lineHeight: 1.7, color: 'var(--ap-muted)' } },
+                h('div', null, `低訊號跳過 ${f.gainStats.skippedLowSignal || 0} · 連勝免審 ${f.gainStats.skippedCleanStreak || 0} · 軟放行 ${f.gainStats.skippedDecisionSoft || 0} · 路由短路 ${f.gainStats.shortCircuitedPreRoute || 0}`),
+                h('div', null, `單調退回 ${f.gainStats.monotonicRejected || 0} · 外觀鎖攔截 ${f.gainStats.traitDriftBlocked || 0} · 重災解耦 ${f.gainStats.decoupledPasses || 0} · 單段還原 ${f.gainStats.segmentReverts || 0}`),
+                Object.keys(f.gainStats.habitCounts || {}).length > 0
+                  ? h(
+                      'div',
+                      null,
+                      '高頻病灶 Top 3：' + Object.entries(f.gainStats.habitCounts).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, c]) => `${k}(${c})`).join('、')
+                    )
+                  : null
+              )
+            )
+          : null,
         Array.isArray(report.diffs) && report.diffs.length > 0
           ? h(
               'details',
@@ -5568,9 +5697,46 @@ window.__ModuleLoader__.load({
                     { key: `diff-${dIdx}-${d.index}`, className: 'apf-diff' },
                     h(
                       'div',
-                      { className: 'apf-diff-meta' },
-                      h('span', null, `第 ${Number(d.index) + 1} 行`),
-                      Array.isArray(d.reasons) && d.reasons.length ? h('b', null, d.reasons.join(' / ')) : null
+                      { className: 'apf-diff-meta', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' } },
+                      h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
+                        h('span', null, `第 ${Number(d.index) + 1} 行`),
+                        Array.isArray(d.reasons) && d.reasons.length ? h('b', null, d.reasons.join(' / ')) : null
+                      ),
+                      (report.canUndo && !report.reverted)
+                        ? h(
+                            'button',
+                            {
+                              type: 'button',
+                              disabled: undoBusy,
+                              className: 'apf-btn',
+                              style: {
+                                padding: '2px 8px',
+                                fontSize: '11px',
+                                border: '1px solid var(--ap-warn-border)',
+                                background: 'var(--ap-warn-soft)',
+                                color: 'var(--ap-warn)',
+                              },
+                              onClick: async () => {
+                                if (undoBusy) return
+                                setUndoBusy(true)
+                                setUndoError('')
+                                try {
+                                  const res = await ui.callHost('dsh-tavern-autoproof/revert-segment', { gameId, turn, diffIndex: dIdx })
+                                  if (res && res.ok && res.report) {
+                                    setReport({ ...res.report })
+                                  } else {
+                                    setUndoError((res && res.error) || '單段還原失敗')
+                                  }
+                                } catch (e) {
+                                  setUndoError(String((e && e.message) || e).slice(0, 140))
+                                } finally {
+                                  setUndoBusy(false)
+                                }
+                              },
+                            },
+                            '↩ 僅還原此段'
+                          )
+                        : null
                     ),
                     h(
                       'div',

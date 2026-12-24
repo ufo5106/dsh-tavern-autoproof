@@ -551,9 +551,17 @@ test('維度3.7：bestOfN smart_2 只對複雜段跑雙候補且統計準確', a
       } else {
         simpleBatchCalls += 1
         const nums = [...u.matchAll(/\[(\d+)\]/g)].map((m) => Number(m[1]))
+        const blocks = u.split(/(?=\[\d+\])/)
+        const pickSimpleRewrite = (n) => {
+          const blk = blocks.find((b) => b.startsWith(`[${n}]`)) || ''
+          if (blk.includes('街邊')) return '街邊的風不大，他站在原地看著前方等候回應。'
+          if (blk.includes('廊下')) return '廊下的燈微亮，她聽見動靜抬頭望向門口，沒再開口說話。'
+          if (blk.includes('屋裡')) return '屋裡的燈光還亮著，他站在門口平靜等候對方回應。'
+          return '街邊的風不大，他站在原地看著前方等候回應。'
+        }
         yield {
           type: 'text-delta',
-          text: nums.map((n) => `[${n}]\n窗外細雨斜斜落下，屋裡並未響起多餘聲響，氣氛始終安靜平穩。`).join('\n\n'),
+          text: nums.map((n) => `[${n}]\n${pickSimpleRewrite(n)}`).join('\n\n'),
         }
       }
     },

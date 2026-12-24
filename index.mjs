@@ -107,6 +107,7 @@ import {
   computeStyleStructuralEvidence,
   auditExtractedStyleResult,
   classifyAnchorScene,
+  classifyAnchorSceneDetail,
   deriveStyleDnaOverrides,
   scanLedgerMetaphors,
   extractConceptMotifs,
@@ -121,6 +122,13 @@ import {
   formatBytes,
   utf8ByteLength,
   prunePluginDataToBudget,
+  evaluateMonotonicImprovement,
+  detectClauseOverload,
+  detectAdjacentRestatement,
+  buildBaselinePhraseProfile,
+  discoverOverrepresentedPhrases,
+  extractCardImmutableTraits,
+  detectImmutableTraitDrift,
 } from './lib/local-rules.mjs'
 import {
   parseStyleCardTargets,
@@ -131,6 +139,7 @@ import {
   computeCrossTurnBurstCooldown,
   extractHabitMirrorSnippets,
   evaluateInterventionEfficacy,
+  computeDecayedRecurringHabits,
   harvestGoldenAnchor,
   isValidGoldenAnchorText,
   shouldBypassTier2ByCleanStreak,
@@ -138,6 +147,9 @@ import {
   computeActiveCastState,
   extractTurnNoveltyTokens,
   computePacingThermostat,
+  updateCardDurableLessons,
+  createEmptyGainStats,
+  recordGainEvent,
 } from './lib/multi-turn-thermostat.mjs'
 import {
   DECISION_PROVIDERS,
@@ -146,6 +158,7 @@ import {
   parseDecisionKeyInput,
   maskDecisionSecret,
   runDecisionJudge,
+  evaluateLocalPreRouteConfidence,
   judgePreGenRoute,
   judgePostTurnFlavor,
   judgeRewriteFidelity,
@@ -1017,6 +1030,8 @@ export function buildSegmentDiffs(beforeRaw, afterRaw, reasonsMap = null) {
       const reasons = reasonsMap instanceof Map ? (reasonsMap.get(i) || []) : []
       diffs.push({
         index: i,
+        afterStart: i,
+        afterEnd: i + 1,
         before: bLines[i],
         after: aLines[i],
         reasons: [...new Set(reasons)],
@@ -1091,8 +1106,11 @@ export function buildSegmentDiffs(beforeRaw, afterRaw, reasonsMap = null) {
       const aSpan = aMid.slice(prevA, ai)
       if (bSpan.length === 1 && aSpan.length > 1) {
         const segIdx = head + prevB
+        const aStart = head + prevA
         diffs.push({
           index: segIdx,
+          afterStart: aStart,
+          afterEnd: aStart + aSpan.length,
           before: bSpan[0],
           after: aSpan.join('\n'),
           reasons: collectReasons(segIdx, 1),
@@ -1105,8 +1123,12 @@ export function buildSegmentDiffs(beforeRaw, afterRaw, reasonsMap = null) {
           const after = k < aSpan.length ? aSpan[k] : ''
           if (before === after) continue
           const segIdx = head + prevB + (k < bSpan.length ? k : bSpan.length)
+          const aStart = head + prevA + (k < aSpan.length ? k : aSpan.length)
+          const aEnd = k < aSpan.length ? aStart + 1 : aStart
           diffs.push({
             index: segIdx,
+            afterStart: aStart,
+            afterEnd: aEnd,
             before,
             after,
             reasons: collectReasons(segIdx, 1),
@@ -1127,9 +1149,13 @@ export function buildSegmentDiffs(beforeRaw, afterRaw, reasonsMap = null) {
     const after = k < n ? aMid[k] : ''
     if (before === after) continue
     const segIdx = head + k
+    const aStart = head + k
+    const aEnd = k < n ? aStart + 1 : aStart
     const reasons = reasonsMap instanceof Map ? (reasonsMap.get(segIdx) || []) : []
     diffs.push({
       index: segIdx,
+      afterStart: aStart,
+      afterEnd: aEnd,
       before,
       after,
       reasons: [...new Set(reasons)],
@@ -1137,6 +1163,39 @@ export function buildSegmentDiffs(beforeRaw, afterRaw, reasonsMap = null) {
     if (diffs.length >= 24) break
   }
   return diffs
+}
+
+export function applySegmentRevert(liveText, diffItem) {
+  const src = String(liveText ?? '')
+  if (!diffItem || typeof diffItem !== 'object') {
+    return { ok: false, error: '無效的段落差異記錄' }
+  }
+  const before = String(diffItem.before ?? '')
+  const after = String(diffItem.after ?? '')
+  const lines = src.split('\n')
+
+  if (Number.isInteger(diffItem.afterStart) && Number.isInteger(diffItem.afterEnd)) {
+    const s = diffItem.afterStart
+    const e = diffItem.afterEnd
+    if (s >= 0 && e >= s && e <= lines.length) {
+      const sliceText = lines.slice(s, e).join('\n')
+      if (sliceText === after) {
+        const replacement = before === '' && e > s ? [] : before.split('\n')
+        const nextLines = [...lines.slice(0, s), ...replacement, ...lines.slice(e)]
+        return { ok: true, text: nextLines.join('\n') }
+      }
+    }
+  }
+
+  // Fallback: exact unique match inside liveText (safe when previous segment revert shifted line numbers)
+  if (after.length > 0) {
+    const firstIdx = src.indexOf(after)
+    if (firstIdx >= 0 && src.indexOf(after, firstIdx + 1) === -1) {
+      const patched = src.slice(0, firstIdx) + before + src.slice(firstIdx + after.length)
+      return { ok: true, text: patched }
+    }
+  }
+  return { ok: false, error: '無法精準定位該段落（可能已被手動修改或內容重複）' }
 }
 
 // ---- 按輪存檔 64 KB 預算裁剪與 Diff 去重 ----
@@ -1995,6 +2054,47 @@ export function buildVerbalizedSamplingBlock({
 }
 
 // 跨輪次生成前輕量文體提醒（穩態前綴 → 自適應範例 → 動態導航層，含分層總字數預算護欄）
+const FAST_RECURRING_KEYS = new Set(['ledger_metaphor'])
+const FAST_STRUCTURAL_FLAGS = new Set([
+  'dialogue_sandwich', 'dialogue_banter_loop', 'verb_triple_parallel',
+  'telegraph_short_paras', 'embodied_overload', 'cohesion_chain',
+  'iso_rhythm', 'chronicle_montage',
+])
+const HINT_HABIT_ALIAS = {
+  isomorphic_rhythm: 'iso_rhythm',
+  omitted_antithesis: 'paired_reversal',
+}
+
+function fitStyleCardNoCut(cardText = '', maxCardChars = 0) {
+  const txt = String(cardText || '').trim()
+  if (!txt || maxCardChars <= 0) return ''
+  if (txt.length <= maxCardChars) return txt
+  const lines = txt.split('\n')
+  const kept = []
+  let used = 0
+  for (const line of lines) {
+    const add = (kept.length ? 1 : 0) + line.length
+    if (used + add <= maxCardChars) {
+      kept.push(line)
+      used += add
+    } else if (kept.length > 0) {
+      // Stop on the first line that doesn't fit completely (preserve whole slots, never half-cut)
+      break
+    } else {
+      // Single oversized line: prefer sentence boundary >= 50% of budget
+      const floor = Math.floor(maxCardChars * 0.5)
+      const head = line.slice(0, maxCardChars)
+      let cutAt = -1
+      for (let i = head.length - 1; i >= floor; i--) {
+        if ('。！？；'.includes(head[i])) { cutAt = i + 1; break }
+      }
+      if (cutAt > 0) return line.slice(0, cutAt)
+      return line.slice(0, Math.max(1, maxCardChars - 1)) + '…'
+    }
+  }
+  return kept.join('\n')
+}
+
 export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'standard', extra = {}) {
   const {
     cooldownWords = [],
@@ -2019,105 +2119,142 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
     escalatedHabits = [],
     vsMirrorNotes = [],
     resolvedHabits = [],
+    durableLessons = [],
     behaviorHints = [],
     maxTotalChars = 3400,
     maxHints = 9,
     writerTier = 'flagship',
   } = extra
 
-  const resolvedSet = new Set(Array.isArray(resolvedHabits) ? resolvedHabits : [])
-  const activeRecurringKeys = (Array.isArray(recurringKeys) ? recurringKeys : []).filter((k) => !resolvedSet.has(k))
-  const activeStructFlags = (Array.isArray(structuralFlags) ? structuralFlags : []).filter((f) => !resolvedSet.has(f))
+  const normHabit = (k) => HINT_HABIT_ALIAS[k] || k
+  const resolvedSet = new Set(Array.isArray(resolvedHabits) ? resolvedHabits.map(normHabit) : [])
+  const escalatedSet = new Set(Array.isArray(escalatedHabits) ? escalatedHabits.map(normHabit) : [])
+  const activeRecurringKeys = (Array.isArray(recurringKeys) ? recurringKeys : []).filter((k) => !resolvedSet.has(normHabit(k)))
+  const activeStructFlags = (Array.isArray(structuralFlags) ? structuralFlags : []).filter((f) => !resolvedSet.has(normHabit(f)))
 
-  const hints = []
-  for (const dh of Array.isArray(driftHints) ? driftHints.slice(0, 2) : []) {
-    if (dh) hints.push(dh)
+  // Deterministic integer-scored hint candidate pool (no-cut greedy bin-packing)
+  const hintCandidates = []
+  let orderSeq = 0
+  const pushHint = (id, text, baseScore, receiptTag, receiptDetail = '', habitKey = '') => {
+    const clean = String(text || '').trim()
+    if (!clean) return
+    const bonus = (habitKey && escalatedSet.has(normHabit(habitKey))) ? 200 : 0
+    hintCandidates.push({
+      id,
+      text: clean,
+      score: baseScore + bonus,
+      isEscalated: bonus > 0 ? 1 : 0,
+      order: orderSeq++,
+      receiptTag,
+      receiptDetail,
+      habitKey,
+    })
   }
-  for (const mh of Array.isArray(mirrorHints) ? mirrorHints.slice(0, 2) : []) {
-    if (mh) hints.push(mh)
+
+  for (const [i, dh] of (Array.isArray(driftHints) ? driftHints.slice(0, 2) : []).entries()) {
+    pushHint(`drift_${i}`, dh, 550, 'EWMA 漂移回正', `${Math.min(2, driftHints.length)} 項`)
+  }
+  for (const [i, mh] of (Array.isArray(mirrorHints) ? mirrorHints.slice(0, 2) : []).entries()) {
+    pushHint(`mirror_${i}`, mh, 750, '原句自照鏡', `${Math.min(2, mirrorHints.length)} 項`)
+  }
+  for (const [i, dl] of (Array.isArray(durableLessons) ? durableLessons.slice(0, 3) : []).entries()) {
+    const txt = typeof dl === 'string' ? dl : dl?.text
+    if (txt) pushHint(`lesson_${i}`, `【單卡長期教訓】${txt}`, 820, '單卡長期教訓', `${Math.min(3, durableLessons.length)} 條`, dl?.key || '')
   }
 
   if (includeStyleHints && (activeRecurringKeys.length || mode !== 'conservative')) {
     if (activeRecurringKeys.includes('paired_reversal') || activeRecurringKeys.includes('omitted_antithesis')) {
-      hints.push('避免反覆使用「不是A，而是/是B」的否定揭示句式，多數場景事實請直接正面敘述。')
+      pushHint('paired_reversal', '避免反覆使用「不是A，而是/是B」的否定揭示句式，多數場景事實請直接正面敘述。', 850, '句式糾偏', 'paired_reversal', 'paired_reversal')
     }
     if (activeRecurringKeys.includes('action_inflation') || activeRecurringKeys.includes('soft_dialogue_stage')) {
-      hints.push('人物動作只在具劇情或人物關係意義時描寫，避免「做了A，A得如何」的頂真拆解，也不必每句對話都配低頭、抬頭等舞台動作。')
+      pushHint('action_inflation', '人物動作只在具劇情或人物關係意義時描寫，避免「做了A，A得如何」的頂真拆解，也不必每句對話都配低頭、抬頭等舞台動作。', 850, '句式糾偏', 'action_inflation', 'action_inflation')
     }
     if (activeRecurringKeys.includes('reduplication_cluster')) {
-      hints.push('控制「一X一X」疊詞量詞密度，避免同一段內連續堆疊三組以上相同節奏的量詞。')
+      pushHint('reduplication_cluster', '控制「一X一X」疊詞量詞密度，避免同一段內連續堆疊三組以上相同節奏的量詞。', 450, '句式糾偏', 'reduplication_cluster', 'reduplication_cluster')
     }
     if (activeRecurringKeys.includes('soft_suspense_escalation')) {
-      hints.push('注意敘事節奏呼吸，不必在每個小節結尾都套用「發現異常→人物反應→更大異常」的加碼公式，允許自然的人物交流與情緒緩衝。')
+      pushHint('soft_suspense_escalation', '注意敘事節奏呼吸，不必在每個小節結尾都套用「發現異常→人物反應→更大異常」的加碼公式，允許自然的人物交流與情緒緩衝。', 450, '句式糾偏', 'soft_suspense_escalation', 'soft_suspense_escalation')
     }
   }
   const ledgerHardBan = activeRecurringKeys.includes('ledger_metaphor') || (Array.isArray(motifCooldown) && motifCooldown.includes('ledger_motif'))
   if (ledgerHardBan) {
-    hints.push('【禁止帳本算帳母題】最近幾輪已多次把人情、關係或語氣寫成「算帳／拖帳／還帳／報帳／兩清／扯平／幾筆帳／人情帳／一筆也不算」；本輪請透過具體舉動、留白或尋常禮數表現人物的謹慎與分寸，禁止再用帳本、籌碼或買賣隱喻概括關係與台詞。')
+    pushHint('ledger_hard_ban', '【禁止帳本算帳母題】最近幾輪已多次把人情、關係或語氣寫成「算帳／拖帳／還帳／報帳／兩清／扯平／幾筆帳／人情帳／一筆也不算」；本輪請透過具體舉動、留白或尋常禮數表現人物的謹慎與分寸，禁止再用帳本、籌碼或買賣隱喻概括關係與台詞。', 950, '句式糾偏', 'ledger_metaphor', 'ledger_metaphor')
   } else if (ledgerEarlyBrake) {
-    hints.push('【算帳腔早剎車】上輪出現關係／對話帳本化表述，本輪禁止再寫「算帳／拖帳／還帳／兩清／扯平／記一筆／籌碼」類詞彙，改用具體舉動或日常口語。')
+    pushHint('ledger_early_brake', '【算帳腔早剎車】上輪出現關係／對話帳本化表述，本輪禁止再寫「算帳／拖帳／還帳／兩清／扯平／記一筆／籌碼」類詞彙，改用具體舉動或日常口語。', 850, '算帳腔早剎車', '單輪防連發', 'ledger_metaphor')
   }
   if (activeRecurringKeys.includes('vague_mystique_shell') || activeRecurringKeys.includes('detached_echo') || activeRecurringKeys.includes('character_aphorism')) {
-    hints.push('【避免高冷謎語與空指代】少用「某種說不清的東西」「比誰都快」等模糊空殼與空誇比較級，直接寫具體感官或實物；對白避開「V不出X，也不打算V」「向來先A，轉身才B」類格言對偶。')
+    const k = activeRecurringKeys.find((x) => x === 'vague_mystique_shell' || x === 'detached_echo' || x === 'character_aphorism') || 'vague_mystique_shell'
+    pushHint('vague_mystique_shell', '【避免高冷謎語與空指代】少用「某種說不清的東西」「比誰都快」等模糊空殼與空誇比較級，直接寫具體感官或實物；對白避開「V不出X，也不打算V」「向來先A，轉身才B」類格言對偶。', 850, '句式糾偏', k, k)
   }
   if (activeRecurringKeys.includes('strawman_self_defense')) {
-    hints.push('【避免旁白虛空立靶】少用「倒不是說…只是…」「並非出於…單純是…」「這聽起來或許荒唐，但…」等先替沒人提出的質疑找補的句式，直接寫人物動機或具體動作。')
+    pushHint('strawman_self_defense', '【避免旁白虛空立靶】少用「倒不是說…只是…」「並非出於…單純是…」「這聽起來或許荒唐，但…」等先替沒人提出的質疑找補的句式，直接寫人物動機或具體動作。', 850, '句式糾偏', 'strawman_self_defense', 'strawman_self_defense')
   }
   if (Array.isArray(cooldownWords) && cooldownWords.length > 0) {
-    hints.push(`【高頻動作／意象／短語冷卻】最近幾輪已重複出現「${cooldownWords.slice(0, 6).join('、')}」，本輪請改用其他具體感官或動作描寫，暫時避開上述詞彙。`)
+    pushHint('cooldown_words', `【高頻動作／意象／短語冷卻】最近幾輪已重複出現「${cooldownWords.slice(0, 6).join('、')}」，本輪請改用其他具體感官或動作描寫，暫時避開上述詞彙。`, 650, '詞組／骨架冷卻', cooldownWords.slice(0, 4).join('、'))
   }
   if (Array.isArray(activeStructFlags) && activeStructFlags.length > 0) {
     if (activeStructFlags.includes('tidy_ending')) {
-      hints.push('【敘事結構提醒】最近多輪均以「心理頓悟／說教總結」收尾；本輪結尾請嘗試直接停在具體動作、環境小質感或對話上，不強行總結。')
+      pushHint('tidy_ending', '【敘事結構提醒】最近多輪均以「心理頓悟／說教總結」收尾；本輪結尾請嘗試直接停在具體動作、環境小質感或對話上，不強行總結。', 450, '結構提醒', 'tidy_ending', 'tidy_ending')
     }
     if (activeStructFlags.includes('flat_pacing')) {
-      hints.push('【節奏變化提醒】最近多輪段長與句長偏均勻，請依場景張力錯落安排長短句與段落呼吸。')
+      pushHint('flat_pacing', '【節奏變化提醒】最近多輪段長與句長偏均勻，請依場景張力錯落安排長短句與段落呼吸。', 450, '結構提醒', 'flat_pacing', 'flat_pacing')
     }
     if (activeStructFlags.includes('telegraph_short_paras')) {
-      hints.push('【段落呼吸提醒】近期出現過多「一句一段」碎句電報體，請適度合併連貫動作與場景描寫成自然段落。')
+      pushHint('telegraph_short_paras', '【段落呼吸提醒】近期出現過多「一句一段」碎句電報體，請適度合併連貫動作與場景描寫成自然段落。', 650, '結構提醒', 'telegraph_short_paras', 'telegraph_short_paras')
     }
     if (activeStructFlags.includes('telling_heavy')) {
-      hints.push('【感官具象提醒】最近多輪情緒偏向直接心理說明，請多用具體觸覺、溫度、聲音或空間動作來代替抽象心理詞。')
+      pushHint('telling_heavy', '【感官具象提醒】最近多輪情緒偏向直接心理說明，請多用具體觸覺、溫度、聲音或空間動作來代替抽象心理詞。', 450, '結構提醒', 'telling_heavy', 'telling_heavy')
     }
     if (activeStructFlags.includes('dialogue_sandwich')) {
-      hints.push('【對話自然度提醒】近期出現多段「『台詞』＋插入動作＋『台詞』」三明治格式或「語氣很平，手卻…」反差模板；對話請直接自然接話，不需每句都配微動作。')
+      pushHint('dialogue_sandwich', '【對話自然度提醒】近期出現多段「『台詞』＋插入動作＋『台詞』」三明治格式或「語氣很平，手卻…」反差模板；對話請直接自然接話，不需每句都配微動作。', 650, '結構提醒', 'dialogue_sandwich', 'dialogue_sandwich')
     }
     if (activeStructFlags.includes('verb_triple_parallel')) {
-      hints.push('【句型去公式提醒】減少「動詞A，動詞B，動詞C」三連排比與對仗格言短句，改用更自然口語的節奏表達。')
+      pushHint('verb_triple_parallel', '【句型去公式提醒】減少「動詞A，動詞B，動詞C」三連排比與對仗格言短句，改用更自然口語的節奏表達。', 550, '結構提醒', 'verb_triple_parallel', 'verb_triple_parallel')
     }
     if (activeStructFlags.includes('embodied_overload')) {
-      hints.push('【破除生理套路（StoryScope）】不必每場情緒波動都靠心跳漏拍、冷汗、喉結滾動或氣味來「表演」，偶爾直接寫「她怕了」「他很不爽」或用單一乾脆動作更像真人小說。')
+      pushHint('embodied_overload', '【破除生理套路（StoryScope）】不必每場情緒波動都靠心跳漏拍、冷汗、喉結滾動或氣味來「表演」，偶爾直接寫「她怕了」「他很不爽」或用單一乾脆動作更像真人小說。', 550, '結構提醒', 'embodied_overload', 'embodied_overload')
     }
     if (activeStructFlags.includes('cohesion_chain')) {
-      hints.push('【分鏡呼吸提醒】最近段落幾乎每段開頭都在平滑承接（「於是／然而／他…」「這時…」），請適度直接硬切進下一畫面或由對白破題。')
+      pushHint('cohesion_chain', '【分鏡呼吸提醒】最近段落幾乎每段開頭都在平滑承接（「於是／然而／他…」「這時…」），請適度直接硬切進下一畫面或由對白破題。', 450, '結構提醒', 'cohesion_chain', 'cohesion_chain')
     }
     if (activeStructFlags.includes('iso_rhythm')) {
-      hints.push('【句拍變化提醒】避免連續兩三句採用一模一樣的字數與逗號切分結構，混用一口氣長句與乾脆短句。')
+      pushHint('iso_rhythm', '【句拍變化提醒】避免連續兩三句採用一模一樣的字數與逗號切分結構，混用一口氣長句與乾脆短句。', 550, '結構提醒', 'iso_rhythm', 'iso_rhythm')
     }
     if (activeStructFlags.includes('chronicle_montage')) {
-      hints.push('【避免史官流水帳快進】勿連續用短段上帝視角跳躍時間堆疊結果（如頻繁以「自那以後」「後來…整整數月」「轉眼過去」帶過大片經過）；需要過場時請只選一處具體小場景寫實，其餘一筆帶過並保留敘事質感。')
+      pushHint('chronicle_montage', '【避免史官流水帳快進】勿連續用短段上帝視角跳躍時間堆疊結果（如頻繁以「自那以後」「後來…整整數月」「轉眼過去」帶過大片經過）；需要過場時請只選一處具體小場景寫實，其餘一筆帶過並保留敘事質感。', 650, '結構提醒', 'chronicle_montage', 'chronicle_montage')
     }
     if (activeStructFlags.includes('dialogue_banter_loop')) {
-      hints.push('【禁止冷面互嗆／複讀反問／事後找補】近期反覆出現「剛剛我說的那句不算X、就只是Y」式事後撇清、「聽起來不像X」式抓字眼拆台、「『XX？』『……XX。』」式複讀反問一唱一和，或「……你現在講話像某某了」式吐槽退場；對話請直接推進當下情境，自然接話或留白，禁止一唱一和抖機靈。')
+      pushHint('dialogue_banter_loop', '【禁止冷面互嗆／複讀反問／事後找補】近期反覆出現「剛剛我說的那句不算X、就只是Y」式事後撇清、「聽起來不像X」式抓字眼拆台、「『XX？』『……XX。』」式複讀反問一唱一和，或「……你現在講話像某某了」式吐槽退場；對話請直接推進當下情境，自然接話或留白，禁止一唱一和抖機靈。', 950, '結構提醒', 'dialogue_banter_loop', 'dialogue_banter_loop')
+    }
+    if (activeStructFlags.includes('clause_overload')) {
+      pushHint('clause_overload', '【拆解長串分句解釋鏈】近期單句常以五段以上逗號／分號串起解釋，請拆成俐落短句。', 550, '結構提醒', 'clause_overload', 'clause_overload')
+    }
+    if (activeStructFlags.includes('adjacent_restatement')) {
+      pushHint('adjacent_restatement', '【避免相鄰同義複述】刪去「換句話說／也就是說」與重複前句意思的同義墊話，保留留白。', 550, '結構提醒', 'adjacent_restatement', 'adjacent_restatement')
     }
   }
   if (banterEarlyBrake && !activeStructFlags.includes('dialogue_banter_loop')) {
-    hints.push('【抖機靈反問早剎車】上輪出現複讀反問／抓字眼拆台／事後找補對白，本輪禁止再寫「『XX？』『……XX。』」「聽起來不像X」「不算X，就只是Y」類冷面互嗆，改用自然直白接話。')
+    pushHint('banter_early_brake', '【抖機靈反問早剎車】上輪出現複讀反問／抓字眼拆台／事後找補對白，本輪禁止再寫「『XX？』『……XX。』」「聽起來不像X」「不算X，就只是Y」類冷面互嗆，改用自然直白接話。', 850, '抖機靈反問早剎車', '單輪防連發', 'dialogue_banter_loop')
   }
   if (Array.isArray(behaviorHints) && behaviorHints.length > 0) {
-    for (const bh of behaviorHints) {
-      if (bh) hints.push(`【行為自適應平衡】${bh}`)
+    for (const [i, bh] of behaviorHints.entries()) {
+      if (bh) pushHint(`behavior_${i}`, `【行為自適應平衡】${bh}`, 450, '行為自適應平衡', String(bh).slice(0, 18))
     }
   }
   if (utteranceGateActive) {
-    hints.push('【知而不言邊界】心裡知道的設定 ≠ 嘴上要解釋的話。熟人或同陣營角色對話時，禁止在台詞裡複誦彼此早已知情的公開履歷、歷史沿革或世界觀百科，只說當下互動所需的口語。')
+    pushHint('utterance_gate', '【知而不言邊界】心裡知道的設定 ≠ 嘴上要解釋的話。熟人或同陣營角色對話時，禁止在台詞裡複誦彼此早已知情的公開履歷、歷史沿革或世界觀百科，只說當下互動所需的口語。', 850, '知而不言邊界', '防對白設定科普')
   }
   if (povLeakActive) {
-    hints.push('【視角與心理邊界（可觀察外顯）】僅透過「神情、視線、姿態、手勢、聲線、外觀」六種外部可觀察線索呈現他人情緒，禁止直接報幕非視角角色的內心獨白，也禁止憑空讀心看穿對方未說出口的念頭。')
+    pushHint('pov_leak', '【視角與心理邊界（可觀察外顯）】僅透過「神情、視線、姿態、手勢、聲線、外觀」六種外部可觀察線索呈現他人情緒，禁止直接報幕非視角角色的內心獨白，也禁止憑空讀心看穿對方未說出口的念頭。', 950, '視角與心理邊界', 'ADR-0083 六通道外顯')
   }
   if (pacingHint) {
-    hints.push(String(pacingHint).trim())
+    pushHint('pacing_hint', String(pacingHint).trim(), 550, pacingState === 'recovery' ? '張力緩衝波形' : '防停滯推進', pacingState)
   }
+
+  hintCandidates.sort((a, b) => (b.score - a.score) || (b.isEscalated - a.isEscalated) || (a.order - b.order))
+  const maxHintCount = Math.max(1, Number(maxHints) || 9)
+  const allRankedHints = hintCandidates
+
   let curVsBlock = verbalizedSampling
     ? buildVerbalizedSamplingBlock({
         recurringKeys: activeRecurringKeys,
@@ -2132,10 +2269,10 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
   let curCard = String(styleCardText || '').trim()
   let curAnchors = Array.isArray(sampleAnchors) ? sampleAnchors.map((x) => String(x || '').trim()).filter(Boolean) : []
   let curVoice = String(voiceBlock || '').trim()
-  let curHints = hints.slice(0, Math.max(1, Number(maxHints) || 9))
+  let curHintObjs = allRankedHints.slice(0, maxHintCount)
   const budget = (Number.isFinite(maxTotalChars) && maxTotalChars > 0) ? Math.floor(maxTotalChars) : 0
 
-  if (!curVsBlock && !curHints.length && !curCard && !curAnchors.length && !curVoice) {
+  if (!curVsBlock && !curHintObjs.length && !curCard && !curAnchors.length && !curVoice) {
     return {
       text: '',
       chars: 0,
@@ -2143,10 +2280,36 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
       truncated: false,
       droppedParts: [],
       injectedItems: [],
+      selectedHintIds: [],
+      droppedHintIds: [],
       verbalizedSamplingInjected: false,
       stablePrefixChars: 0,
       dynamicDeltaChars: 0,
     }
+  }
+
+  const formatHintsHeader = () => {
+    const conflictNote = curCard ? '- ※ 優先級仲裁：若下方提醒與上方【正面文風參考（Style Card）】衝突，一律以正面文風為準。\n' : ''
+    return `【敘事文體微調提醒（AutoProof）】\n${conflictNote}`
+  }
+
+  const packHintsForBudget = (candidates, capCount, maxBlockChars) => {
+    if (!candidates.length || capCount <= 0 || maxBlockChars <= 0) return []
+    const header = formatHintsHeader()
+    if (header.length >= maxBlockChars) return []
+    const picked = []
+    let used = header.length
+    for (const c of candidates) {
+      if (picked.length >= capCount) break
+      const line = `- ${c.text}`
+      const addLen = (picked.length ? 1 : 0) + line.length
+      if (used + addLen <= maxBlockChars) {
+        picked.push(c)
+        used += addLen
+      }
+      // Skip oversized hint whole and keep checking shorter candidates (No-Cut)
+    }
+    return picked
   }
 
   const buildLayers = () => {
@@ -2168,9 +2331,8 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
     if (curVsBlock) {
       dynamicParts.push(curVsBlock)
     }
-    if (curHints.length) {
-      const conflictNote = curCard ? '- ※ 優先級仲裁：若下方提醒與上方【正面文風參考（Style Card）】衝突，一律以正面文風為準。\n' : ''
-      dynamicParts.push(`【敘事文體微調提醒（AutoProof）】\n${conflictNote}${curHints.map(h => `- ${h}`).join('\n')}`)
+    if (curHintObjs.length) {
+      dynamicParts.push(`${formatHintsHeader()}${curHintObjs.map((h) => `- ${h.text}`).join('\n')}`)
     }
     const stableText = stableParts.join('\n\n')
     const dynamicText = dynamicParts.join('\n\n')
@@ -2180,6 +2342,14 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
       stablePrefixChars: stableText.length,
       dynamicDeltaChars: dynamicText.length,
     }
+  }
+
+  const measureWithoutHints = () => {
+    const prev = curHintObjs
+    curHintObjs = []
+    const len = buildLayers().text.length
+    curHintObjs = prev
+    return len
   }
 
   const droppedParts = []
@@ -2193,10 +2363,29 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
       layers = buildLayers()
       text = layers.text
     }
-    // 2. 裁減多餘動態提醒（保留前 2 項關鍵提醒）
-    while (curHints.length > 2 && text.length > budget) {
-      curHints = curHints.slice(0, -1)
-      if (!droppedParts.includes('部分習慣提醒')) droppedParts.push('部分習慣提醒')
+    // 2. 評分＋預算貪婪裝箱（No-Cut）：保留高分且裝得下的提醒，最多先保 2 條或直接收斂至剩餘預算
+    if (curHintObjs.length > 0 && text.length > budget) {
+      const baseLen = measureWithoutHints()
+      const sepLen = baseLen > 0 ? 2 : 0
+      const availForHints = Math.max(0, budget - baseLen - sepLen)
+      const prevCount = curHintObjs.length
+      if (availForHints > 0) {
+        const hasCriticalP0 = allRankedHints.length > 0 && allRankedHints[0].score >= 850
+        const packed = packHintsForBudget(allRankedHints, Math.min(maxHintCount, Math.max(2, prevCount)), availForHints)
+        const keepsCriticalP0 = !hasCriticalP0 || packed.some((h) => h.id === allRankedHints[0].id)
+        if (keepsCriticalP0 && packed.length >= Math.min(2, prevCount)) {
+          curHintObjs = packed
+          if (packed.length < prevCount && !droppedParts.includes('部分習慣提醒')) droppedParts.push('部分習慣提醒')
+        } else {
+          // Keep top 2 temporarily so steps 3 & 4 can trim non-protected voice lines / excess anchors before sacrificing a P0
+          const topTwo = allRankedHints.slice(0, Math.min(2, prevCount))
+          curHintObjs = (keepsCriticalP0 && packed.length > 0) ? packed : topTwo
+          if (curHintObjs.length < prevCount && !droppedParts.includes('部分習慣提醒')) droppedParts.push('部分習慣提醒')
+        }
+      } else {
+        curHintObjs = allRankedHints.slice(0, Math.min(2, prevCount))
+        if (curHintObjs.length < prevCount && !droppedParts.includes('部分習慣提醒')) droppedParts.push('部分習慣提醒')
+      }
       layers = buildLayers()
       text = layers.text
     }
@@ -2226,19 +2415,24 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
         if (text.length > budget && !droppedParts.includes('角色基因')) droppedParts.push('角色基因')
       }
     }
-    // 4. 仍超預算時（例如極小預算上限），先壓縮剩餘寫作範例與提醒，再保護在場角色核心行
+    // 4. 仍超預算時，先壓縮剩餘寫作範例
     while (curAnchors.length > 0 && text.length > budget) {
       curAnchors = curAnchors.slice(0, -1)
       if (!droppedParts.includes('寫作範例')) droppedParts.push('寫作範例')
       layers = buildLayers()
       text = layers.text
     }
-    while (curHints.length > 0 && text.length > budget) {
-      curHints = curHints.slice(0, -1)
+    // 5. 對提醒再做一次精準 No-Cut 裝箱（裝不下則整條跳過，直到 ≤ 預算或 0 條）
+    if (curHintObjs.length > 0 && text.length > budget) {
+      const baseLen = measureWithoutHints()
+      const sepLen = baseLen > 0 ? 2 : 0
+      const availForHints = Math.max(0, budget - baseLen - sepLen)
+      curHintObjs = packHintsForBudget(allRankedHints, maxHintCount, availForHints)
       if (!droppedParts.includes('部分習慣提醒')) droppedParts.push('部分習慣提醒')
       layers = buildLayers()
       text = layers.text
     }
+    // 6. 裁減剩餘角色基因
     if (curVoice && text.length > budget) {
       const vLines = curVoice.split('\n')
       while (vLines.length > 2 && text.length > budget) {
@@ -2254,22 +2448,29 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
       }
       if (!droppedParts.includes('角色基因')) droppedParts.push('角色基因')
     }
+    // 7. 裁減 Verbalized Sampling
     if (curVsBlock && text.length > budget) {
       curVsBlock = ''
       if (!droppedParts.includes('Verbalized Sampling')) droppedParts.push('Verbalized Sampling')
       layers = buildLayers()
       text = layers.text
     }
+    // 8. 最後縮減正面文風卡：整行 No-Cut 優先，避免半句腰斬
     if (curCard && text.length > budget) {
       const header = '【正面文風參考（Style Card）】\n'
-      const avail = Math.max(24, budget - header.length - 1)
-      curCard = curCard.slice(0, avail) + '…'
+      const avail = Math.max(24, budget - header.length)
+      curCard = fitStyleCardNoCut(curCard, avail)
       if (!droppedParts.includes('正面文風卡')) droppedParts.push('正面文風卡')
       layers = buildLayers()
       text = layers.text
     }
+  } else if (curHintObjs.length > 0) {
+    // Even without exceeding total budget, still report no dropped hints
+    layers = buildLayers()
+    text = layers.text
   }
 
+  // Build honest injectedItems strictly from surviving layers & curHintObjs
   const injectedItems = []
   if (curCard) injectedItems.push({ layer: 'stable', tag: '正面文風卡', detail: `${curCard.length} 字` })
   if (curVoice) {
@@ -2278,16 +2479,24 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
   }
   if (curAnchors.length) injectedItems.push({ layer: 'adaptive', tag: '寫作範例輪轉', detail: `${curAnchors.length} 段` })
   if (curVsBlock) injectedItems.push({ layer: 'dynamic', tag: 'Verbalized Sampling', detail: '思考期雙路取樣' })
-  if (Array.isArray(driftHints) && driftHints.length) injectedItems.push({ layer: 'dynamic', tag: 'EWMA 漂移回正', detail: `${driftHints.length} 項` })
-  if (Array.isArray(mirrorHints) && mirrorHints.length) injectedItems.push({ layer: 'dynamic', tag: '原句自照鏡', detail: `${mirrorHints.length} 項` })
-  if (Array.isArray(cooldownWords) && cooldownWords.length) injectedItems.push({ layer: 'dynamic', tag: '詞組／骨架冷卻', detail: cooldownWords.slice(0, 4).join('、') })
-  if (activeRecurringKeys.length) injectedItems.push({ layer: 'dynamic', tag: '句式糾偏', detail: activeRecurringKeys.join('、') })
-  else if (ledgerEarlyBrake && !ledgerHardBan) injectedItems.push({ layer: 'dynamic', tag: '算帳腔早剎車', detail: '單輪防連發' })
-  if (activeStructFlags.length) injectedItems.push({ layer: 'dynamic', tag: '結構提醒', detail: activeStructFlags.join('、') })
-  if (banterEarlyBrake && !activeStructFlags.includes('dialogue_banter_loop')) injectedItems.push({ layer: 'dynamic', tag: '抖機靈反問早剎車', detail: '單輪防連發' })
-  if (utteranceGateActive) injectedItems.push({ layer: 'dynamic', tag: '知而不言邊界', detail: '防對白設定科普' })
-  if (povLeakActive) injectedItems.push({ layer: 'dynamic', tag: '視角與心理邊界', detail: 'ADR-0083 六通道外顯' })
-  if (pacingHint) injectedItems.push({ layer: 'dynamic', tag: pacingState === 'recovery' ? '張力緩衝波形' : '防停滯推進', detail: pacingState })
+
+  const groupedDynamic = new Map()
+  for (const h of curHintObjs) {
+    if (!h.receiptTag) continue
+    if (!groupedDynamic.has(h.receiptTag)) groupedDynamic.set(h.receiptTag, [])
+    if (h.receiptDetail) groupedDynamic.get(h.receiptTag).push(h.receiptDetail)
+  }
+  for (const [tag, details] of groupedDynamic.entries()) {
+    const uniq = [...new Set(details)]
+    const detail = (tag === 'EWMA 漂移回正' || tag === '原句自照鏡')
+      ? `${details.length} 項`
+      : uniq.join('、')
+    injectedItems.push({ layer: 'dynamic', tag, detail })
+  }
+
+  const selectedIds = curHintObjs.map((h) => h.id)
+  const selectedSet = new Set(selectedIds)
+  const droppedHintIds = allRankedHints.filter((h) => !selectedSet.has(h.id)).map((h) => h.id)
 
   return {
     text,
@@ -2296,6 +2505,8 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
     truncated: droppedParts.length > 0,
     droppedParts,
     injectedItems: injectedItems.slice(0, 12),
+    selectedHintIds: selectedIds,
+    droppedHintIds,
     verbalizedSamplingInjected: Boolean(curVsBlock),
     writerTier: writerTier === 'flash' ? 'flash' : 'flagship',
     stablePrefixChars: layers.stablePrefixChars,
@@ -2385,6 +2596,8 @@ export function apply(ctx) {
   // 保留最近 6～10 輪的「候選類型」計數，不保存正文；用於辨識跨輪次的固定套路
   const styleHistory = new Map() // gameId -> Array<{ turn, keys }>
   const goldenAnchorsByGame = new Map() // gameId -> Array<{ turn, scene, text, concentration }>
+  const durableLessonsByCard = new Map() // cardKey -> Array<{ key, text, hits, cleanStreak, pending, updatedAt }>
+  const baselineLexiconByCard = new Map() // cardKey -> { totalHanzi, rates }
   const settingsByGame = new Map() // gameId -> granular settings override
   const settingsByCard = new Map() // cardKey -> granular settings override (survives new sessions / restarts)
   const hostBaselineByGame = new Map() // gameId -> host gameSettings snapshot at last plugin-panel save
@@ -2394,6 +2607,7 @@ export function apply(ctx) {
   const revertedTurns = new Set() // `${gameId}:${turn}` -> locked against automatic re-edit after undo
   const modelTracker = createModelLatencyTracker()
   const decisionSecrets = {} // provider -> { mode: 'stored'|'env', value?|envName? }
+  let gainStats = createEmptyGainStats()
   let globalSettings = null
   let globalHostBaseline = null
   let pluginDataReady = false
@@ -2491,6 +2705,23 @@ export function apply(ctx) {
               }
             }
           }
+          if (saved.durableLessonsByCard && typeof saved.durableLessonsByCard === 'object') {
+            for (const [ck, arr] of Object.entries(saved.durableLessonsByCard)) {
+              if (Array.isArray(arr) && !durableLessonsByCard.has(ck)) {
+                durableLessonsByCard.set(ck, arr)
+              }
+            }
+          }
+          if (saved.baselineLexiconByCard && typeof saved.baselineLexiconByCard === 'object') {
+            for (const [ck, prof] of Object.entries(saved.baselineLexiconByCard)) {
+              if (prof && typeof prof === 'object' && !baselineLexiconByCard.has(ck)) {
+                baselineLexiconByCard.set(ck, prof)
+              }
+            }
+          }
+          if (saved.gainStats && typeof saved.gainStats === 'object') {
+            gainStats = { ...createEmptyGainStats(), ...saved.gainStats }
+          }
         }
         pluginDataReady = true
         return true
@@ -2550,6 +2781,21 @@ export function apply(ctx) {
     if (Object.keys(perGolden).length > 0) {
       payload.goldenAnchorsByGame = perGolden
     }
+    if (durableLessonsByCard.size > 0) {
+      const dl = {}
+      for (const [ck, arr] of durableLessonsByCard.entries()) {
+        if (Array.isArray(arr) && arr.length) dl[ck] = arr
+      }
+      if (Object.keys(dl).length > 0) payload.durableLessonsByCard = dl
+    }
+    if (baselineLexiconByCard.size > 0) {
+      const bl = {}
+      for (const [ck, prof] of baselineLexiconByCard.entries()) {
+        if (prof && typeof prof === 'object' && prof.rates && Object.keys(prof.rates).length > 0) bl[ck] = prof
+      }
+      if (Object.keys(bl).length > 0) payload.baselineLexiconByCard = bl
+    }
+    payload.gainStats = { ...gainStats }
     if (Object.keys(decisionSecrets).length > 0) {
       payload.decisionSecrets = { ...decisionSecrets }
     }
@@ -2602,7 +2848,7 @@ export function apply(ctx) {
     }
   }
 
-  function persistStyleHistory({ throwOnError = false, activeGameId = '' } = {}) {
+  function persistStyleHistory({ throwOnError = false, activeGameId = '', activeCardKey = '' } = {}) {
     if (disposed) return Promise.resolve(false)
     if (typeof ctx.tavern.savePluginData !== 'function') return Promise.resolve(false)
     if (!pluginDataReady) {
@@ -2616,7 +2862,7 @@ export function apply(ctx) {
       const limit = await readPluginStorageLimit()
       if (disposed) return false
       const rawPayload = buildPluginDataPayload()
-      const pruned = prunePluginDataToBudget(rawPayload, limit.maxBytes, { activeGameId })
+      const pruned = prunePluginDataToBudget(rawPayload, limit.maxBytes, { activeGameId, activeCardKey })
       if (pruned.exceeded) {
         throw new Error(
           `插件設定總容量（${formatBytes(pruned.bytes)}）超過宿主上限（${formatBytes(limit.maxBytes)}），請精簡部分角色卡的寫作範例或白名單後再儲存`
@@ -2636,6 +2882,18 @@ export function apply(ctx) {
         goldenAnchorsByGame.clear()
         for (const [gid, arr] of Object.entries(pruned.data.goldenAnchorsByGame || {})) {
           if (Array.isArray(arr) && arr.length) goldenAnchorsByGame.set(gid, arr)
+        }
+      }
+      if (rawPayload.baselineLexiconByCard) {
+        baselineLexiconByCard.clear()
+        for (const [ck, prof] of Object.entries(pruned.data.baselineLexiconByCard || {})) {
+          if (prof && typeof prof === 'object') baselineLexiconByCard.set(ck, prof)
+        }
+      }
+      if (rawPayload.durableLessonsByCard) {
+        durableLessonsByCard.clear()
+        for (const [ck, arr] of Object.entries(pruned.data.durableLessonsByCard || {})) {
+          if (Array.isArray(arr) && arr.length) durableLessonsByCard.set(ck, arr)
         }
       }
       if (disposed) return false
@@ -3082,11 +3340,12 @@ export function apply(ctx) {
     }
     persistStyleHistory()
 
-    const recurringKeys = entry.keys.filter((key) => {
-      const need = (key === 'ledger_metaphor') ? 2 : 3
-      const sliceHist = (key === 'ledger_metaphor') ? history.slice(-4) : history
-      return sliceHist.filter(x => (x.keys || []).includes(key)).length >= need
+    const recurringRes = computeDecayedRecurringHabits(history, {
+      field: 'keys',
+      fastKeys: FAST_RECURRING_KEYS,
+      cleanCloseTurns: 2,
     })
+    const recurringKeys = recurringRes.active.filter((key) => entry.keys.includes(key))
     const skeletonCooldown = computeDecayedCooldown(history, { decay: 0.72, excludeTerms, limit: 5 })
     const burstCooldown = computeCrossTurnBurstCooldown(history, { excludeTerms, minTurns: 3, limit: 3 })
     const cooldownWords = [...new Set([...skeletonCooldown, ...burstCooldown])].slice(0, 6)
@@ -3097,11 +3356,11 @@ export function apply(ctx) {
   }
 
   function pickRecurringStructuralFlags(history = []) {
-    const allStruct = [...new Set(history.flatMap(x => x.structuralFlags || []))]
-    return allStruct.filter((f) => {
-      const need = (f === 'dialogue_sandwich' || f === 'dialogue_banter_loop' || f === 'verb_triple_parallel' || f === 'telegraph_short_paras' || f === 'embodied_overload' || f === 'cohesion_chain' || f === 'iso_rhythm' || f === 'chronicle_montage') ? 2 : 3
-      return history.filter(x => (x.structuralFlags || []).includes(f)).length >= need
-    })
+    return computeDecayedRecurringHabits(history, {
+      field: 'structuralFlags',
+      fastKeys: FAST_STRUCTURAL_FLAGS,
+      cleanCloseTurns: 2,
+    }).active
   }
 
   // 宿主 gameSettings title 上限 20 字、fields 1–20 項；完整分頁設定與 ? 說明請使用輸入列「校對設定」面板
@@ -3255,44 +3514,82 @@ export function apply(ctx) {
             && cfg.decisionPreRoute !== false
             && (anchorsPool || voiceProfiles.length >= 2)
           if (wantPreDecision) {
-            decisionRouteInfo = await judgePreGenRoute({
-              tavern: ctx.tavern,
-              gameId,
-              cfg,
-              secretRecord: getDecisionSecretForCfg(cfg),
+            const localPreConf = evaluateLocalPreRouteConfidence({
               input: inputTrim,
-              lastTurnText,
               voiceProfiles,
-              timeoutMs: Math.max(1000, Number(cfg.decisionTimeoutMs) || 2500),
+              anchorsPool,
             })
-            decisionRouteRecord = {
-              enabled: true,
-              attempted: true,
-              ok: Boolean(decisionRouteInfo?.ok),
-              source: decisionRouteInfo?.source || 'none',
-              provider: decisionRouteInfo?.provider || '',
-              model: decisionRouteInfo?.model || '',
-              sceneKind: decisionRouteInfo?.sceneKind || '',
-              focusChar: decisionRouteInfo?.focusChar || '',
-              ms: Number(decisionRouteInfo?.ms) || 0,
-              error: decisionRouteInfo?.ok ? '' : String(decisionRouteInfo?.error || ''),
-            }
-            emitLog({
-              evt: 'decision-pre',
-              gameId,
-              ok: decisionRouteRecord.ok,
-              source: decisionRouteRecord.source,
-              provider: decisionRouteRecord.provider,
-              model: decisionRouteRecord.model,
-              sceneKind: decisionRouteRecord.sceneKind,
-              focusChar: decisionRouteRecord.focusChar,
-              ms: decisionRouteRecord.ms,
-              error: decisionRouteRecord.error,
-            })
-            if (decisionRouteRecord.ok) {
+            if (localPreConf.canShortCircuit) {
+              decisionRouteRecord = {
+                enabled: true,
+                attempted: false,
+                skipped: true,
+                skipReason: localPreConf.reason,
+                ok: true,
+                source: 'local-shortcut',
+                provider: '',
+                model: '',
+                sceneKind: localPreConf.sceneKind || predictedSceneKind,
+                focusChar: localPreConf.focusChar,
+                ms: 0,
+                error: '',
+              }
+              emitLog({
+                evt: 'decision-pre',
+                gameId,
+                ok: true,
+                skipped: true,
+                skipReason: localPreConf.reason,
+                source: 'local-shortcut',
+                sceneKind: decisionRouteRecord.sceneKind,
+                focusChar: decisionRouteRecord.focusChar,
+                ms: 0,
+              })
+              recordGainEvent(gainStats, 'short_circuit_pre_route')
               if (decisionRouteRecord.sceneKind) predictedSceneKind = decisionRouteRecord.sceneKind
               if (decisionRouteRecord.focusChar && !activeCast.activeNames.includes(decisionRouteRecord.focusChar)) {
-                activeCast.activeNames.unshift(decisionRouteRecord.focusChar)
+                activeCast.activeNames.push(decisionRouteRecord.focusChar)
+              }
+            } else {
+              decisionRouteInfo = await judgePreGenRoute({
+                tavern: ctx.tavern,
+                gameId,
+                cfg,
+                secretRecord: getDecisionSecretForCfg(cfg),
+                input: inputTrim,
+                lastTurnText,
+                voiceProfiles,
+                timeoutMs: Math.max(1000, Number(cfg.decisionTimeoutMs) || 2500),
+              })
+              decisionRouteRecord = {
+                enabled: true,
+                attempted: true,
+                ok: Boolean(decisionRouteInfo?.ok),
+                source: decisionRouteInfo?.source || 'none',
+                provider: decisionRouteInfo?.provider || '',
+                model: decisionRouteInfo?.model || '',
+                sceneKind: decisionRouteInfo?.sceneKind || '',
+                focusChar: decisionRouteInfo?.focusChar || '',
+                ms: Number(decisionRouteInfo?.ms) || 0,
+                error: decisionRouteInfo?.ok ? '' : String(decisionRouteInfo?.error || ''),
+              }
+              emitLog({
+                evt: 'decision-pre',
+                gameId,
+                ok: decisionRouteRecord.ok,
+                source: decisionRouteRecord.source,
+                provider: decisionRouteRecord.provider,
+                model: decisionRouteRecord.model,
+                sceneKind: decisionRouteRecord.sceneKind,
+                focusChar: decisionRouteRecord.focusChar,
+                ms: decisionRouteRecord.ms,
+                error: decisionRouteRecord.error,
+              })
+              if (decisionRouteRecord.ok) {
+                if (decisionRouteRecord.sceneKind) predictedSceneKind = decisionRouteRecord.sceneKind
+                if (decisionRouteRecord.focusChar && !activeCast.activeNames.includes(decisionRouteRecord.focusChar)) {
+                  activeCast.activeNames.unshift(decisionRouteRecord.focusChar)
+                }
               }
             }
           }
@@ -3301,10 +3598,11 @@ export function apply(ctx) {
           const turnBudget = isFlashTier ? 1400 : 3400
           const anchorLimit = isFlashTier ? 2 : 3
           const rotated = anchorsPool
-            ? rotateSampleAnchors(anchorsPool, { offset: rotOffset, limit: anchorLimit, sceneHint: predictedSceneKind, driftVector: driftRes })
+            ? rotateSampleAnchors(anchorsPool, { offset: rotOffset, limit: anchorLimit, sceneHint: predictedSceneKind, driftVector: driftRes, contextText: inputTrim })
             : { selected: [], total: 0, matchedScene: '', matchedCount: 0, driftAligned: false, driftAlignedReason: '' }
           const voiceBlock = formatVoiceInjectionBlock(voiceProfiles, {
             presentOnly: true,
+            stableOrder: true,
             maxActive: isFlashTier ? 3 : 6,
             fallbackCoreCount: isFlashTier ? 1 : 2,
             includeSamples: true,
@@ -3327,7 +3625,13 @@ export function apply(ctx) {
             ? computePacingThermostat(history)
             : { state: 'balanced', avgNovelty: null, highTensionStreak: 0, stagnantTurns: 0, hint: '' }
 
-          if (history.length < 2 && !utteranceGateActive && !povLeakActive && !pacingRes.hint && !styleCardText && !rotated.selected.length && !voiceBlock && !effectiveRawVs && !driftRes.hints.length) {
+          const cardSpecForLessons = gameId ? await getCardSpec(gameId).catch(() => null) : null
+          const activeCardKeyHook = cardSpecForLessons?.cardKey || ''
+          const activeDurableLessons = activeCardKeyHook
+            ? (durableLessonsByCard.get(activeCardKeyHook) || []).filter((l) => l && !l.pending && l.text).slice(0, 3)
+            : []
+
+          if (history.length < 2 && !utteranceGateActive && !povLeakActive && !pacingRes.hint && !styleCardText && !rotated.selected.length && !voiceBlock && !effectiveRawVs && !driftRes.hints.length && !activeDurableLessons.length) {
             if (gameId) {
               lastGenHooks.set(gameId, {
                 styleCardApplied: false,
@@ -3385,29 +3689,29 @@ export function apply(ctx) {
           }
 
           const includeStyleHints = cfg.preHint !== false && history.length >= 2
-          const allKeys = [...new Set(history.flatMap(h => h.keys || []))]
           const recurring = includeStyleHints
-            ? allKeys.filter((k) => {
-                if (k === 'ledger_metaphor') {
-                  return history.slice(-4).filter(h => (h.keys || []).includes(k)).length >= 2
-                }
-                return history.length >= 3 && history.filter(h => (h.keys || []).includes(k)).length >= 3
-              })
+            ? computeDecayedRecurringHabits(history, {
+                field: 'keys',
+                fastKeys: FAST_RECURRING_KEYS,
+                cleanCloseTurns: 2,
+              }).active
             : []
 
           let cooldownWords = []
           let burstCooldown = []
           if (cfg.cooldownPool === 'inject' && history.length >= 2) {
-            const cardSpecHook = await getCardSpec(gameId).catch(() => null)
             const excludeHook = [...new Set([
-              ...collectExcludedCooldownTerms(cfg, cardSpecHook),
+              ...collectExcludedCooldownTerms(cfg, cardSpecForLessons),
               ...(groupCtx.allNamesAndAliases || []),
             ])]
             const skelCd = computeDecayedCooldown(history, { decay: 0.72, excludeTerms: excludeHook, limit: 5 })
             burstCooldown = history.length >= 3
               ? computeCrossTurnBurstCooldown(history, { excludeTerms: excludeHook, minTurns: 3, limit: 3 })
               : []
-            cooldownWords = [...new Set([...skelCd, ...burstCooldown])].slice(0, 6)
+            const relOverrep = history.length >= 3
+              ? discoverOverrepresentedPhrases(history, baselineLexiconByCard.get(activeCardKeyHook) || null, { excludeTerms: excludeHook, minRecentHits: 3, limit: 2 })
+              : []
+            cooldownWords = [...new Set([...skelCd, ...burstCooldown, ...relOverrep])].slice(0, 6)
           }
           const motifCooldown = (cfg.cooldownPool !== 'off' && history.length >= 1)
             ? computeMotifCooldown(history)
@@ -3456,6 +3760,7 @@ export function apply(ctx) {
             escalatedHabits: efficacy.escalatedHabits,
             vsMirrorNotes: efficacy.vsMirrorNotes,
             resolvedHabits: efficacy.resolvedHabits,
+            durableLessons: activeDurableLessons,
             behaviorHints: behaviorAdapt.hints,
             maxTotalChars: turnBudget,
             maxHints: isFlashTier ? 2 : 9,
@@ -3476,7 +3781,11 @@ export function apply(ctx) {
           } else if (vsSuppressedByFlash) {
             injectedItems.push({ layer: 'dynamic', tag: 'Verbalized Sampling（Flash 檔位已自動略過）', detail: '目前為 Flash 輕量檔位，自動停用思考期取樣以防草稿外洩；切換至「旗艦模型全功能」即可啟用' })
           }
-          if (decisionRouteRecord?.attempted) {
+          if (decisionRouteRecord?.skipped) {
+            const sceneTxt = SCENE_TAG_MAP[decisionRouteRecord.sceneKind] || decisionRouteRecord.sceneKind || '未指定'
+            const detail = `場景：${sceneTxt}${decisionRouteRecord.focusChar ? ` · 焦點角色：${decisionRouteRecord.focusChar}` : ''}（0ms · 跳過外部決策）`
+            injectedItems.push({ layer: 'dynamic', tag: '決策模型語意路由（本地高信心短路）', detail })
+          } else if (decisionRouteRecord?.attempted) {
             if (decisionRouteRecord.ok) {
               const srcTxt = decisionRouteRecord.source === 'host' ? '宿主復用' : '本插件自訂'
               const sceneTxt = SCENE_TAG_MAP[decisionRouteRecord.sceneKind] || decisionRouteRecord.sceneKind || '未指定'
@@ -3792,7 +4101,10 @@ export function apply(ctx) {
           health: rhythmAudit,
           antithesisCount: narrative.antithesisCount || 0,
           ledgerRecurringStreak,
+          guardShort: true,
         })
+        const clauseOverloadAudit = detectClauseOverload(scanVisible)
+        const restatementAudit = detectAdjacentRestatement(scanVisible)
 
         const turnBehavior = analyzeTurnBehavioralMetrics(visible, rhythmAudit, metrics)
         const turnStylometry = extractTurnStylometry(visible)
@@ -3806,6 +4118,8 @@ export function apply(ctx) {
         const combinedStructFlags = [...(narrativeFp.flags || [])]
         if (infoDumpAudit.count > 0) combinedStructFlags.push('info_dump_dialogue')
         if (povLeakAudit.count > 0) combinedStructFlags.push('pov_leak')
+        if (clauseOverloadAudit.triggered) combinedStructFlags.push('clause_overload')
+        if (restatementAudit.triggered) combinedStructFlags.push('adjacent_restatement')
         if (rhythmAudit.oneSentenceParas?.triggered && !styleDnaOverrides.exemptTelegraph) {
           combinedStructFlags.push('telegraph_short_paras')
         }
@@ -3887,6 +4201,27 @@ export function apply(ctx) {
           ? computeStyleDriftVector(historyAfterTurn, { styleCardText: extraStyleCard, isGroupChat: groupCtx.active })
           : driftBeforeTurn
         const efficacyAfterTurn = evaluateInterventionEfficacy(historyAfterTurn)
+        // 單卡跨會話長期教訓（Fibb Learn-from-Experience）
+        const activeCardKey = cardSpec?.cardKey || ''
+        if (activeCardKey) {
+          const prevLessons = durableLessonsByCard.get(activeCardKey) || []
+          const updLessons = updateCardDurableLessons(prevLessons, {
+            escalatedHabits: efficacyAfterTurn.escalatedHabits || [],
+            relapsedHabits: efficacyAfterTurn.relapsedHabits || [],
+            currentKeys: rawStyleKeys,
+            currentStructuralFlags: combinedStructFlags,
+            updatedAt: Date.now(),
+          })
+          if (updLessons.lessons.length) durableLessonsByCard.set(activeCardKey, updLessons.lessons)
+          else durableLessonsByCard.delete(activeCardKey)
+        }
+        const evidenceFindings = [
+          ...(Array.isArray(voiceAudit?.evidenceList) ? voiceAudit.evidenceList : []),
+          ...addressWarnings.flatMap((w) => (Array.isArray(w?.evidenceList) ? w.evidenceList : [])),
+        ]
+        if (rawStyleKeys.length || combinedStructFlags.length) {
+          recordGainEvent(gainStats, 'habits', { keys: [...rawStyleKeys, ...combinedStructFlags] })
+        }
         const activeCastAfter = computeActiveCastState(historyAfterTurn, voiceProfiles, { ttlTurns: 4 })
         if (groupCtx.active && groupCtx.presentNames.length > 0) {
           for (const nm of groupCtx.presentNames) {
@@ -4067,6 +4402,11 @@ export function apply(ctx) {
             cardEnglishNameCount: (cardSpec.englishNames || []).length,
             groupDmMode: groupCtx.active ? groupCtx.outputMode : 'off',
             groupDmSource: groupCtx.source || 'none',
+            tooShort: Boolean(concentration.tooShort),
+            clauseOverload: clauseOverloadAudit,
+            adjacentRestatement: restatementAudit,
+            evidenceFindings: evidenceFindings.slice(0, 12),
+            gainStats: { ...gainStats, habitCounts: { ...(gainStats.habitCounts || {}) } },
           },
           violations,
           limits,
@@ -4345,12 +4685,14 @@ export function apply(ctx) {
             report.tier2.skippedLowSignal += numbered.length
             numbered.length = 0
             report.tier2.skipReason = 'clean-streak-bypass'
+            recordGainEvent(gainStats, 'skipped_clean_streak')
           } else if (!force && tier2On && numbered.length > 0 && numbered.length <= 2 && decisionPostInfo?.ok && decisionPostInfo.allowSoftSkip) {
             report.tier2.decisionSoftSkipped = true
             report.tier2.skippedLowSignal += numbered.length
             numbered.length = 0
             report.tier2.skipReason = 'decision-soft-skip'
             ensureDecisionJudgeFeature().softSkip = true
+            recordGainEvent(gainStats, 'skipped_decision_soft')
           }
 
           report.tier2.segments = numbered.length
@@ -4364,6 +4706,9 @@ export function apply(ctx) {
             report.tier2.skipReason = !tier2On
               ? 'local-only'
               : (report.tier2.skippedLowSignal > 0 ? 'low-signal-filtered' : 'all-filtered')
+            if (report.tier2.skipReason === 'low-signal-filtered') {
+              recordGainEvent(gainStats, 'skipped_low_signal')
+            }
           }
 
           if (numbered.length > 0) {
@@ -4415,7 +4760,12 @@ export function apply(ctx) {
                 ...(groupCtx.allNamesAndAliases || []),
                 ...(cardSpec.properNouns || []).filter((w) => typeof w === 'string' && w.length >= 2 && w.length <= 4),
               ])].filter(Boolean)
-              const guardCtx = { englishPolicy, protectedEnglish, protectedSpeakers, whitelist: whitelistRules, cooldownWords }
+              const rawCardForTraits = gameId && typeof ctx.tavern.getCard === 'function'
+                ? await ctx.tavern.getCard({ gameId }).catch(() => null)
+                : null
+              const immutableTraits = extractCardImmutableTraits(rawCardForTraits)
+              const guardCtx = { englishPolicy, protectedEnglish, protectedSpeakers, whitelist: whitelistRules, cooldownWords, immutableTraits }
+              let decoupledUsedCount = 0
               const rewriteSystem = buildRewriteSystem(toScript, mergedStyleGuide, cfg.aestheticPrompt || 'deep', modelMeta.family, false, sysOpts)
               const rewriteSystemBatch = buildRewriteSystem(toScript, mergedStyleGuide, cfg.aestheticPrompt || 'deep', modelMeta.family, true, sysOpts)
               const injectedStockCounts = {}
@@ -4734,9 +5084,81 @@ export function apply(ctx) {
                     }
                     return null
                   }
-                  valid.sort((a, b) => b.score - a.score)
+                  valid.sort((a, b) => (b.score - a.score) || (a.text.length - b.text.length))
                   if (valid[0].idx > 0) report.tier2.bestOfNWins += 1
                   chosenText = valid[0].text
+                }
+
+                // GEPA 單調不退化門控 + 最多 1 次診斷式定向重修（借鑑 Fibb）
+                if (chosenText && chosenText !== origTrim) {
+                  const monoCtx = {
+                    ...guardCtx,
+                    targetSnippets,
+                    origCandidateKeys: Array.isArray(seg.findings) ? seg.findings : [],
+                    countKeysFn: (txt) => candidateKeys(txt, { englishPolicy, protectedEnglish }),
+                  }
+                  const mono = evaluateMonotonicImprovement(seg.content, chosenText, guardLevel, monoCtx)
+                  if (!mono.improved) {
+                    if (mono.reason && mono.reason.startsWith('immutable-trait-drift:')) {
+                      report.tier2.traitDriftBlocked = (report.tier2.traitDriftBlocked || 0) + 1
+                      recordGainEvent(gainStats, 'trait_drift_blocked')
+                      if (mono.evidence) report.features.evidenceFindings.push(mono.evidence)
+                    }
+                    let recovered = false
+                    try {
+                      report.tier2.diagnosticRetries = (report.tier2.diagnosticRetries || 0) + 1
+                      const diagPrompt = `${segPrompt}\n\n【診斷重修通知】你上一版輸出未能實質優於原文（原因：${mono.reason || '未消減核心病灶或篇幅膨脹/新增空泛詞'}）。請精簡冗詞、移除新增華麗空話，直接修復命中病灶並保持劇情與人物設定不變。`
+                      const diagOut = await callOnce(diagPrompt, 0.7, false, { isRetry: true })
+                      const diagText = cleanModelText(diagOut)
+                      const diagMono = evaluateMonotonicImprovement(seg.content, diagText, guardLevel, monoCtx)
+                      if (diagMono.improved) {
+                        chosenText = diagText
+                        recovered = true
+                      }
+                    } catch {
+                      // 診斷重修失敗則安全退回原文
+                    }
+                    if (!recovered) {
+                      report.tier2.monotonicRejected = (report.tier2.monotonicRejected || 0) + 1
+                      recordGainEvent(gainStats, 'monotonic_rejected')
+                      return null
+                    }
+                  }
+                }
+
+                // 重災段可選解耦二階段（借鑑 Recast：Pass 1 去 AI 句式 → Pass 2 聲線微調）
+                if (
+                  chosenText
+                  && cfg.decoupledHeavyPass !== 'off'
+                  && decoupledUsedCount < 2
+                  && Array.isArray(seg.findings) && seg.findings.length >= 2
+                  && voiceProfiles.length > 0
+                  && /[「『“"][^「」『』“”"]+[」』”"]/.test(chosenText)
+                ) {
+                  const vAuditSeg = checkVoiceConsistency(chosenText, voiceProfiles)
+                  if ((vAuditSeg.tabooHits || []).length > 0 || (vAuditSeg.ticsMissing || []).length > 0) {
+                    const segVoiceHint = formatTier2SpeakerVoiceHint(chosenText, voiceProfiles, { maxChars: 240 })
+                    if (segVoiceHint) {
+                      decoupledUsedCount += 1
+                      report.tier2.decoupledPasses = (report.tier2.decoupledPasses || 0) + 1
+                      recordGainEvent(gainStats, 'decoupled_pass')
+                      try {
+                        const p2Prompt = `${segVoiceHint}\n\n【第二階段：僅微調對白口吻】下方段落已完成句法去 AI 味，請嚴禁改動敘事結構、事實與外觀設定，僅將對白調整為更貼合角色聲線與禁用詞限制的口語：\n${chosenText}`
+                        const p2Out = await callOnce(p2Prompt, 0.65, false, { isRetry: true })
+                        const p2Text = cleanModelText(p2Out)
+                        const p2Check = validateTier2Rewrite(chosenText, p2Text, guardLevel, guardCtx)
+                        if (p2Check.ok) {
+                          const p1Score = scoreRewriteCandidate(seg.content, chosenText, guardLevel, { injectedStockCounts, ...guardCtx, _skipIdenticalPenalty: true }).score
+                          const p2Score = scoreRewriteCandidate(seg.content, p2Text, guardLevel, { injectedStockCounts, ...guardCtx, _skipIdenticalPenalty: true }).score
+                          if (p2Score >= p1Score - 1) {
+                            chosenText = p2Text
+                          }
+                        }
+                      } catch {
+                        // Pass 2 失敗安全保留 Pass 1
+                      }
+                    }
+                  }
                 }
 
                 // 防偷懶照抄：若確診的對白／複位／金句病灶片段仍全數原樣存在，追加一次明確糾偏重試
@@ -4915,11 +5337,38 @@ export function apply(ctx) {
                   if (isMidStream) {
                     const sc = validateTier2Rewrite(seg.content, cleaned, guardLevel, guardCtx)
                     if (!sc.ok) {
+                      if (String(sc.reason || '').startsWith('immutable-trait-drift:')) {
+                        report.tier2.traitDriftBlocked = (report.tier2.traitDriftBlocked || 0) + 1
+                        recordGainEvent(gainStats, 'trait_drift_blocked')
+                        if (sc.evidence) report.features.evidenceFindings.push(sc.evidence)
+                      }
                       report.tier2.fallbackSingles += 1
                       report.tier2.timing.earlyDispatches += 1
                       seg._fallbackHint = sc.reason ? `守門退回：${sc.reason}` : '批次輸出驗收未過'
                       scheduleTask(() => runSingleSegment(seg))
                       return
+                    }
+                    if (!isKeepRaw && cleaned !== origTrim) {
+                      const mono = evaluateMonotonicImprovement(seg.content, cleaned, guardLevel, {
+                        ...guardCtx,
+                        targetSnippets,
+                        origCandidateKeys: Array.isArray(seg.findings) ? seg.findings : [],
+                        countKeysFn: (txt) => candidateKeys(txt, { englishPolicy, protectedEnglish }),
+                      })
+                      if (!mono.improved) {
+                        report.tier2.monotonicRejected = (report.tier2.monotonicRejected || 0) + 1
+                        recordGainEvent(gainStats, 'monotonic_rejected')
+                        if (String(mono.reason || '').startsWith('immutable-trait-drift:')) {
+                          report.tier2.traitDriftBlocked = (report.tier2.traitDriftBlocked || 0) + 1
+                          recordGainEvent(gainStats, 'trait_drift_blocked')
+                          if (mono.evidence) report.features.evidenceFindings.push(mono.evidence)
+                        }
+                        report.tier2.fallbackSingles += 1
+                        report.tier2.timing.earlyDispatches += 1
+                        seg._fallbackHint = mono.reason ? `守門退回：${mono.reason}` : '單調品質檢核未優於原段'
+                        scheduleTask(() => runSingleSegment(seg))
+                        return
+                      }
                     }
                   }
 
@@ -5022,6 +5471,11 @@ export function apply(ctx) {
                       })
                     } else if (sc.reason) {
                       lastRejectReason = sc.reason
+                      if (String(sc.reason).startsWith('immutable-trait-drift:')) {
+                        report.tier2.traitDriftBlocked = (report.tier2.traitDriftBlocked || 0) + 1
+                        recordGainEvent(gainStats, 'trait_drift_blocked')
+                        if (sc.evidence) report.features.evidenceFindings.push(sc.evidence)
+                      }
                     }
                   }
                   if (!candidates.length) {
@@ -5030,6 +5484,25 @@ export function apply(ctx) {
                   }
                   candidates.sort((a, b) => b.score - a.score)
                   const topCand = candidates[0]
+                  if (!topCand.isKeepRaw && topCand.text !== seg.content.trim()) {
+                    const mono = evaluateMonotonicImprovement(seg.content, topCand.text, guardLevel, {
+                      ...guardCtx,
+                      targetSnippets: Array.isArray(seg._targetSnippets) ? seg._targetSnippets : [],
+                      origCandidateKeys: Array.isArray(seg.findings) ? seg.findings : [],
+                      countKeysFn: (txt) => candidateKeys(txt, { englishPolicy, protectedEnglish }),
+                    })
+                    if (!mono.improved) {
+                      report.tier2.monotonicRejected = (report.tier2.monotonicRejected || 0) + 1
+                      recordGainEvent(gainStats, 'monotonic_rejected')
+                      if (String(mono.reason || '').startsWith('immutable-trait-drift:')) {
+                        report.tier2.traitDriftBlocked = (report.tier2.traitDriftBlocked || 0) + 1
+                        recordGainEvent(gainStats, 'trait_drift_blocked')
+                        if (mono.evidence) report.features.evidenceFindings.push(mono.evidence)
+                      }
+                      finalizeBatchSegment(seg, '', { guardReason: mono.reason || 'monotonic-not-improved' })
+                      continue
+                    }
+                  }
                   const wantBatchFid = !topCand.isKeepRaw
                     && cfg.decisionMode !== 'off'
                     && cfg.decisionMode !== 'pre_only'
@@ -5961,6 +6434,8 @@ export function apply(ctx) {
     snap.reverted = true
     snap.writtenVersion = nextVer
     editsOf(gameId).set(turn, nextVer)
+    recordGainEvent(gainStats, 'full_revert')
+    persistStyleHistory({ activeGameId: gameId })
     if (rpt) {
       rpt.reverted = true
       rpt.canUndo = false
@@ -5997,6 +6472,135 @@ export function apply(ctx) {
     }
     emitLog({ evt: 'undo', gameId, turn, reverted: true })
     return { ok: true, report: rpt }
+  }))
+
+  // 單段精準撤銷 RPC（借鑑 AnswerDotAI/slopometer review_apply）
+  track(ctx.tavern.handle('dsh-tavern-autoproof/revert-segment', async ({ gameId, turn, diffIndex } = {}) => {
+    if (disposed) return { ok: false, error: '插件已卸載' }
+    if (!gameId || !turn) return { ok: false, error: '缺少 gameId 或 turn' }
+    if (!Number.isInteger(Number(diffIndex)) || Number(diffIndex) < 0) {
+      return { ok: false, error: '無效的 diffIndex' }
+    }
+    if (typeof ctx.tavern.getTurn !== 'function' || typeof ctx.tavern.editTurn !== 'function') {
+      return { ok: false, error: '宿主不支援還原寫回' }
+    }
+    const turnData = await ctx.tavern.getTurn({ gameId, turn }).catch(() => null)
+    if (disposed) return { ok: false, error: '插件已卸載' }
+    const liveVer = turnData?.textVersion ? String(turnData.textVersion) : ''
+    const liveRaw = String(turnData?.rawText ?? '')
+    if (!liveVer) return { ok: false, error: '無法取得目前文字版本' }
+
+    const key = `${gameId}:${turn}`
+    let snap = snapshots.get(key) || null
+    let rpt = reports.get(key) || null
+    if (snap && ((snap.turn != null && Number(snap.turn) !== Number(turn)) || (snap.writtenVersion && String(snap.writtenVersion) !== liveVer))) {
+      snap = null
+    }
+    if (rpt && ((rpt.turn != null && Number(rpt.turn) !== Number(turn)) || (rpt.textVersion && String(rpt.textVersion) !== liveVer))) {
+      rpt = null
+    }
+    if (!snap || !rpt) {
+      const saved = await readOwnTurnData(gameId, turn, liveVer)
+      if (saved) {
+        if (!snap && saved.snapshot) {
+          snap = saved.snapshot
+          setBoundedMap(snapshots, key, snap, MAX_SNAPSHOT_CACHE)
+        }
+        if (!rpt && saved.report) {
+          rpt = saved.report
+          setBoundedMap(reports, key, rpt, MAX_REPORT_CACHE)
+        }
+      }
+    }
+    if (!snap || !snap.originalRaw) {
+      return { ok: false, error: '找不到此輪原文快照' }
+    }
+    if (snap.reverted) {
+      return { ok: true, alreadyReverted: true, report: rpt }
+    }
+    if (typeof ctx.tavern.getTurnState === 'function') {
+      const state = await ctx.tavern.getTurnState({ gameId }).catch(() => null)
+      if (state && Number.isFinite(state.turn) && state.turn !== turn) {
+        return { ok: false, error: `僅最新一輪可單段還原（目前為第 ${state.turn} 輪）` }
+      }
+    }
+    const snapVer = String(snap.writtenVersion || '')
+    if (!snapVer || liveVer !== snapVer) {
+      return { ok: false, error: '正文已變更或快照版本不符，無法單段還原' }
+    }
+    const diffsList = Array.isArray(rpt?.diffs) ? rpt.diffs : (Array.isArray(snap?.diffs) ? snap.diffs : [])
+    const targetDiff = diffsList[Number(diffIndex)]
+    if (!targetDiff) {
+      return { ok: false, error: '找不到對應的段落差異記錄' }
+    }
+    const patched = applySegmentRevert(liveRaw, targetDiff)
+    if (!patched.ok) return { ok: false, error: patched.error }
+
+    const updated = await ctx.tavern.editTurn({
+      gameId,
+      turn,
+      textVersion: snapVer,
+      text: patched.text,
+      polish: false,
+    })
+    if (disposed) return { ok: false, error: '插件已卸載' }
+    const nextVer = updated?.textVersion || snapVer
+    const remainingDiffs = buildSegmentDiffs(snap.originalRaw, patched.text)
+    const allReverted = patched.text === snap.originalRaw || remainingDiffs.length === 0
+
+    snap.writtenVersion = nextVer
+    snap.diffs = remainingDiffs
+    editsOf(gameId).set(turn, nextVer)
+    recordGainEvent(gainStats, 'segment_revert')
+    if (allReverted) {
+      revertedTurns.add(key)
+      snap.reverted = true
+    }
+    if (rpt) {
+      rpt.diffs = remainingDiffs
+      rpt.textVersion = nextVer
+      rpt.partialReverts = (rpt.partialReverts || 0) + 1
+      if (allReverted) {
+        rpt.reverted = true
+        rpt.canUndo = false
+        rpt.note = '所有改動段落皆已還原原文（已鎖定，非手動「重新校對」不再自動改寫）'
+      } else {
+        rpt.note = `已單獨還原 1 段，剩餘 ${remainingDiffs.length} 段精修保留`
+      }
+      if (rpt.features) {
+        rpt.features.gainStats = { ...gainStats, habitCounts: { ...(gainStats.habitCounts || {}) } }
+      }
+    }
+    if (typeof ctx.tavern.saveTurnData === 'function') {
+      const maxTurnBytes = Number.isFinite(ctx._turnDataMaxBytes) && ctx._turnDataMaxBytes > 0
+        ? ctx._turnDataMaxBytes
+        : TURN_DATA_MAX_BYTES
+      const packed = buildTurnDataPayloadWithinBudget({
+        gameId, turn, textVersion: nextVer, report: rpt, snapshot: snap, timeline: null,
+      }, maxTurnBytes)
+      await ctx.tavern.saveTurnData({
+        gameId, turn, textVersion: nextVer,
+        data: packed.ok ? packed.data : packed.fallbackReportOnly,
+      }).catch(() => {})
+    }
+    persistStyleHistory({ activeGameId: gameId })
+    return { ok: true, report: rpt, remainingCount: remainingDiffs.length, allReverted }
+  }))
+
+  track(ctx.tavern.handle('dsh-tavern-autoproof/gain-stats', async () => {
+    await ensureStyleHistoryLoaded()
+    return { ok: true, gainStats: { ...gainStats, habitCounts: { ...(gainStats.habitCounts || {}) } } }
+  }))
+
+  track(ctx.tavern.handle('dsh-tavern-autoproof/clear-lessons', async ({ gameId } = {}) => {
+    await ensureStyleHistoryLoaded()
+    const cardSpec = gameId ? await getCardSpec(gameId).catch(() => null) : null
+    const cardKey = cardSpec?.cardKey || ''
+    if (!cardKey) return { ok: false, error: '找不到對應角色卡鍵值' }
+    const prev = durableLessonsByCard.get(cardKey) || []
+    durableLessonsByCard.delete(cardKey)
+    await persistStyleHistory({ activeGameId: gameId, activeCardKey: cardKey })
+    return { ok: true, clearedCount: prev.length }
   }))
 
   track(ctx.tavern.handle('dsh-tavern-autoproof/proof', async ({ gameId, turn } = {}) => {
@@ -6085,6 +6689,8 @@ export function apply(ctx) {
       hostBgModel: hostBg?.model ? `${hostBg.provider ? `${hostBg.provider}/` : ''}${hostBg.model}` : '',
       hostDecisionStatus: await readHostDecisionStatus(),
       decisionKeyStatus: buildDecisionKeyStatusMap(),
+      durableLessons: cardKey ? (durableLessonsByCard.get(cardKey) || []).filter((l) => l && !l.pending && l.text) : [],
+      gainStats: { ...gainStats, habitCounts: { ...(gainStats.habitCounts || {}) } },
       storage: await getStorageStatus(),
     }
   }))
@@ -6784,6 +7390,13 @@ export function apply(ctx) {
       }
       const finalAnchorsText = anchorsList.join('\n---\n')
       const sceneCoverage = countAnchorsByScene(finalAnchorsText)
+      if (cardSpec?.cardKey && raw.length >= 200) {
+        const baseProf = buildBaselinePhraseProfile(raw, { maxEntries: 48, excludeTerms: cardSpec.properNouns || [] })
+        if (Object.keys(baseProf.rates || {}).length > 0) {
+          baselineLexiconByCard.set(cardSpec.cardKey, baseProf)
+          persistStyleHistory({ activeGameId: gameId, activeCardKey: cardSpec.cardKey })
+        }
+      }
       const extractedParts = []
       if (wantStyleCard && cleanedStyleCard) extractedParts.push('styleCard')
       if (wantAnchors && anchorsList.length) extractedParts.push('anchors')
@@ -7014,6 +7627,7 @@ export const __test = Object.freeze({
   computeStyleStructuralEvidence,
   auditExtractedStyleResult,
   classifyAnchorScene,
+  classifyAnchorSceneDetail,
   deriveStyleDnaOverrides,
   scanLedgerMetaphors,
   extractConceptMotifs,
@@ -7036,6 +7650,7 @@ export const __test = Object.freeze({
   computeCrossTurnBurstCooldown,
   extractHabitMirrorSnippets,
   evaluateInterventionEfficacy,
+  computeDecayedRecurringHabits,
   findTrueDialogueSandwiches,
   harvestGoldenAnchor,
   isValidGoldenAnchorText,
@@ -7057,4 +7672,16 @@ export const __test = Object.freeze({
   resolveDecisionEndpoint,
   parseDecisionKeyInput,
   maskDecisionSecret,
+  evaluateLocalPreRouteConfidence,
+  applySegmentRevert,
+  evaluateMonotonicImprovement,
+  detectClauseOverload,
+  detectAdjacentRestatement,
+  buildBaselinePhraseProfile,
+  discoverOverrepresentedPhrases,
+  extractCardImmutableTraits,
+  detectImmutableTraitDrift,
+  updateCardDurableLessons,
+  createEmptyGainStats,
+  recordGainEvent,
 })
