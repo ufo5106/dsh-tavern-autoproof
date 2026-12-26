@@ -4,12 +4,12 @@
 
 # 澄文 · AutoProof — 敘事精修與去 AI 味引擎
 
-> **LucidProse · AutoProof (`v1.53.0`)** —— 專為 [DSH Tavern](https://github.com/flizzywine/dsh-tavern) 打造的中文互動小說／長篇角色扮演 **深度文風保鮮、純本地免費清理、雙軌決策路由、並行精修與可回溯校對插件**。
+> **LucidProse · AutoProof (`v1.54.1`)** —— 專為 [DSH Tavern](https://github.com/flizzywine/dsh-tavern) 打造的中文互動小說／長篇角色扮演 **深度文風保鮮、純本地免費清理、雙軌決策路由、並行精修與可回溯校對插件**。
 
-[![Version](https://img.shields.io/badge/version-v1.53.0-10b981)](#安裝與快速上手)
+[![Version](https://img.shields.io/badge/version-v1.54.1-10b981)](#安裝與快速上手)
 [![Platform](https://img.shields.io/badge/host-DSH%20Tavern-38bdf8)](#安裝與快速上手)
 [![Zero Deps](https://img.shields.io/badge/dependencies-zero-6ee7b7)](#本地開發技術文件與致謝)
-[![Tests](https://img.shields.io/badge/tests-94%20passed-10b981)](#本地開發技術文件與致謝)
+[![Tests](https://img.shields.io/badge/tests-108%20passed-10b981)](#本地開發技術文件與致謝)
 
 > **語言切換**：繁體中文（當前） ｜ [**简体中文**](README.zh-CN.md)
 
@@ -21,7 +21,7 @@
 
 **澄文 · AutoProof** 遵守四個原則：**最小干預、留住角色靈魂、本地免費優先、改後隨時可退**。在不改動劇情因果與人物關係的前提下，把文字拉回乾淨、自然、有呼吸感的人類敘事。
 
-> **老用戶零痛升級**：更新至 **v1.53.0** 後，原本設定好的**正面文風卡、寫作範例、多角色語氣設定、專名鎖、白名單與歷史校對紀錄**都會完整保留，直接重載或重啟酒館即可使用。
+> **老用戶零痛升級**：更新至 **v1.54.1** 後，原本設定好的**正面文風卡、寫作範例、多角色語氣設定、專名鎖、白名單與歷史校對紀錄**都會完整保留，直接重載或重啟酒館即可使用。
 
 ---
 
@@ -29,10 +29,10 @@
 
 ```mermaid
 flowchart LR
-  S1["1. 生成前穩住文風<br/>Flash 1,400 字／旗艦 3,400 字雙檔位自選<br/>8 場景範例輪轉 · 核心角色基因 · 可選決策路由"] --> GEN["主模型寫出正文"]
+  S1["1. 生成前穩住文風<br/>Flash 正向微對照 1,400 字／旗艦 3,400 字<br/>8 場景範例輪轉 · 雙語境 0ms 本地路由"] --> GEN["主模型寫出正文"]
   GEN --> S2["2. 純本地免費初清（0 Token）<br/>簡繁與引號 · 專名鎖與白名單<br/>工具／思考殘片 · AI 濃度分析"]
-  S2 --> S3["3. 智慧門控 ＋ 並行線上精修<br/>潔淨連勝免審 · 可選決策模型門控／軟放行<br/>獨立便宜校對模型分批 · 露骨段安全留本地"]
-  S3 --> S4["4. 多重防改壞 ＋ 視覺報告還原<br/>數字／極性／歸屬／改後新病灶閘門<br/>可選大改段語意保真裁判 · LCS 對比一鍵還原"]
+  S2 --> S3["3. 智慧門控 ＋ 句級微創並行精修<br/>潔淨段自動免審 · 依難度分級分配思考力度<br/>長段只修病灶句、好句原封不動 · 露骨段安全留本地"]
+  S3 --> S4["4. 防改壞防寫平 ＋ 視覺報告還原<br/>保住具象文采不被洗成白開水 · 台灣標準正體收尾<br/>大改段語意保真複核 · 整輪或單段一鍵還原"]
 ```
 
 ---
@@ -61,6 +61,8 @@ flowchart LR
 - 以 EWMA 追蹤多輪句長、對白比例與節奏漂移；頑固套路自動附上上輪原句切片「自照鏡」升級提醒，已收斂的習慣立即撤除，不浪費額度也不疲勞轟炸。
 - 內建泛化結構引擎：雙向關係算帳腔偵測（豁免真實帳房買賣）、冷面抖機靈互嗆與反問乒乓偵測、6 輪滑窗跨輪口癖／2 字旁白套詞冷卻、第三人稱視角「防讀心」提醒、防拖戲張力波形提醒，以及旁白「虛空立靶／預先自我辯解」偵測。
 - **改後新病灶回退閘門**（借鑒 Humanizer）：改寫版若反而新長出算帳腔、戲劇化金句收尾或冷卻詞，直接扣分或退回原段；同時嚴格保留真實對舉與自然口語猶豫，不誤傷作者筆法。
+- **中文翻譯腔與網文八股專治＋防「改平寫乾」**：涵蓋「不像……更像……」「不僅……更……」「一步、兩步、三步」「心率飆升」「被……所籠罩」等常見中文 AI 腔與標點雜質，同時內建文采保真護欄——如果改寫版把原本有畫面感的修辭洗成了平淡白開水，系統會直接擋回保留原文。
+- **更懂劇情的精準冷卻＋給 Flash 模型的「示範式引導」**：冷卻機制只盯真正的動作與修辭口癖（如反覆「指尖」「輕輕」），不再誤把角色名、車內／通道／設備等正常劇情名詞送進冷卻；針對 Flash 級輕量模型，把抽象禁令改寫成直觀的「❌ 換成 ✅」正向微對照，讓模型從源頭就少寫套話。
 
 ### 4. 琉璃光學顯微艙 Prism UI ＋ 行動端完整適配
 - 全新三視圖 **Prism 顯微艙** 介面，右上角支援**繁體／簡體即時切換**與**亮／暗色主題切換**（預設跟隨酒館主題），樣式完全隔離（`.apf-*`）不與宿主或外觀包衝突。
@@ -72,9 +74,9 @@ flowchart LR
 - **全域預設**與**單卡專屬文風資產**嚴格隔離；儲存「設為全域預設」時不會把當前角色的文風卡、範例與口癖外洩到其他卡片。
 
 ### 6. 省流並行線上精修 ＋ 一鍵反悔還原
-- 文本本身乾淨時自動免送線上模型（0 花費）；開啟線上精修後，可指定獨立便宜的專用校對模型與推理強度（低／中／高），長文自動切批並行處理。
-- 敏感／露骨段落預設留守本地做基礎微修（亦可切換工具調用通道降低拒答）。
-- 每次修改皆保護數字年份、肯定／否定極性、說話人歸屬與篇幅下限；不滿意隨時點 **`↩ 一鍵還原原文`** 並鎖定該輪不被自動覆蓋。
+- **句級微創精修＋按難度自動分級思考力度**：長段裡只有一兩句怪腔調時，只把病灶句單獨切出來精修再原位接回，鄰句一字不動；同時依段落難度自動分配思考力度，避免輕微潤飾卡在冗長思考裡。
+- **潔淨輪次自動免審＋敏感段安全留本地**：文本本身夠乾淨時自動免送線上模型（0 花費）；開啟線上精修後，可指定獨立便宜的專用校對模型並分批並行處理；敏感／露骨段落預設留守本地做基礎微修（亦可切換工具調用通道降低拒答）。
+- **台灣標準正體字表收尾＋整輪／單段精準還原**：寫回前自動修正港標與異體字誤轉（不再把「栗色／人群／山峰」誤改，並按語境準確區分「戰慄」）；每次修改皆保護數字年份、肯定／否定極性、說話人歸屬與篇幅下限，不滿意隨時整輪 **`↩ 一鍵還原原文`** 或在單段差異旁精準撤銷。
 
 ---
 
@@ -137,12 +139,13 @@ https://github.com/ufo5106/dsh-tavern-autoproof
 
 ## 本地開發、技術文件與致謝
 
-在插件根目錄可執行語法檢查、**76 項自動化測試**與速度基準測試（零外部 npm 依賴）：
+在插件根目錄可執行語法檢查、**108 項自動化測試**、語料消融評測與延遲基準測試（零外部 npm 依賴）：
 
 ```bash
 npm test
+npm run eval
 node tests/tier2-bench.mjs
 ```
 
 - 完整架構原理、模組職責、演算法細節、設定鍵值對照與診斷指令（供開發者與 AI 助手查閱），請見 **[AGENTS.md](./AGENTS.md)**；完整版本演進紀錄請見 **[CHANGELOG.md](./CHANGELOG.md)**。
-- **致謝與參考**：本插件在設計演進過程中借鑑了 [DSH Tavern](https://github.com/flizzywine/dsh-tavern)、[humanizer](https://github.com/blader/humanizer)、[lieflat-less-ai-tone](https://github.com/larashero3-dotcom/lieflat-less-ai-tone)、[writing-dna-skill](https://github.com/larashero3-dotcom/writing-dna-skill)、[dsh-novel-forge](https://github.com/huangziyuan-general/dsh-novel-forge)、[novel-skills](https://github.com/aeopress/novel-skills)、[deai](https://github.com/wei125775-lab/deai)、[plainspoken-writing](https://github.com/taxueseek/plainspoken-writing)、[sepia](https://github.com/Nanako0129/sepia)、[dsh-tavern-STcontext](https://github.com/koabop/dsh-tavern-STcontext)、[dsh-tavern-tool-trace-cleaner](https://github.com/bigmalove/dsh-tavern-tool-trace-cleaner)、[slop-forensics](https://github.com/sam-paech/slop-forensics)、[sillytavern-SloppySeconds](https://github.com/pixelnull/sillytavern-SloppySeconds)、[SillyTavern-Repetition-Inspector](https://github.com/bbonvi/SillyTavern-Repetition-Inspector)、[llm-stylometry](https://github.com/ContextLab/llm-stylometry) 與 [Perspectra](https://github.com/YouLan5418/Perspectra) 等開源專案及相關學術研究。
+- **致謝與參考**：本插件在設計演進過程中借鑑了 [DSH Tavern](https://github.com/flizzywine/dsh-tavern)、[humanizer](https://github.com/blader/humanizer)、[Humanizer-zh](https://github.com/op7418/Humanizer-zh)、[Humanizer-zh-TW](https://github.com/kevintsai1202/Humanizer-zh-TW)、[humanizer.TW](https://github.com/yelban/humanizer.TW)、[speak-human-tw](https://github.com/Raymondhou0917/speak-human-tw)、[Aider](https://github.com/Aider-AI/aider)、[lieflat-less-ai-tone](https://github.com/larashero3-dotcom/lieflat-less-ai-tone)、[writing-dna-skill](https://github.com/larashero3-dotcom/writing-dna-skill)、[dsh-novel-forge](https://github.com/huangziyuan-general/dsh-novel-forge)、[novel-skills](https://github.com/aeopress/novel-skills)、[deai](https://github.com/wei125775-lab/deai)、[plainspoken-writing](https://github.com/taxueseek/plainspoken-writing)、[sepia](https://github.com/Nanako0129/sepia)、[dsh-tavern-STcontext](https://github.com/koabop/dsh-tavern-STcontext)、[dsh-tavern-tool-trace-cleaner](https://github.com/bigmalove/dsh-tavern-tool-trace-cleaner)、[slop-forensics](https://github.com/sam-paech/slop-forensics)、[sillytavern-SloppySeconds](https://github.com/pixelnull/sillytavern-SloppySeconds)、[SillyTavern-Repetition-Inspector](https://github.com/bbonvi/SillyTavern-Repetition-Inspector)、[llm-stylometry](https://github.com/ContextLab/llm-stylometry) 與 [Perspectra](https://github.com/YouLan5418/Perspectra) 等開源專案及相關學術研究。

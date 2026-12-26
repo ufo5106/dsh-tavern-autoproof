@@ -1198,6 +1198,7 @@ window.__ModuleLoader__.load({
           protectDialogue: 'smart', hallucinationGuard: 'strict', modelFamilyAdapt: 'behavioral',
           aestheticPrompt: 'deep', preHint: true, targetedFeedback: true,
           contrastiveExemplars: true, bestOfN: '1', tier2BatchMode: 'batch',
+          tier2EditStrategy: 'auto', tier2ReasoningPolicy: 'auto_tiered',
           cooldownPool: 'inject', narrativeSteering: 'inject', entityLockMode: 'auto_and_custom',
           utteranceGate: 'adaptive', povLeakGuard: 'adaptive', stagnationNudge: 'adaptive',
           styleCardEnabled: true, sampleAnchorsEnabled: true, verbalizedSampling: false,
@@ -1215,6 +1216,7 @@ window.__ModuleLoader__.load({
           protectDialogue: 'smart', hallucinationGuard: 'strict', modelFamilyAdapt: 'behavioral',
           aestheticPrompt: 'deep', preHint: true, targetedFeedback: true,
           contrastiveExemplars: true, bestOfN: '1', tier2BatchMode: 'batch',
+          tier2EditStrategy: 'auto', tier2ReasoningPolicy: 'auto_tiered',
           cooldownPool: 'inject', narrativeSteering: 'inject', entityLockMode: 'auto_and_custom',
           utteranceGate: 'adaptive', povLeakGuard: 'adaptive', stagnationNudge: 'adaptive',
         },
@@ -1231,7 +1233,7 @@ window.__ModuleLoader__.load({
           preCleanFillers: true, metaLeakGuard: 'clean', protectDialogue: 'smart',
           hallucinationGuard: 'strict', modelFamilyAdapt: 'behavioral', aestheticPrompt: 'deep',
           preHint: true, targetedFeedback: true, contrastiveExemplars: true,
-          bestOfN: 'smart_2', tier2BatchMode: 'batch', cooldownPool: 'inject',
+          bestOfN: 'smart_2', tier2BatchMode: 'batch', tier2EditStrategy: 'auto', tier2ReasoningPolicy: 'auto_tiered', cooldownPool: 'inject',
           narrativeSteering: 'inject', entityLockMode: 'auto_and_custom', utteranceGate: 'adaptive',
           povLeakGuard: 'adaptive', stagnationNudge: 'adaptive',
           styleCardEnabled: true, sampleAnchorsEnabled: true, verbalizedSampling: true,
@@ -5033,6 +5035,9 @@ window.__ModuleLoader__.load({
           report.tier2.dedupReverted ? `跨段去重退回 ${report.tier2.dedupReverted} 段` : '',
           report.tier2.deletionGuardTripped ? '已觸發刪減比例護欄' : '',
           (report.tier2.batchCalls || 0) > 0 ? `批次合併 ${report.tier2.batchCalls} 次` : '',
+          (report.tier2.sentenceWindowSegs || 0) > 0 ? `句級切片 ${report.tier2.sentenceWindowSegs} 段` : '',
+          (report.tier2.fullParagraphSegs || 0) > 0 ? `整段重組 ${report.tier2.fullParagraphSegs} 段` : '',
+          (report.tier2.flatteningBlocked || 0) > 0 ? `防文采退化攔截 ${report.tier2.flatteningBlocked} 次` : '',
           (report.tier2.fallbackSingles || 0) > 0 ? `單段兜底 ${report.tier2.fallbackSingles} 段` : '',
           (report.tier2.skippedLowSignal || 0) > 0 ? `略過低訊號 ${report.tier2.skippedLowSignal} 段` : '',
         ].filter(Boolean).join('、')
@@ -5182,6 +5187,9 @@ window.__ModuleLoader__.load({
           : `第 ${turn} 輪校對完成 · ${report.writeOk ? '已寫回正文' : '保留原文'}`
         const pills = []
         if ((report.tier2?.batchCalls || 0) > 0) pills.push(`${report.tier2.batchCalls} 批合併`)
+        if ((report.tier2?.sentenceWindowSegs || 0) > 0) pills.push(`句級切片 ${report.tier2.sentenceWindowSegs} 段`)
+        if ((report.tier2?.fullParagraphSegs || 0) > 0) pills.push(`整段重組 ${report.tier2.fullParagraphSegs} 段`)
+        if ((report.tier2?.flatteningBlocked || 0) > 0) pills.push(`防文采退化攔截 ${report.tier2.flatteningBlocked} 次`)
         if (report.tier2?.cleanStreakBypassed) pills.push('連勝免審省流')
         else if ((report.tier2?.skippedLowSignal || 0) > 0) pills.push(`略過空轉 ${report.tier2.skippedLowSignal} 段`)
         if ((report.nsfwBypassedCount || 0) > 0) pills.push(`NSFW留本地 ${report.nsfwBypassedCount}段`)

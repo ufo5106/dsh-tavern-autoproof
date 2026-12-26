@@ -1078,9 +1078,11 @@ test('冷卻池專名防誤抓：角色卡／世界書與遊戲帳號／戰隊�
   assert.ok(!rpt.features.turnMicroActions.some((x) => /^(?:青霜|蒼穹|玄盾)/.test(x.word)))
 
   const sec = await turnSecSpec.text({ gameId: 'g-team-demo', turn: 4 })
-  assert.ok(!sec.includes('青霜'))
-  assert.ok(!sec.includes('蒼穹'))
-  assert.ok(!sec.includes('玄盾'))
+  // 若本輪乾淨文本被自舉採收為黃金範例（修復「青霜」…「玄盾」引號專名誤判後濃度正常），僅針對冷卻提醒行斷言不含專名
+  const cooldownLine = sec.split('\n').find((l) => l.includes('高頻動作／意象／短語冷卻')) || ''
+  assert.ok(!cooldownLine.includes('青霜'))
+  assert.ok(!cooldownLine.includes('蒼穹'))
+  assert.ok(!cooldownLine.includes('玄盾'))
 })
 
 test('v1.38 核心升級：修辭骨架冷卻衰減、純文字行為自適應、元資料防護、Tier 2 批次＋單段兜底＋空轉過濾與一鍵還原', async () => {
@@ -2223,8 +2225,8 @@ test('v1.41.0 獨立校對模型/推理強度、結構化錯誤與純思考偵�
   const reasRes = await handlers.get('dsh-tavern-autoproof/model-reasoning')({ provider: 'p-uncensored', model: 'deepseek-rp' })
   assert.equal(reasRes.efforts.length, 2)
 
-  // 4b. save-settings 設定專用模型 + 在緊張容量下自動修剪 cold styleHistory 保存成功
-  diskLimitsMaxBytes = 3400
+  // 4b. save-settings 設定專用模型 + 在緊張容量下自動修剪 cold styleHistory 保存成功（v1.54.0 新增 2 項設定鍵位）
+  diskLimitsMaxBytes = 3650
   const saveOk = await handlers.get('dsh-tavern-autoproof/save-settings')({
     gameId: 'g-v1410',
     scope: 'game',
@@ -2237,7 +2239,7 @@ test('v1.41.0 獨立校對模型/推理強度、結構化錯誤與純思考偵�
     },
   })
   assert.equal(saveOk.ok, true)
-  assert.ok(saveOk.storage && saveOk.storage.maxBytes === 3400)
+  assert.ok(saveOk.storage && saveOk.storage.maxBytes === 3650)
   assert.ok(!diskData.styleHistory['cold-session'] || diskData.styleHistory['cold-session'].length < 15)
 
   // 4c. 真正超限時回絕並回滾記憶體（不覆蓋先前有效儲存）
@@ -4051,23 +4053,23 @@ test('v1.47.2 實戰日誌全鏈路修復：非正文剝離、文風卡解析、
 
   // 3. 爆發短語冷卻過濾重疊切片、句內虛詞、數字量詞與稱呼／組織專名
   const noiseSample = [
-    '百神同學拿著回條走向實技大樓，天哉把登記表折好放進口袋。',
+    '周明同學拿著回條走向實技大樓，清遠把登記表折好放進口袋。',
     '飛虎隊在楚王府外候命三個月，等她自己開口說明情況。',
     '窗邊掛著銅鈴，風一吹就響，眾人神色平靜。',
   ].join('\n')
   const bp1 = extractTurnBurstPhrases(noiseSample, { excludeTerms: [] })
-  const bp2 = extractTurnBurstPhrases('百神同學推開楚王府大門，飛虎隊在外戒備三個月，窗邊掛著銅鈴輕晃。', { excludeTerms: [] })
-  const bp3 = extractTurnBurstPhrases('百神同學走過楚王府長廊，飛虎隊輪值三個月，窗邊掛著銅鈴再響。', { excludeTerms: [] })
-  assert.ok(!bp1.some((w) => w.includes('百神同學') || w.includes('飛虎隊') || w.includes('楚王府') || w.includes('三個月') || w.includes('等她自己')))
-  assert.ok(!bp1.some((w) => w.includes('天哉把登') || w.includes('哉把登記')))
+  const bp2 = extractTurnBurstPhrases('周明同學推開楚王府大門，飛虎隊在外戒備三個月，窗邊掛著銅鈴輕晃。', { excludeTerms: [] })
+  const bp3 = extractTurnBurstPhrases('周明同學走過楚王府長廊，飛虎隊輪值三個月，窗邊掛著銅鈴再響。', { excludeTerms: [] })
+  assert.ok(!bp1.some((w) => w.includes('周明同學') || w.includes('飛虎隊') || w.includes('楚王府') || w.includes('三個月') || w.includes('等她自己')))
+  assert.ok(!bp1.some((w) => w.includes('清遠把登') || w.includes('遠把登記')))
   // 驗證舊歷史中遺留的組織／同學詞在 computeCrossTurnBurstCooldown 也會被自動濾除
   const legacyCleanedCd = computeCrossTurnBurstCooldown([
-    { turn: 1, burstPhrases: [...bp1, '飛虎隊', '百神同學', '三個月', '天哉把登', '哉把登記'] },
-    { turn: 2, burstPhrases: [...bp2, '飛虎隊', '百神同學', '三個月', '天哉把登', '哉把登記'] },
-    { turn: 3, burstPhrases: [...bp3, '飛虎隊', '百神同學', '三個月', '天哉把登', '哉把登記'] },
+    { turn: 1, burstPhrases: [...bp1, '飛虎隊', '周明同學', '三個月', '清遠把登', '遠把登記'] },
+    { turn: 2, burstPhrases: [...bp2, '飛虎隊', '周明同學', '三個月', '清遠把登', '遠把登記'] },
+    { turn: 3, burstPhrases: [...bp3, '飛虎隊', '周明同學', '三個月', '清遠把登', '遠把登記'] },
   ], { minTurns: 3 })
   assert.ok(!legacyCleanedCd.includes('飛虎隊'))
-  assert.ok(!legacyCleanedCd.includes('百神同學'))
+  assert.ok(!legacyCleanedCd.includes('周明同學'))
   assert.ok(!legacyCleanedCd.includes('三個月'))
   assert.ok(legacyCleanedCd.some((w) => w.includes('銅鈴') || w.includes('窗邊')))
 
@@ -4097,7 +4099,7 @@ test('v1.47.2 實戰日誌全鏈路修復：非正文剝離、文風卡解析、
   assert.ok(skCooldown.some((w) => w.includes('眼底閃過')))
 
   // 6. parseCharacterVoices 去重 語氣=語氣：前綴並穩定冪等
-  const dupVoices = parseCharacterVoices('達也 | 語氣=語氣：冷靜克制，言簡意賅 | 口頭禪=……這樣啊 | 絕不說=真是的')
+  const dupVoices = parseCharacterVoices('沈硯青 | 語氣=語氣：冷靜克制，言簡意賅 | 口頭禪=……這樣啊 | 絕不說=真是的')
   assert.equal(dupVoices.length, 1)
   assert.equal(dupVoices[0].tone, '冷靜克制，言簡意賅')
   const reSer = serializeCharacterVoices(dupVoices, 'trad')
@@ -4443,18 +4445,18 @@ test('群聊劇場（dsh-tavern-group-dm）全鏈路適配：氣泡標記／非�
   // 1. [[group_reply:...]] / [[char:...]] / <acg_think> / <IzumiEdit> 保護區切分、inline 與中文角色名保護、零正文變動不寫回
   const groupRaw = [
     '<acg_think>',
-    '<!-- 阮氏垂：直率 -->',
-    'NPC名称: 阮氏垂(直率+天然疯)',
+    '<!-- 林氏清：直率 -->',
+    'NPC名称: 林氏清(直率+天然疯)',
     '</acg_think>',
     '',
     '雨點敲着鐵皮棚檐，店里飄出檸檬草的香氣。',
     '',
     '[[group_reply:f0b113c4]]',
-    '垂把耳邊的卷发往耳后壓了壓，笑得有點野。',
+    '清把耳邊的卷发往耳后壓了壓，笑得有點野。',
     '「哥，放輕松——巷子里都聽得見。」',
     '[[/group_reply]]',
     '',
-    '[[group_reply:范氏玉]]「手表先收着，別在按摩间里搞丢了。」[[/group_reply]]',
+    '[[group_reply:周氏蘭]]「手表先收着，別在按摩间里搞丢了。」[[/group_reply]]',
     '',
     '<IzumiEdit>',
     '新建 时间线整理',
@@ -4471,10 +4473,10 @@ test('群聊劇場（dsh-tavern-group-dm）全鏈路適配：氣泡標記／非�
   assert.equal(offGroup.edited, true)
   assert.equal(diffProtected(groupRaw, offGroup.finalText), '')
   // 確認 <acg_think> 與 <IzumiEdit> 內簡體字完全未被修改
-  assert.ok(offGroup.finalText.includes('NPC名称: 阮氏垂(直率+天然疯)'))
+  assert.ok(offGroup.finalText.includes('NPC名称: 林氏清(直率+天然疯)'))
   assert.ok(offGroup.finalText.includes('新建 时间线整理'))
-  // 確認中文氣泡標記 [[group_reply:范氏玉]] 未被破壞，但正文新詞組均已正確轉繁
-  assert.ok(offGroup.finalText.includes('[[group_reply:范氏玉]]'))
+  // 確認中文氣泡標記 [[group_reply:周氏蘭]] 未被破壞，但正文新詞組均已正確轉繁
+  assert.ok(offGroup.finalText.includes('[[group_reply:周氏蘭]]'))
   assert.ok(offGroup.finalText.includes('敲著鐵皮棚檐'))
   assert.ok(offGroup.finalText.includes('店裡飄出'))
   assert.ok(offGroup.finalText.includes('捲髮往耳後壓了壓'))
@@ -4538,11 +4540,11 @@ test('群聊劇場（dsh-tavern-group-dm）全鏈路適配：氣泡標記／非�
     '[[/group_reply]]',
     '店裡頓時安靜下來。',
   ].join('\n\n'))
-  const speakerMap = new Map([['f0b113c4', '阮氏垂']])
+  const speakerMap = new Map([['f0b113c4', '林氏清']])
   const targets = numberedSegments(segsForSpeaker, false, ['paired_reversal'], { speakerNameById: speakerMap })
   assert.equal(targets.length, 1)
   assert.equal(targets[0]._bubbleCharId, 'f0b113c4')
-  assert.equal(targets[0]._speakerName, '阮氏垂')
+  assert.equal(targets[0]._speakerName, '林氏清')
   assert.equal(targets[0].contextBefore, '巷口飄著雨霧，檸檬草的香氣漫出門縫。')
   assert.equal(targets[0].contextAfter, '店裡頓時安靜下來。')
 
@@ -4551,9 +4553,9 @@ test('群聊劇場（dsh-tavern-group-dm）全鏈路適配：氣泡標記／非�
   const handlers = new Map()
   let turnSec = null
   const llmPrompts = []
-  let curCard = { name: '魔法科高中的劣等生·大世界', description: '司波達也與深雪。' }
-  let curGameId = 'g-mahouka'
-  let curTurnText = '[[group_reply:f0b113c4]]\n垂看著窗外的雨，不是因為擔心船隻，而是算準了客人會走進來。\n[[/group_reply]]'
+  let curCard = { name: '星海學園·測試卡', description: '沈硯青與沈霜。' }
+  let curGameId = 'g-card-alpha'
+  let curTurnText = '[[group_reply:f0b113c4]]\n清看著窗外的雨，不是因為擔心船隻，而是算準了客人會走進來。\n[[/group_reply]]'
 
   const GROUP_SYM = Symbol.for('dsh-tavern-group-dm.contextProvider')
   const prevSym = globalThis[GROUP_SYM]
@@ -4563,8 +4565,8 @@ test('群聊劇場（dsh-tavern-group-dm）全鏈路適配：氣泡標記／非�
     outputMode: 'bubbles',
     locale: 'zh-TW',
     characters: [
-      { id: 'f0b113c4', name: '越南情事之阮氏垂', aliases: ['阮氏垂', '垂'], present: true },
-      { id: '11003747', name: '越南情事之范氏玉', aliases: ['范氏玉', '玉'], present: false },
+      { id: 'f0b113c4', name: '港口群聊之林氏清', aliases: ['林氏清', '清'], present: true },
+      { id: '11003747', name: '港口群聊之周氏蘭', aliases: ['周氏蘭', '蘭'], present: false },
     ],
   } : null
 
@@ -4582,7 +4584,7 @@ test('群聊劇場（dsh-tavern-group-dm）全鏈路適配：氣泡標記／非�
                   : String(m?.content || '')
               ))
               llmPrompts.push([req?.system || '', ...msgTexts].join('\n'))
-              yield { type: 'text-delta', text: '垂看著窗外的雨，心裡早就算準了客人會進門躲雨。' }
+              yield { type: 'text-delta', text: '清看著窗外的雨，心裡早就算準了客人會進門躲雨。' }
             },
           }
         },
@@ -4608,17 +4610,17 @@ test('群聊劇場（dsh-tavern-group-dm）全鏈路適配：氣泡標記／非�
       },
     })
 
-    // 在《魔法科》卡儲存 styleCardText / characterVoices 為 scope='global'
+    // 在《星海學園》卡儲存 styleCardText / characterVoices 為 scope='global'
     const saveRes = await handlers.get('dsh-tavern-autoproof/save-settings')({
-      gameId: 'g-mahouka',
+      gameId: 'g-card-alpha',
       scope: 'global',
       settings: {
         enabled: true,
         mode: 'aggressive',
         tier2: true,
-        styleCardText: '魔法科專用文風基準。',
-        sampleAnchorsText: '[日常過場] 司波達也啟動了 CAD。\n---\n[對白交鋒] 「哥哥大人。」深雪點頭。',
-        characterVoices: '達也｜口癖：……這樣啊｜絕不說：咆哮',
+        styleCardText: '星海學園專用文風基準。',
+        sampleAnchorsText: '[日常過場] 沈硯青啟動了終端機。\n---\n[對白交鋒] 「兄長。」沈霜點頭。',
+        characterVoices: '沈硯青｜口癖：……這樣啊｜絕不說：咆哮',
       },
     })
     assert.equal(saveRes.ok, true)
@@ -4628,9 +4630,9 @@ test('群聊劇場（dsh-tavern-group-dm）全鏈路適配：氣泡標記／非�
     assert.equal(savedPluginData.globalSettings.sampleAnchorsText, '')
     assert.equal(savedPluginData.globalSettings.characterVoices, '')
     // 來源卡自己的 settingsByCard 應完整保留
-    assert.equal(savedPluginData.settingsByCard['name:魔法科高中的劣等生·大世界'].styleCardText, '魔法科專用文風基準。')
+    assert.equal(savedPluginData.settingsByCard['name:星海學園·測試卡'].styleCardText, '星海學園專用文風基準。')
 
-    // 切換到群聊空白舞台卡：不得繼承魔法科文風卡／範例／角色基因，但應繼承全域 mode='aggressive'
+    // 切換到群聊空白舞台卡：不得繼承星海學園文風卡／範例／角色基因，但應繼承全域 mode='aggressive'
     curGameId = 'g-group-1'
     curCard = { name: '群聊劇場 · 空白 DM 舞台', description: '中立空白舞台。' }
     const groupSettingsRes = await handlers.get('dsh-tavern-autoproof/get-settings')({ gameId: curGameId })
@@ -4639,21 +4641,21 @@ test('群聊劇場（dsh-tavern-group-dm）全鏈路適配：氣泡標記／非�
     assert.equal(groupSettingsRes.settings.sampleAnchorsText, '')
     assert.equal(groupSettingsRes.settings.characterVoices, '')
 
-    // turnSection 應注入群聊在場角色（從 live provider 取得），且不包含達也/深雪
+    // turnSection 應注入群聊在場角色（從 live provider 取得），且不包含沈硯青/沈霜
     const hookText = await turnSec.text({ gameId: curGameId, input: '下雨了' })
-    assert.equal(hookText.includes('司波達也'), false)
-    assert.equal(hookText.includes('魔法科專用文風基準'), false)
+    assert.equal(hookText.includes('沈硯青'), false)
+    assert.equal(hookText.includes('星海學園專用文風基準'), false)
 
-    // proofTurn 應識別群聊模式、把 阮氏垂／垂 放進 activeCastNames、保護 [[group_reply:...]] 並注入氣泡說話人提示給 Tier 2
+    // proofTurn 應識別群聊模式、把 林氏清／清 放進 activeCastNames、保護 [[group_reply:...]] 並注入氣泡說話人提示給 Tier 2
     const rpt = await handlers.get('dsh-tavern-autoproof/proof')({ gameId: curGameId, turn: 2 })
     assert.equal(rpt.features.groupDmMode, 'bubbles')
     assert.equal(rpt.features.groupDmSource, 'live-provider')
-    assert.ok(rpt.features.activeCastNames.includes('越南情事之阮氏垂'))
-    assert.ok(rpt.features.activeCastNames.includes('垂'))
+    assert.ok(rpt.features.activeCastNames.includes('港口群聊之林氏清'))
+    assert.ok(rpt.features.activeCastNames.includes('清'))
     assert.equal(rpt.writeOk, true)
     assert.ok(curTurnText.includes('[[group_reply:f0b113c4]]'))
     assert.ok(curTurnText.includes('[[/group_reply]]'))
-    assert.ok(llmPrompts.some((p) => p.includes('【當前氣泡說話角色】阮氏垂')))
+    assert.ok(llmPrompts.some((p) => p.includes('【當前氣泡說話角色】林氏清')))
 
     // 5. 驗證當 live provider 不存在時，可從官方 readOutput('dsh-tavern-group-dm', 'group-context') 回讀群聊陣容
     delete globalThis[GROUP_SYM]
@@ -4684,7 +4686,7 @@ test('群聊劇場（dsh-tavern-group-dm）全鏈路適配：氣泡標記／非�
                 enabled: true,
                 outputMode: 'bubbles',
                 locale: 'zh-TW',
-                characters: [{ id: '11003747', name: '越南情事之范氏玉', aliases: ['范氏玉', '玉'], present: true }],
+                characters: [{ id: '11003747', name: '港口群聊之周氏蘭', aliases: ['周氏蘭', '蘭'], present: true }],
               },
             }
           }
@@ -4695,7 +4697,7 @@ test('群聊劇場（dsh-tavern-group-dm）全鏈路適配：氣泡標記／非�
     const rptReadOut = await handlers2.get('dsh-tavern-autoproof/proof')({ gameId: 'g-group-ro', turn: 3 })
     assert.ok(readOutputHits >= 1)
     assert.equal(rptReadOut.features.groupDmSource, 'readOutput')
-    assert.ok(rptReadOut.features.activeCastNames.includes('越南情事之范氏玉'))
+    assert.ok(rptReadOut.features.activeCastNames.includes('港口群聊之周氏蘭'))
     dispose2()
 
     dispose()
@@ -5000,7 +5002,7 @@ test('冷面互嗆／複讀反問／事後找補對白：巢狀引號解析、�
   // 1. 截圖三行原句：巢狀 『…』 不再截斷外層「…」
   const line1 = '「還有一件事。剛剛我說的那句『味道很淡』，那也不算什麼感想。就只是隨口。」'
   const line2 = '「聽起來不像隨口。」'
-  const line3 = '「……你現在講話開始像穗香了。」她把手插回口袋，走出窄縫。'
+  const line3 = '「……你現在講話開始像小晴了。」她把手插回口袋，走出窄縫。'
 
   const f1 = analyzeDialogueAiFlavor(line1)
   assert.equal(f1.hasAiFlavor, true, '應偵測事後找補撇清模板')
@@ -5103,9 +5105,9 @@ test('通用結構引擎升級：無逗號前綴偏移歸併、免詞表 2 字�
     assert.ok(analyzeDialogueAiFlavor(line).reasons.includes('dialogue_self_disclaimer'), `應命中事後找補變體：${line}`)
   }
   for (const line of [
-    '「這話說得倒像穗香了。」',
-    '「這口氣倒跟達也學的。」',
-    '「越來越有穗香那味了。」',
+    '「這話說得倒像小晴了。」',
+    '「這口氣倒跟沈硯青學的。」',
+    '「越來越有小晴那味了。」',
   ]) {
     assert.ok(analyzeDialogueAiFlavor(line).reasons.includes('dialogue_deflection_quip'), `應命中貼標籤吐槽變體：${line}`)
   }

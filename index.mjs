@@ -119,10 +119,16 @@ import {
   computeMotifCooldown,
   classifyModelFailure,
   DEFAULT_PLUGIN_DATA_LIMIT_BYTES,
+  SOFT_PLUGIN_DATA_TARGET_BYTES,
   formatBytes,
   utf8ByteLength,
   prunePluginDataToBudget,
   evaluateMonotonicImprovement,
+  calcSpecificityRetention,
+  extractConcreteSensoryAnchors,
+  isFormalRegisterVoice,
+  extractFallbackVoicesFromCard,
+  scanChineseHumanizerTells,
   detectClauseOverload,
   detectAdjacentRestatement,
   buildBaselinePhraseProfile,
@@ -137,6 +143,9 @@ import {
   extractTurnBurstPhrases,
   extractTurn2CharTics,
   computeCrossTurnBurstCooldown,
+  sanitizeLegacyHistoryEntries,
+  FLASH_AFFIRMATIVE_MICRO_PAIRS,
+  formatFlashAffirmativeHint,
   extractHabitMirrorSnippets,
   evaluateInterventionEfficacy,
   computeDecayedRecurringHabits,
@@ -162,6 +171,7 @@ import {
   judgePreGenRoute,
   judgePostTurnFlavor,
   judgeRewriteFidelity,
+  judgeBatchRewriteFidelity,
 } from './lib/decision-judge.mjs'
 import {
   CHAR_FIXES,
@@ -186,6 +196,8 @@ import {
 } from './lib/llm-client.mjs'
 import {
   resolveBatchProfile,
+  resolveTier2ReasoningEffort,
+  getTier2BatchTemperatures,
   planTier2Batches,
   createConcurrencyGate,
   classifyBatchFallbackPolicy,
@@ -196,6 +208,11 @@ import {
   createBatchStreamScanner,
   createStreamAbortGuard,
 } from './lib/tier2-scheduler.mjs'
+import {
+  splitQuoteSafeSentences,
+  planSentenceWindowIsolation,
+  spliceSentenceWindow,
+} from './lib/sentence-window.mjs'
 
 export {
   CHAR_FIXES,
@@ -515,7 +532,7 @@ export function candidateKeys(text, options = {}) {
     return []
   }
   const found = []
-  const handledExternally = new Set(['speech_obj_defect', 'ledger_metaphor', 'vague_mystique_shell', 'detached_echo', 'character_aphorism', 'strawman_self_defense', 'stray_english'])
+  const handledExternally = new Set(['speech_obj_defect', 'ledger_metaphor', 'vague_mystique_shell', 'detached_echo', 'character_aphorism', 'strawman_self_defense', 'stray_english', 'dialogue_ai_tone'])
   for (const rule of [...REWRITE_CANDIDATES, ...RECURRING_CANDIDATES]) {
     if (handledExternally.has(rule.key)) continue
     rule.re.lastIndex = 0
@@ -535,9 +552,16 @@ export function candidateKeys(text, options = {}) {
   if (scanStrawmanSelfDefense(source).count > 0) found.push('strawman_self_defense')
   if (findSpeechObjDefects(source).length > 0) found.push('speech_obj_defect')
   const iso = calcSentenceIsomorphism(source)
-  if (iso.tripleCount >= 1 || iso.pairCount >= 2) found.push('isomorphic_rhythm')
+  if (iso.tripleCount >= 1 || iso.pairCount >= 3) found.push('isomorphic_rhythm')
   if (detectListLikePrefixRun(source).runs.length >= 1) found.push('list_prefix_run')
-  if (!found.includes('dialogue_ai_tone') && analyzeDialogueAiFlavor(source).hasAiFlavor) {
+  const chHum = scanChineseHumanizerTells(source, {
+    disabledRules: options.disabledRules || [],
+    contextText: options.contextText || '',
+  })
+  for (const ck of chHum.keys) {
+    if (!found.includes(ck)) found.push(ck)
+  }
+  if (!found.includes('dialogue_ai_tone') && analyzeDialogueAiFlavor(source, { formalSpeakers: options.formalSpeakers || [] }).hasAiFlavor) {
     found.push('dialogue_ai_tone')
   }
   return found
@@ -561,6 +585,7 @@ const MODE_KEYS = Object.freeze({
     'repeat_degree', 'ordinal_list', 'cliche', 'stray_english', 'dialogue_ai_tone', 'speech_obj_defect',
     'syntax_translationese', 'padding_verb_chain', 'isomorphic_rhythm', 'list_prefix_run',
     'vague_mystique_shell', 'detached_echo', 'character_aphorism', 'strawman_self_defense', 'chronicle_summary',
+    'negative_simile', 'progressive_antithesis', 'counting_triad', 'anatomy_emotion_report', 'speech_aftermath_cliche', 'corporate_buzzword',
     'quantification', 'taxonomy_emotion', 'over_degree', 'litotes_steady', 'degree_cluster',
     'paraphrase_count', 'exact_count', 'comparative_virtue', 'self_reveal', 'reveal_prop',
     'reduplication_cluster', 'redundant_emotion', 'three_part_formula',
@@ -575,6 +600,7 @@ export function semanticHits(text, recurringKeys = [], options = {}) {
 
   for (const p of SEMANTIC_PATTERNS) {
     // 模式分級：保守／標準各有白名單，積極全開
+    if (p.key === 'dialogue_ai_tone') continue
     if (allow && !allow.has(p.key)) continue
     const isSoft = RECURRING_CANDIDATES.includes(p)
     if (isSoft && !recurringKeys.includes(p.key) && mode !== 'aggressive') continue
@@ -699,7 +725,7 @@ export function semanticHits(text, recurringKeys = [], options = {}) {
     }
   }
   if (!out.some((x) => x.key === 'dialogue_ai_tone') && options.protectDialogue !== 'strict') {
-    const dlg = analyzeDialogueAiFlavor(source)
+    const dlg = analyzeDialogueAiFlavor(source, { formalSpeakers: options.formalSpeakers || [] })
     if (dlg.hasAiFlavor) {
       out.push({
         key: 'dialogue_ai_tone',
@@ -775,6 +801,24 @@ function buildParagraphGuidance(keys) {
   if (keys.includes('webnovel_lexicon')) {
     tips.push('本段含有網文高頻 AI 模板詞（如嘴角勾起／瞳孔微縮／指節泛白）、高密度弱化副詞或名詞化冗餘殼，請改寫為貼合人物與當下場景的具體動作與自然敘述。')
   }
+  if (keys.includes('negative_simile')) {
+    tips.push('請拆掉「不像在A，更像在B」否定比喻對舉，直接正面寫出具體畫面或動作。')
+  }
+  if (keys.includes('progressive_antithesis')) {
+    tips.push('請刪去「不僅僅是A，更是B」的二元遞進拔高殼，直接落實具體事實。')
+  }
+  if (keys.includes('counting_triad')) {
+    tips.push('請取消「一股、兩股、三股／一步、兩步、三步」遞增數數排比，改為自然單筆描寫。')
+  }
+  if (keys.includes('anatomy_emotion_report')) {
+    tips.push('非醫療語境請勿堆砌解剖醫學詞寫感受，改用角色外顯動作或神態呈現。')
+  }
+  if (keys.includes('speech_aftermath_cliche')) {
+    tips.push('請刪去「話音剛落／這句話落下」等話語餘波套話，直接切入下一動作或回應。')
+  }
+  if (keys.includes('corporate_buzzword')) {
+    tips.push('請替換誤入小說語境的現代商管黑話（賦能／抓手／痛點／賽道／拉齊／復盤），改用自然白話。')
+  }
   return tips.join(' ')
 }
 
@@ -782,8 +826,9 @@ const P0_PRIORITY_KEYS = new Set([
   'paired_reversal', 'omitted_antithesis', 'flip_inversion', 'negated_opener',
   'action_inflation', 'action_chain', 'ledger_metaphor', 'taxonomy_emotion',
   'redundant_emotion', 'stray_english', 'dialogue_ai_tone', 'speech_obj_defect',
-  'syntax_translationese', 'padding_verb_chain', 'isomorphic_rhythm',
+  'syntax_translationese', 'padding_verb_chain',
   'vague_mystique_shell', 'detached_echo', 'character_aphorism', 'strawman_self_defense', 'chronicle_summary',
+  'negative_simile', 'progressive_antithesis', 'counting_triad', 'anatomy_emotion_report',
 ])
 
 const HARD_P0_KEYS = new Set([
@@ -791,6 +836,7 @@ const HARD_P0_KEYS = new Set([
   'ledger_metaphor', 'taxonomy_emotion', 'stray_english', 'speech_obj_defect',
   'syntax_translationese', 'vague_mystique_shell', 'detached_echo',
   'character_aphorism', 'chronicle_summary',
+  'negative_simile', 'progressive_antithesis', 'anatomy_emotion_report',
 ])
 
 const DEFAULT_MAX_SEGMENTS = Object.freeze({
@@ -969,25 +1015,37 @@ export function parseModelOutput(output, targets) {
   return applied > 0
 }
 
-// v1.38：純函數批次解析（支援 [N]、<<<SEG_N>>> 雙標記與 <<<KEEP>>> 保留標記）
+// v1.38：純函數批次解析（支援 [N]、<<<SEG_N>>> 雙標記、<<<KEEP>>> 保留標記與句級切片長度口徑）
+const BATCH_ECHO_META_RE = /^（(?:句級切片=|說話角色=|命中=|定位=|要求=)[^）\n]{1,360}）\s*\n?/i
 export function parseBatchOutput(output, targets, keepSet = null) {
   const result = new Map()
   const clean = String(output ?? '').trim()
   if (!clean || !Array.isArray(targets) || !targets.length) return result
 
+  const minHanziForSeg = (seg) => {
+    const refText = (seg?._windowPlan?.strategy === 'sentence_window' && seg._windowPlan.editText)
+      ? seg._windowPlan.editText
+      : (seg?._editText || seg?.content || '')
+    return Math.max(2, Math.floor(hanzi(refText) * 0.45))
+  }
+
   if (targets.length === 1) {
-    const trailing = targets[0].content.match(/\n+$/)?.[0] || ''
+    const seg = targets[0]
+    const trailing = seg.content.match(/\n+$/)?.[0] || ''
     const body = clean
-      .replace(/^<<<\s*SEG_\s*1\s*>>>\s*/i, '')
-      .replace(/^【?第?\s*1\s*段】?[:：]?\s*/i, '')
+      .replace(/^<<<\s*SEG_\s*\d+\s*>>>\s*/i, '')
+      .replace(/^\[\s*\d+\s*\]\s*/i, '')
+      .replace(/^【?第?\s*\d+\s*段】?[:：]?\s*/i, '')
+      .replace(/^SEG_\d+:\s*/i, '')
+      .replace(BATCH_ECHO_META_RE, '')
       .trim()
     if (isKeepSentinel(body)) {
-      if (keepSet instanceof Set) keepSet.add(targets[0].num)
-      result.set(targets[0].num, targets[0].content.trim() + trailing)
+      if (keepSet instanceof Set) keepSet.add(seg.num)
+      result.set(seg.num, seg.content.trim() + trailing)
       return result
     }
-    if (body && hanzi(body) >= Math.floor(hanzi(targets[0].content) * 0.45)) {
-      result.set(targets[0].num, body + trailing)
+    if (body && hanzi(body) >= minHanziForSeg(seg)) {
+      result.set(seg.num, body + trailing)
     }
     return result
   }
@@ -1001,14 +1059,17 @@ export function parseBatchOutput(output, targets, keepSet = null) {
     const rest = clean.slice(startMatch.index + startMatch[0].length)
     const nextRe = new RegExp(`\\n\\s*(?:<<<\\s*SEG_\\s*(?:${numsAlt})\\s*>>>|\\[\\s*(?:${numsAlt})\\s*\\]|【第\\s*(?:${numsAlt})\\s*段】|SEG_(?:${numsAlt}):)\\s*`, 'i')
     const endMatch = nextRe.exec(rest)
-    const body = (endMatch ? rest.slice(0, endMatch.index) : rest).trim()
+    const body = (endMatch ? rest.slice(0, endMatch.index) : rest)
+      .trim()
+      .replace(BATCH_ECHO_META_RE, '')
+      .trim()
     const trailing = seg.content.match(/\n+$/)?.[0] || ''
     if (isKeepSentinel(body)) {
       if (keepSet instanceof Set) keepSet.add(n)
       result.set(n, seg.content.trim() + trailing)
       continue
     }
-    if (body && hanzi(body) >= Math.floor(hanzi(seg.content) * 0.45)) {
+    if (body && hanzi(body) >= minHanziForSeg(seg)) {
       result.set(n, body + trailing)
     }
   }
@@ -2135,8 +2196,19 @@ export function buildTurnConstraintHintWithMeta(recurringKeys = [], mode = 'stan
   // Deterministic integer-scored hint candidate pool (no-cut greedy bin-packing)
   const hintCandidates = []
   let orderSeq = 0
+  const isFlashWriter = writerTier === 'flash'
+  const toScriptHint = extra.toScript === 'simp' ? 'simp' : 'trad'
   const pushHint = (id, text, baseScore, receiptTag, receiptDetail = '', habitKey = '') => {
-    const clean = String(text || '').trim()
+    let clean = String(text || '').trim()
+    if (isFlashWriter && habitKey && !String(id).startsWith('lesson_')) {
+      const aff = formatFlashAffirmativeHint(normHabit(habitKey), toScriptHint)
+      if (aff) {
+        clean = id === 'ledger_hard_ban' ? `【禁止帳本算帳母題】${aff}` : aff
+      }
+    } else if (isFlashWriter && id === 'ending_monotony' && endingMonotony) {
+      const aff = formatFlashAffirmativeHint(endingMonotony, toScriptHint) || formatFlashAffirmativeHint('ending_monotony', toScriptHint)
+      if (aff) clean = aff
+    }
     if (!clean) return
     const bonus = (habitKey && escalatedSet.has(normHabit(habitKey))) ? 200 : 0
     hintCandidates.push({
@@ -2658,7 +2730,10 @@ export function apply(ctx) {
           const map = saved.styleHistory
           if (map && typeof map === 'object') {
             for (const [gid, arr] of Object.entries(map)) {
-              if (Array.isArray(arr) && !styleHistory.has(gid)) styleHistory.set(gid, arr)
+              if (Array.isArray(arr) && !styleHistory.has(gid)) {
+                sanitizeLegacyHistoryEntries(arr)
+                styleHistory.set(gid, arr)
+              }
             }
           }
           const goldMap = saved.goldenAnchorsByGame
@@ -2862,7 +2937,11 @@ export function apply(ctx) {
       const limit = await readPluginStorageLimit()
       if (disposed) return false
       const rawPayload = buildPluginDataPayload()
-      const pruned = prunePluginDataToBudget(rawPayload, limit.maxBytes, { activeGameId, activeCardKey })
+      const softLimit = Math.min(limit.maxBytes, SOFT_PLUGIN_DATA_TARGET_BYTES)
+      let pruned = prunePluginDataToBudget(rawPayload, softLimit, { activeGameId, activeCardKey })
+      if (pruned.exceeded && softLimit < limit.maxBytes) {
+        pruned = prunePluginDataToBudget(rawPayload, limit.maxBytes, { activeGameId, activeCardKey })
+      }
       if (pruned.exceeded) {
         throw new Error(
           `插件設定總容量（${formatBytes(pruned.bytes)}）超過宿主上限（${formatBytes(limit.maxBytes)}），請精簡部分角色卡的寫作範例或白名單後再儲存`
@@ -3479,8 +3558,12 @@ export function apply(ctx) {
           const groupCtx = await resolveGroupDmContext(gameId)
 
           const styleCardText = cfg.styleCardEnabled !== false ? String(cfg.styleCardText || '').trim() : ''
+          const inputTrimPre = String(input || '').trim()
+          const lastSceneKindPre = history.length ? String(history[history.length - 1]?.sceneKind || '') : ''
+          const inputScenePre = hanzi(inputTrimPre) >= 6 ? classifyAnchorScene(inputTrimPre) : ''
+          const initialSceneKind = (inputScenePre && inputScenePre !== 'daily') ? inputScenePre : lastSceneKindPre
           const driftRes = cfg.modelFamilyAdapt !== 'off'
-            ? computeStyleDriftVector(history, { styleCardText, isGroupChat: groupCtx.active })
+            ? computeStyleDriftVector(history, { styleCardText, isGroupChat: groupCtx.active, sceneKind: initialSceneKind })
             : { active: false, source: 'none', ewma: null, baseline: null, drifts: [], hints: [], isGreen: true, summary: '' }
           const efficacy = evaluateInterventionEfficacy(history)
 
@@ -3491,11 +3574,17 @@ export function apply(ctx) {
           const anchorsPool = userAnchorsPool || selfGoldenArr.map((g) => g.text).filter(Boolean).join('\n---\n')
           const anchorSource = userAnchorsPool ? 'user' : (selfGoldenArr.length ? 'self_golden' : 'none')
           const rotOffset = history.length ? Number(history[history.length - 1]?.turn || history.length) : 0
-          const lastSceneKind = history.length ? String(history[history.length - 1]?.sceneKind || '') : ''
-          const inputTrim = String(input || '').trim()
-          const inputScene = hanzi(inputTrim) >= 6 ? classifyAnchorScene(inputTrim) : ''
-          let predictedSceneKind = (inputScene && inputScene !== 'daily') ? inputScene : lastSceneKind
-          const voiceProfiles = parseCharacterVoices(cfg.characterVoices || '')
+          const lastSceneKind = lastSceneKindPre
+          const inputTrim = inputTrimPre
+          const inputScene = inputScenePre
+          let predictedSceneKind = initialSceneKind
+          let voiceProfiles = parseCharacterVoices(cfg.characterVoices || '')
+          if (!voiceProfiles.length && gameId && typeof ctx.tavern.getCard === 'function') {
+            const rawCardForVoice = await ctx.tavern.getCard({ gameId }).catch(() => null)
+            if (rawCardForVoice) {
+              voiceProfiles = extractFallbackVoicesFromCard(rawCardForVoice)
+            }
+          }
           const lastTurn = history.length ? Number(history[history.length - 1]?.turn) : 0
           const lastTurnText = (gameId && Number.isInteger(lastTurn) && lastTurn > 0)
             ? String(snapshots.get(`${gameId}:${lastTurn}`)?.originalRaw || '').slice(-1600)
@@ -3516,6 +3605,8 @@ export function apply(ctx) {
           if (wantPreDecision) {
             const localPreConf = evaluateLocalPreRouteConfidence({
               input: inputTrim,
+              lastTurnText,
+              activeCast,
               voiceProfiles,
               anchorsPool,
             })
@@ -3551,6 +3642,9 @@ export function apply(ctx) {
                 activeCast.activeNames.push(decisionRouteRecord.focusChar)
               }
             } else {
+              const preTimeoutCap = cfg.writerTier === 'flash'
+                ? Math.min(950, Math.max(600, Number(cfg.decisionTimeoutMs) || 950))
+                : Math.max(1000, Number(cfg.decisionTimeoutMs) || 2500)
               decisionRouteInfo = await judgePreGenRoute({
                 tavern: ctx.tavern,
                 gameId,
@@ -3559,7 +3653,7 @@ export function apply(ctx) {
                 input: inputTrim,
                 lastTurnText,
                 voiceProfiles,
-                timeoutMs: Math.max(1000, Number(cfg.decisionTimeoutMs) || 2500),
+                timeoutMs: preTimeoutCap,
               })
               decisionRouteRecord = {
                 enabled: true,
@@ -3765,6 +3859,7 @@ export function apply(ctx) {
             maxTotalChars: turnBudget,
             maxHints: isFlashTier ? 2 : 9,
             writerTier,
+            toScript: cfg.script === 'simp' ? 'simp' : 'trad',
           })
 
           const resolvedSet = new Set(efficacy.resolvedHabits || [])
@@ -4445,6 +4540,9 @@ export function apply(ctx) {
             batchCalls: 0,
             fallbackSingles: 0,
             skippedLowSignal: 0,
+            sentenceWindowSegs: 0,
+            fullParagraphSegs: 0,
+            flatteningBlocked: 0,
             timing: {
               totalMs: 0,
               prepMs,
@@ -4564,7 +4662,11 @@ export function apply(ctx) {
             }
           }
 
-          // 低訊號空轉過濾：無 P0 病灶 + 無精準命中 + AI 濃度 < 0.12 且非簡繁修正，直接免送 Tier 2（複用頂層 P0_PRIORITY_KEYS）
+          const formalSpeakersList = voiceProfiles
+            .filter((vp) => isFormalRegisterVoice(vp))
+            .flatMap((vp) => [vp.name, ...(vp.aliases || [])])
+            .filter(Boolean)
+          // 低訊號空轉過濾：改算單段獨立濃度（不再被整輪濃度連坐）
           const numbered = []
           if (tier2On) {
             for (const seg of safeNumbered) {
@@ -4574,6 +4676,7 @@ export function apply(ctx) {
                 ? locateParagraphIssues(scanSegContent, findings, {
                     protectDialogue: protectMode,
                     lexiconLevel: cfg.aiLexiconLevel || 'balanced',
+                    formalSpeakers: formalSpeakersList,
                   })
                 : []
               if (cooldownWords.length > 0 && !/^[「『“"][^「『“”"]*[」』”"]$/.test(scanSegContent.trim())) {
@@ -4590,7 +4693,7 @@ export function apply(ctx) {
                 }
               }
               const targetSnippets = locatedSpans
-                .map((sp) => sp.replace(/^\[(?:對白AI腔|語病定位|句法譯製腔|帳本算帳腔|高冷謎語腔|空指代／空誇|史官流水帳|跨輪高頻冷卻詞)\]\s*/, '').trim())
+                .map((sp) => sp.replace(/^\[(?:對白AI腔|語病定位|句法譯製腔|中文去痕|帳本算帳腔|高冷謎語腔|空指代／空誇|史官流水帳|虛空立靶／預先辯解|跨輪高頻冷卻詞)\]\s*/, '').trim())
                 .filter((sp) => sp.length >= 3 && !sp.startsWith('['))
               const exemplars = cfg.contrastiveExemplars !== false
                 ? pickContrastiveExemplars(findings, {
@@ -4602,7 +4705,20 @@ export function apply(ctx) {
               seg._targetSnippets = targetSnippets
               seg._exemplars = exemplars
               const hasP0 = findings.some((k) => P0_PRIORITY_KEYS.has(k))
-              if (!scriptViolation && locatedSpans.length === 0 && !hasP0 && concentration.score < 0.12) {
+              const WEAK_UNLOCATED_KEYS = new Set([
+                'webnovel_lexicon', 'exact_count', 'degree_abstract', 'tail_comment',
+                'soft_degree', 'soft_silence', 'soft_negative_turn', 'soft_dialogue_stage', 'soft_turn_back',
+              ])
+              const onlyWeakLexicon = findings.length === 0 || findings.every((k) => k === 'webnovel_lexicon')
+              const onlyWeakUnlocatedInCleanTurn = !force
+                && (concentration?.score ?? 1) <= 0.16
+                && findings.length > 0
+                && findings.every((k) => WEAK_UNLOCATED_KEYS.has(k))
+                && !findings.some((k) => recurringStyleKeys.includes(k) && k !== 'exact_count')
+              const segConc = (!scriptViolation && locatedSpans.length === 0 && !hasP0 && (onlyWeakLexicon || onlyWeakUnlocatedInCleanTurn))
+                ? calcAiConcentration(scanSegContent, { minHanzi: 0 })
+                : null
+              if (!scriptViolation && locatedSpans.length === 0 && !hasP0 && (onlyWeakLexicon || onlyWeakUnlocatedInCleanTurn) && (segConc?.score ?? 0) < 0.14) {
                 report.tier2.skippedLowSignal += 1
                 continue
               }
@@ -4646,12 +4762,36 @@ export function apply(ctx) {
               })
             : { bypass: false, reason: '' }
           let decisionPostInfo = null
+          let postGatePromise = null
+          const applyPostDecisionTelemetry = (info) => {
+            if (!info) return
+            const dj = ensureDecisionJudgeFeature()
+            dj.attempted = true
+            dj.ms = Number(info?.ms) || 0
+            dj.source = info?.source || 'none'
+            dj.provider = info?.provider || ''
+            dj.model = info?.model || ''
+            if (info?.ok) {
+              dj.ok = true
+              dj.hiddenAiProb = info.hiddenAiProb
+              dj.voiceOocProb = info.voiceOocProb
+              dj.error = ''
+            } else {
+              dj.ok = false
+              dj.error = String(info?.error || '未回傳有效判定')
+            }
+          }
           const wantPostGate = tier2On
             && cfg.decisionMode !== 'off'
             && cfg.decisionMode !== 'pre_only'
             && cfg.decisionPostGate !== false
+          // 推測式並行護欄：僅在有機會免審（cleanBypass 或 <=2 段）時前置等待；必跑多段輪（>2 段）一律與 Tier 2 並行消除 1.2s 阻塞
+          const mustAwaitPostGateBeforeTier2 = wantPostGate && (
+            cleanBypass.bypass
+            || (numbered.length > 0 && numbered.length <= 2)
+          )
           if (wantPostGate) {
-            decisionPostInfo = await judgePostTurnFlavor({
+            postGatePromise = judgePostTurnFlavor({
               tavern: ctx.tavern,
               gameId,
               cfg,
@@ -4660,21 +4800,11 @@ export function apply(ctx) {
               hasHardP0: anyHardP0InNumbered,
               timeoutMs: postDecisionTimeoutMs,
               signal: pluginAbortCtrl.signal,
-            })
-            const dj = ensureDecisionJudgeFeature()
-            dj.attempted = true
-            dj.ms = Number(decisionPostInfo?.ms) || 0
-            dj.source = decisionPostInfo?.source || 'none'
-            dj.provider = decisionPostInfo?.provider || ''
-            dj.model = decisionPostInfo?.model || ''
-            if (decisionPostInfo?.ok) {
-              dj.ok = true
-              dj.hiddenAiProb = decisionPostInfo.hiddenAiProb
-              dj.voiceOocProb = decisionPostInfo.voiceOocProb
-              dj.error = ''
-            } else {
-              dj.ok = false
-              dj.error = String(decisionPostInfo?.error || '未回傳有效判定')
+            }).catch(() => null)
+            if (mustAwaitPostGateBeforeTier2) {
+              decisionPostInfo = await postGatePromise
+              applyPostDecisionTelemetry(decisionPostInfo)
+              postGatePromise = null
             }
           }
           if (cleanBypass.bypass && decisionPostInfo?.ok && decisionPostInfo.vetoCleanBypass) {
@@ -4693,6 +4823,37 @@ export function apply(ctx) {
             report.tier2.skipReason = 'decision-soft-skip'
             ensureDecisionJudgeFeature().softSkip = true
             recordGainEvent(gainStats, 'skipped_decision_soft')
+          }
+
+          // 宿主錨定句級切片隔離規劃（Aider Edit Benchmark + CoEdIT arXiv:2305.09857）
+          const editStrategySetting = cfg.tier2EditStrategy || 'auto'
+          const patternByKey = new Map(SEMANTIC_PATTERNS.map((p) => [p.key, p.re]))
+          for (const seg of numbered) {
+            const segFindings = Array.isArray(seg.findings) ? seg.findings : []
+            const winPlan = planSentenceWindowIsolation(seg, {
+              strategy: editStrategySetting,
+              matchSentenceFn: (sentRaw) => {
+                for (const key of segFindings) {
+                  const re = patternByKey.get(key)
+                  if (re) {
+                    re.lastIndex = 0
+                    if (re.test(sentRaw)) return true
+                  }
+                }
+                if (cooldownWords.length > 0 && cooldownWords.some((w) => w && sentRaw.includes(w))) {
+                  return true
+                }
+                return false
+              },
+            })
+            seg._windowPlan = winPlan
+            seg._editStrategy = winPlan.strategy
+            seg._editText = winPlan.editText
+            if (winPlan.strategy === 'sentence_window') {
+              report.tier2.sentenceWindowSegs = (report.tier2.sentenceWindowSegs || 0) + 1
+            } else {
+              report.tier2.fullParagraphSegs = (report.tier2.fullParagraphSegs || 0) + 1
+            }
           }
 
           report.tier2.segments = numbered.length
@@ -4817,10 +4978,18 @@ export function apply(ctx) {
                   mustMerge ? '【動作合併】本段含過度拆解／頂真動詞鏈，請合併為 1～2 個俐落分句。' : '',
                   fbHintText,
                   seg.contextBefore ? '【前文（僅供理解，不可改寫）】\n' + seg.contextBefore : '',
-                  '【本段原文】',
-                  seg.content.trim(),
+                  seg._windowPlan?.strategy === 'sentence_window' && seg._windowPlan.contextBefore
+                    ? '【同段前句語境（唯讀，不可輸出）】\n' + seg._windowPlan.contextBefore
+                    : '',
+                  seg._windowPlan?.strategy === 'sentence_window' ? '【待修病灶句（只輸出改寫後的這幾句）】' : '【本段原文】',
+                  (seg._windowPlan?.strategy === 'sentence_window' ? seg._windowPlan.editText : seg.content).trim(),
+                  seg._windowPlan?.strategy === 'sentence_window' && seg._windowPlan.contextAfter
+                    ? '【同段後句語境（唯讀，不可輸出）】\n' + seg._windowPlan.contextAfter
+                    : '',
                   seg.contextAfter ? '【後文（僅供理解，不可改寫）】\n' + seg.contextAfter : '',
-                  '只輸出這一段改寫後的正文：不要編號、不要標題、不要解釋、不要程式碼圍欄。',
+                  seg._windowPlan?.strategy === 'sentence_window'
+                    ? '只輸出上述待修病灶句改寫後的正文（不要重複同段前／後句語境）：不要編號、不要標題、不要解釋、不要程式碼圍欄。'
+                    : '只輸出這一段改寫後的正文：不要編號、不要標題、不要解釋、不要程式碼圍欄。',
                 ].filter(Boolean).join('\n\n')
                 return { prompt, targetSnippets }
               }
@@ -4908,14 +5077,21 @@ export function apply(ctx) {
                 }
               }
 
-              const callOnce = async (segPrompt, temperature, isBatch = false, { isRetry = false, onTextDelta = null, shouldAbortEarly = null } = {}) => {
+              const callOnce = async (segPrompt, temperature, isBatch = false, { isRetry = false, onTextDelta = null, shouldAbortEarly = null, strategy = 'sentence_window', isComplex = false } = {}) => {
                 const sysText = isBatch ? rewriteSystemBatch : rewriteSystem
                 const sysTool = isBatch ? toolSystemBatch : toolSystem
+                const effReasoning = resolveTier2ReasoningEffort({
+                  policy: cfg.tier2ReasoningPolicy || 'auto_tiered',
+                  configuredEffort: bgModel.reasoningEffort,
+                  strategy,
+                  isRetry,
+                  isComplex,
+                })
                 const baseCall = {
                   llm,
                   provider: bgModel.provider,
                   model: bgModel.model,
-                  reasoningEffort: bgModel.reasoningEffort,
+                  reasoningEffort: effReasoning || undefined,
                   temperature,
                   sessionId: gameId,
                   signal: effectiveSignal,
@@ -4975,18 +5151,31 @@ export function apply(ctx) {
                 const { prompt: segPrompt, targetSnippets } = buildPrompt(seg)
                 const findingsCount = (seg.findings || []).length
                 const origTrim = seg.content.trim()
+                const winPlan = seg._windowPlan || null
+                const isWindow = winPlan?.strategy === 'sentence_window'
+                const segIsComplex = !isWindow && (findingsCount >= 2 && (seg.findings || []).some((k) => HARD_P0_KEYS.has(k) || k === 'dialogue_ai_tone'))
+                const applyWindowSplice = (rawModelOut) => {
+                  const rawClean = cleanModelText(rawModelOut)
+                  if (!isWindow) return { ok: true, text: rawClean, reason: '' }
+                  const sp = spliceSentenceWindow(winPlan, rawClean)
+                  return sp.ok ? { ok: true, text: sp.text.trim(), reason: '' } : sp
+                }
                 const n = bestOfNMode === '3'
                   ? 3
                   : bestOfNMode === '2'
                     ? 2
-                    : (bestOfNMode === 'smart_2' && (findingsCount >= 2 || seg.content.length >= 180) ? 2 : 1)
+                    : (bestOfNMode === 'smart_2' && segIsComplex ? 2 : 1)
 
                 let chosenText = null
-                const abortGuard = createStreamAbortGuard({ origText: origTrim, isBatch: false, isRefusalFn: isModelRefusalText })
+                const abortGuard = createStreamAbortGuard({ origText: isWindow ? winPlan.editText.trim() : origTrim, isBatch: false, isRefusalFn: isModelRefusalText })
                 if (n <= 1) {
                   let out
                   try {
-                    out = await callOnce(segPrompt, undefined, false, { shouldAbortEarly: abortGuard })
+                    out = await callOnce(segPrompt, undefined, false, {
+                      shouldAbortEarly: abortGuard,
+                      strategy: isWindow ? 'sentence_window' : 'full_paragraph',
+                      isComplex: segIsComplex,
+                    })
                   } catch (callErr) {
                     if (callErr?.earlyAbortReason) {
                       report.tier2.timing.earlyAborts += 1
@@ -5001,7 +5190,12 @@ export function apply(ctx) {
                     }
                     throw callErr
                   }
-                  const text = cleanModelText(out)
+                  const spliced = applyWindowSplice(out)
+                  if (!spliced.ok) {
+                    report.tier2.guardRejected = (report.tier2.guardRejected || 0) + 1
+                    return null
+                  }
+                  const text = spliced.text
                   const check = validateTier2Rewrite(seg.content, text, guardLevel, guardCtx)
                   if (!check.ok) {
                     if (check.reason === 'model-refusal') {
@@ -5013,12 +5207,14 @@ export function apply(ctx) {
                     }
                     return null
                   }
+                  const jaccardSim = calcBigramJaccard(seg.content, text)
                   const wantFidelity = cfg.decisionMode !== 'off'
                     && cfg.decisionMode !== 'pre_only'
                     && cfg.decisionFidelityGuard !== false
                     && hanzi(seg.content) >= 24
                     && text !== seg.content.trim()
-                    && calcBigramJaccard(seg.content, text) < 0.55
+                    && !(isWindow && jaccardSim >= 0.58)
+                    && jaccardSim < 0.55
                   if (wantFidelity) {
                     const fid = await judgeRewriteFidelity({
                       tavern: ctx.tavern,
@@ -5055,11 +5251,18 @@ export function apply(ctx) {
                 } else {
                   // Best-of-N 局部候補平行生成 + 本地確定性評分擇優
                   report.tier2.bestOfNRuns += 1
-                  const temps = [undefined, 0.85, 1.0].slice(0, n)
+                  const temps = getTier2BatchTemperatures(n, { hasComplexDialogue: (seg.findings || []).includes('dialogue_ai_tone') })
                   let earlyRefusalSeen = false
                   const rawCandidates = await Promise.all(
-                    temps.map((t) => callOnce(segPrompt, t, false, { shouldAbortEarly: abortGuard })
-                      .then(cleanModelText)
+                    temps.map((t) => callOnce(segPrompt, t, false, {
+                      shouldAbortEarly: abortGuard,
+                      strategy: isWindow ? 'sentence_window' : 'full_paragraph',
+                      isComplex: segIsComplex,
+                    })
+                      .then((o) => {
+                        const sp = applyWindowSplice(o)
+                        return sp.ok ? sp.text : ''
+                      })
                       .catch((e) => {
                         if (e?.earlyAbortReason) {
                           report.tier2.timing.earlyAborts += 1
@@ -5099,7 +5302,9 @@ export function apply(ctx) {
                   }
                   const mono = evaluateMonotonicImprovement(seg.content, chosenText, guardLevel, monoCtx)
                   if (!mono.improved) {
-                    if (mono.reason && mono.reason.startsWith('immutable-trait-drift:')) {
+                    if (mono.reason === 'literary-flattening') {
+                      report.tier2.flatteningBlocked = (report.tier2.flatteningBlocked || 0) + 1
+                    } else if (mono.reason && mono.reason.startsWith('immutable-trait-drift:')) {
                       report.tier2.traitDriftBlocked = (report.tier2.traitDriftBlocked || 0) + 1
                       recordGainEvent(gainStats, 'trait_drift_blocked')
                       if (mono.evidence) report.features.evidenceFindings.push(mono.evidence)
@@ -5107,10 +5312,11 @@ export function apply(ctx) {
                     let recovered = false
                     try {
                       report.tier2.diagnosticRetries = (report.tier2.diagnosticRetries || 0) + 1
-                      const diagPrompt = `${segPrompt}\n\n【診斷重修通知】你上一版輸出未能實質優於原文（原因：${mono.reason || '未消減核心病灶或篇幅膨脹/新增空泛詞'}）。請精簡冗詞、移除新增華麗空話，直接修復命中病灶並保持劇情與人物設定不變。`
-                      const diagOut = await callOnce(diagPrompt, 0.7, false, { isRetry: true })
-                      const diagText = cleanModelText(diagOut)
-                      const diagMono = evaluateMonotonicImprovement(seg.content, diagText, guardLevel, monoCtx)
+                      const diagPrompt = `${segPrompt}\n\n【診斷重修通知】你上一版輸出未能實質優於原文（原因：${mono.reason || '未消減核心病灶或篇幅膨脹/新增空泛詞'}）。請精簡冗詞、移除新增華麗空話，保留具體感官意象，直接修復命中病灶並保持劇情與人物設定不變。`
+                      const diagOut = await callOnce(diagPrompt, 0.7, false, { isRetry: true, strategy: 'full_paragraph', isComplex: true })
+                      const diagSp = applyWindowSplice(diagOut)
+                      const diagText = diagSp.ok ? diagSp.text : ''
+                      const diagMono = diagText ? evaluateMonotonicImprovement(seg.content, diagText, guardLevel, monoCtx) : { improved: false }
                       if (diagMono.improved) {
                         chosenText = diagText
                         recovered = true
@@ -5172,9 +5378,10 @@ export function apply(ctx) {
                     report.tier2.lazyRetries = (report.tier2.lazyRetries || 0) + 1
                     const retryPrompt = `${segPrompt}\n\n【強制改寫通知】你剛才的輸出仍原文照搬了以下已確診的 AI 腔／對仗金句／無意義複位片段：\n- ${untouched.join('\n- ')}\n請保留角色原本稱呼、口氣與劇情事實，務必實質改寫上述片段為自然真人口語與簡潔動作，嚴禁再原樣照抄。`
                     try {
-                      const out2 = await callOnce(retryPrompt, 0.75, false, { isRetry: true })
-                      const text2 = cleanModelText(out2)
-                      const check2 = validateTier2Rewrite(seg.content, text2, guardLevel, guardCtx)
+                      const out2 = await callOnce(retryPrompt, 0.75, false, { isRetry: true, strategy: isWindow ? 'sentence_window' : 'full_paragraph', isComplex: true })
+                      const sp2 = applyWindowSplice(out2)
+                      const text2 = sp2.ok ? sp2.text : ''
+                      const check2 = text2 ? validateTier2Rewrite(seg.content, text2, guardLevel, guardCtx) : { ok: false }
                       if (check2.ok) {
                         const untouched2 = targetSnippets.filter((sp) => text2.includes(sp))
                         if (untouched2.length < untouched.length || (chosenText === origTrim && text2 !== origTrim)) {
@@ -5273,10 +5480,21 @@ export function apply(ctx) {
 
               const runBatch = async (batch, nBatch) => {
                 if (disposed || turnAbortedByFatal || effectiveSignal?.aborted) return
-                const useSentinel = batch.some((s) => /^\s*(?:\[\d+\]|【第\s*\d+\s*段】|SEG_\d+:)/.test(s.content))
+                const useSentinel = batch.some((s) => /^\s*(?:\[\d+\]|【第\s*\d+\s*段】|SEG_\d+:)/.test(s._editText || s.content))
                 const allowKeep = batch.some((s) => (s._locatedSpans?.length || 0) === 0 && !(s.findings || []).some((k) => P0_PRIORITY_KEYS.has(k)))
                 const batchExemplars = []
                 const segBlocks = []
+
+                const batchHasWindow = batch.some((s) => s._windowPlan?.strategy === 'sentence_window')
+                const batchHasComplex = batch.some((s) => s._editStrategy !== 'sentence_window' && (s.findings || []).some((k) => HARD_P0_KEYS.has(k) || k === 'dialogue_ai_tone'))
+                const batchStrategy = batchHasWindow && !batchHasComplex ? 'sentence_window' : 'full_paragraph'
+                const spliceForBatchSeg = (seg, rawOut) => {
+                  const stripped = String(rawOut ?? '').trim().replace(BATCH_ECHO_META_RE, '').trim()
+                  const rawClean = cleanModelText(stripped)
+                  if (seg._windowPlan?.strategy !== 'sentence_window') return { ok: true, text: rawClean }
+                  const sp = spliceSentenceWindow(seg._windowPlan, rawClean)
+                  return sp.ok ? { ok: true, text: sp.text.trim() } : { ok: false, text: '', reason: sp.reason }
+                }
 
                 for (const seg of batch) {
                   const findings = seg.findings || []
@@ -5285,13 +5503,16 @@ export function apply(ctx) {
                     if (!batchExemplars.includes(ex) && batchExemplars.length < 3) batchExemplars.push(ex)
                   }
                   const marker = useSentinel ? `<<<SEG_${seg.num}>>>` : `[${seg.num}]`
+                  const isWin = seg._windowPlan?.strategy === 'sentence_window'
                   const metaBits = [
+                    isWin ? '句級切片=只輸出改後病灶句' : '',
                     seg._speakerName ? `說話角色=${seg._speakerName}` : '',
                     `命中=${findings.join('、') || '局部校對'}`,
                     located.length ? `定位=${located.join('；')}` : '',
                     seg.guidance ? `要求=${seg.guidance}` : '',
                   ].filter(Boolean).join(' ｜ ')
-                  segBlocks.push(`${marker}\n（${metaBits}）\n${seg.content.trim()}`)
+                  const targetBody = (isWin ? seg._windowPlan.editText : seg.content).trim()
+                  segBlocks.push(`${marker}\n（${metaBits}）\n${targetBody}`)
                 }
 
                 const batchHasDialogue = batch.some((s) => /[「『“"][^「」『』“”"]+[」』”"]/.test(s.content))
@@ -5313,7 +5534,8 @@ export function apply(ctx) {
                   segBlocks.join('\n\n'),
                 ].filter(Boolean).join('\n\n')
 
-                const temps = [undefined, 0.85, 1.0].slice(0, nBatch)
+                const batchHasComplexDialogue = batch.some((s) => (s.findings || []).includes('dialogue_ai_tone'))
+                const temps = getTier2BatchTemperatures(nBatch, { hasComplexDialogue: batchHasComplexDialogue })
                 if (nBatch > 1) report.tier2.bestOfNRuns += 1
 
                 const finalizedNums = new Set()
@@ -5358,10 +5580,19 @@ export function apply(ctx) {
                       if (!mono.improved) {
                         report.tier2.monotonicRejected = (report.tier2.monotonicRejected || 0) + 1
                         recordGainEvent(gainStats, 'monotonic_rejected')
-                        if (String(mono.reason || '').startsWith('immutable-trait-drift:')) {
+                        if (mono.reason === 'literary-flattening') {
+                          report.tier2.flatteningBlocked = (report.tier2.flatteningBlocked || 0) + 1
+                        } else if (String(mono.reason || '').startsWith('immutable-trait-drift:')) {
                           report.tier2.traitDriftBlocked = (report.tier2.traitDriftBlocked || 0) + 1
                           recordGainEvent(gainStats, 'trait_drift_blocked')
                           if (mono.evidence) report.features.evidenceFindings.push(mono.evidence)
+                        }
+                        const isWeakUnlocated = targetSnippets.length === 0
+                          && (seg._locatedSpans?.length || 0) === 0
+                          && !(seg.findings || []).some((k) => P0_PRIORITY_KEYS.has(k))
+                        if (isWeakUnlocated) {
+                          recordSegmentSuccess(seg, origTrim, 'Tier 2 批次保真保留')
+                          return
                         }
                         report.tier2.fallbackSingles += 1
                         report.tier2.timing.earlyDispatches += 1
@@ -5396,17 +5627,24 @@ export function apply(ctx) {
                   recordSegmentSuccess(seg, cleaned, 'Tier 2 批次校對')
                 }
 
-                const maxTotalOrigChars = batch.reduce((s, x) => s + String(x.content || '').length, 0)
+                const maxTotalOrigChars = batch.reduce((s, x) => s + String(x._editText || x.content || '').length, 0)
                 const batchAbortGuard = createStreamAbortGuard({ isBatch: true, maxTotalOrigChars })
                 const canStreamScan = nBatch === 1 && route === 'text'
                 const streamScanner = canStreamScan
                   ? createBatchStreamScanner(batch, useSentinel, ({ seg, body }) => {
                       const keepRaw = isKeepSentinel(body)
                       const trailing = seg.content.match(/\n+$/)?.[0] || ''
-                      const resolved = keepRaw
-                        ? (seg.content.trim() + trailing)
-                        : (hanzi(body) >= Math.floor(hanzi(seg.content) * 0.45) ? (body + trailing) : '')
-                      finalizeBatchSegment(seg, resolved, { isMidStream: true, isKeepRaw: keepRaw })
+                      if (keepRaw) {
+                        finalizeBatchSegment(seg, seg.content.trim() + trailing, { isMidStream: true, isKeepRaw: true })
+                        return
+                      }
+                      const sp = spliceForBatchSeg(seg, body)
+                      if (!sp.ok) {
+                        finalizeBatchSegment(seg, '', { isMidStream: true, guardReason: sp.reason })
+                        return
+                      }
+                      const resolved = hanzi(sp.text) >= Math.floor(hanzi(seg.content) * 0.45) ? (sp.text + trailing) : ''
+                      finalizeBatchSegment(seg, resolved, { isMidStream: true, isKeepRaw: false })
                     })
                   : null
 
@@ -5419,6 +5657,8 @@ export function apply(ctx) {
                     temps.map((t, idx) => callOnce(batchPrompt, t, true, {
                       onTextDelta: idx === 0 ? streamScanner : null,
                       shouldAbortEarly: batchAbortGuard,
+                      strategy: batchStrategy,
+                      isComplex: batchHasComplex,
                     }).catch((e) => {
                       if (e?.earlyAbortReason) report.tier2.timing.earlyAborts += 1
                       batchErr = e
@@ -5451,6 +5691,7 @@ export function apply(ctx) {
                 }
 
                 let batchWon = false
+                const acceptedBatchItems = []
                 for (const seg of batch) {
                   if (finalizedNums.has(seg.num)) continue
                   const candidates = []
@@ -5458,7 +5699,12 @@ export function apply(ctx) {
                   for (let cIdx = 0; cIdx < parsedMaps.length; cIdx++) {
                     const rawSeg = parsedMaps[cIdx].get(seg.num)
                     if (!rawSeg) continue
-                    const cleanedSeg = cleanModelText(rawSeg)
+                    const sp = spliceForBatchSeg(seg, rawSeg)
+                    if (!sp.ok) {
+                      lastRejectReason = sp.reason || 'window-splice-failed'
+                      continue
+                    }
+                    const cleanedSeg = sp.text
                     const sc = nBatch > 1
                       ? scoreRewriteCandidate(seg.content, cleanedSeg, guardLevel, { injectedStockCounts, ...guardCtx })
                       : { ...validateTier2Rewrite(seg.content, cleanedSeg, guardLevel, guardCtx), score: 0 }
@@ -5494,34 +5740,60 @@ export function apply(ctx) {
                     if (!mono.improved) {
                       report.tier2.monotonicRejected = (report.tier2.monotonicRejected || 0) + 1
                       recordGainEvent(gainStats, 'monotonic_rejected')
-                      if (String(mono.reason || '').startsWith('immutable-trait-drift:')) {
+                      if (mono.reason === 'literary-flattening') {
+                        report.tier2.flatteningBlocked = (report.tier2.flatteningBlocked || 0) + 1
+                      } else if (String(mono.reason || '').startsWith('immutable-trait-drift:')) {
                         report.tier2.traitDriftBlocked = (report.tier2.traitDriftBlocked || 0) + 1
                         recordGainEvent(gainStats, 'trait_drift_blocked')
                         if (mono.evidence) report.features.evidenceFindings.push(mono.evidence)
+                      }
+                      const isWeakUnlocated = (seg._targetSnippets?.length || 0) === 0
+                        && (seg._locatedSpans?.length || 0) === 0
+                        && !(seg.findings || []).some((k) => P0_PRIORITY_KEYS.has(k))
+                      if (isWeakUnlocated) {
+                        finalizeBatchSegment(seg, seg.content.trim(), { isKeepRaw: true })
+                        continue
                       }
                       finalizeBatchSegment(seg, '', { guardReason: mono.reason || 'monotonic-not-improved' })
                       continue
                     }
                   }
-                  const wantBatchFid = !topCand.isKeepRaw
-                    && cfg.decisionMode !== 'off'
-                    && cfg.decisionMode !== 'pre_only'
-                    && cfg.decisionFidelityGuard !== false
-                    && hanzi(seg.content) >= 24
-                    && topCand.text !== seg.content.trim()
-                    && calcBigramJaccard(seg.content, topCand.text) < 0.55
-                  if (wantBatchFid) {
-                    const fid = await judgeRewriteFidelity({
+                  acceptedBatchItems.push({ seg, topCand })
+                }
+
+                // 推測式並行語意保真裁判（Promise.all 並行 + 句級高重疊免抽檢）
+                const fidCandidates = acceptedBatchItems.filter(({ seg, topCand }) => (
+                  !topCand.isKeepRaw
+                  && cfg.decisionMode !== 'off'
+                  && cfg.decisionMode !== 'pre_only'
+                  && cfg.decisionFidelityGuard !== false
+                  && hanzi(seg.content) >= 24
+                  && topCand.text !== seg.content.trim()
+                  && calcBigramJaccard(seg.content, topCand.text) < 0.55
+                ))
+                const fidMap = new Map()
+                if (fidCandidates.length > 0) {
+                  const fidResults = await judgeBatchRewriteFidelity(
+                    fidCandidates.map(({ seg, topCand }) => ({
+                      seg,
+                      original: seg.content,
+                      rewritten: topCand.text,
+                      strategy: seg._editStrategy || 'full_paragraph',
+                      jaccard: calcBigramJaccard(seg.content, topCand.text),
+                    })),
+                    {
                       tavern: ctx.tavern,
                       gameId,
                       cfg,
                       secretRecord: getDecisionSecretForCfg(cfg),
-                      original: seg.content,
-                      rewritten: topCand.text,
                       timeoutMs: postDecisionTimeoutMs,
                       signal: effectiveSignal,
-                    })
-                    const dj = ensureDecisionJudgeFeature()
+                    }
+                  )
+                  const dj = ensureDecisionJudgeFeature()
+                  for (const fid of fidResults) {
+                    if (fid.skipped) continue
+                    fidMap.set(fid.seg.num, fid)
                     dj.fidelityChecked = (dj.fidelityChecked || 0) + 1
                     dj.fidelityMs = (dj.fidelityMs || 0) + (Number(fid?.ms) || 0)
                     if (!dj.model && fid?.model) {
@@ -5530,18 +5802,21 @@ export function apply(ctx) {
                       dj.model = fid.model
                     }
                     if (fid?.ok) {
-                      if (fid.drifted) {
-                        finalizedNums.add(seg.num)
-                        report.tier2.guardRejected = (report.tier2.guardRejected || 0) + 1
-                        report.tier2.decisionFidelityRejected = (report.tier2.decisionFidelityRejected || 0) + 1
-                        dj.fidelityRejected = (dj.fidelityRejected || 0) + 1
-                        continue
-                      }
-                      dj.fidelityPassed = (dj.fidelityPassed || 0) + 1
+                      if (fid.drifted) dj.fidelityRejected = (dj.fidelityRejected || 0) + 1
+                      else dj.fidelityPassed = (dj.fidelityPassed || 0) + 1
                     } else {
                       dj.fidelityErrors = (dj.fidelityErrors || 0) + 1
                       dj.fidelityLastError = String(fid?.error || 'fidelity-error')
                     }
+                  }
+                }
+                for (const { seg, topCand } of acceptedBatchItems) {
+                  const fid = fidMap.get(seg.num)
+                  if (fid?.ok && fid.drifted) {
+                    finalizedNums.add(seg.num)
+                    report.tier2.guardRejected = (report.tier2.guardRejected || 0) + 1
+                    report.tier2.decisionFidelityRejected = (report.tier2.decisionFidelityRejected || 0) + 1
+                    continue
                   }
                   if (nBatch > 1 && topCand.idx > 0) batchWon = true
                   finalizeBatchSegment(seg, topCand.text, {
@@ -5613,6 +5888,11 @@ export function apply(ctx) {
                 }
               }
             }
+            if (postGatePromise) {
+              const settledPost = await postGatePromise
+              applyPostDecisionTelemetry(settledPost)
+              postGatePromise = null
+            }
             report.tier2.ok = true
             const tTier2End = performance.now()
             report.tier2.timing.tier2Ms = Math.round(tTier2End - tTier2Start)
@@ -5636,10 +5916,21 @@ export function apply(ctx) {
           }))
         }
 
-        // v1.25：改写结果若混进标签先剥掉——保护区只能由原文提供
+        // v1.25 + v1.54.1：改寫結果若混進標籤先剝掉，並執行字形／台灣正體標準與半形標點收尾正規化
+        const postCharFixMode = cfg.charFixes || 'full'
         for (const seg of segs) {
           if (seg.type === 'text' && typeof seg.rewrite === 'string') {
-            seg.rewrite = seg.rewrite.replace(/<\/?[a-zA-Z][^>]{0,80}>/g, '')
+            let nextRewrite = seg.rewrite.replace(/<\/?[a-zA-Z][^>]{0,80}>/g, '')
+            if (postCharFixMode !== 'off') {
+              nextRewrite = applyCharFixes(nextRewrite, {
+                enablePhrases: postCharFixMode === 'full',
+                toScript,
+                englishPolicy,
+                protectedEnglish,
+              }).text
+              if (toScript === 'trad') nextRewrite = normalizeTradVariants(nextRewrite)
+            }
+            seg.rewrite = nextRewrite
           }
         }
         // 跨段「替換不複用」後驗：同一輪裡有多段各自新塞進同一批套詞（如「垂下眼」「扯了扯嘴角」），超過首段的輕病灶退回原文
@@ -6092,6 +6383,13 @@ export function apply(ctx) {
           batchCalls: report.tier2.batchCalls || 0,
           fallbackSingles: report.tier2.fallbackSingles || 0,
           skippedLowSignal: report.tier2.skippedLowSignal || 0,
+          sentenceWindowSegs: report.tier2.sentenceWindowSegs || 0,
+          fullParagraphSegs: report.tier2.fullParagraphSegs || 0,
+          flatteningBlocked: report.tier2.flatteningBlocked || 0,
+          totalPromptChars: report.tier2.timing?.totalPromptChars || 0,
+          totalOutputChars: report.tier2.timing?.totalOutputChars || 0,
+          writeMs: report.tier2.timing?.writeMs || 0,
+          earlyDispatches: report.tier2.timing?.earlyDispatches || 0,
           diffCount: diffs.length,
           modelFamily: modelMeta.family,
           concentration: concentration.score,

@@ -1,7 +1,7 @@
 {
   "name": "dsh-tavern-autoproof",
-  "version": "1.53.0",
-  "description": "澄文-AutoProof-自適應敘事精修與去AI味引擎（v1.53.0：預算防截斷打包與 RRF 範例輪轉、單調不退化門控與反偏差評分、長期教訓與證據鏈、不可變外觀硬鎖、省流戰績與單段精準撤銷）",
+  "version": "1.54.1",
+  "description": "澄文-AutoProof-自適應敘事精修與去AI味引擎（v1.54.0：宿主錨定句級切片隔離、分級思考閥門、中文 Humanizer 與 DSH polish.md 專屬去痕、TTCW 防文采退化門控、slop-forensics 領域名詞豁免冷卻、Flash 正向微對照與推測式並行護欄）",
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.mjs",

@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.54.1
+
+### Bugfix & Telemetry Tuning：實機日誌回饋 4 項精準熱修
+
+- **修復 `parseBatchOutput` 句級切片長度門檻與標記剝除 (`index.mjs`)**：批次尾端 `sentence_window` 切片改依切片原長 `seg._editText`（而非整段 `seg.content`）計算 45% 截斷下限，並補上單段批次 `[N]`／`SEG_N:` 與回顯中繼標頭 `（命中=...）` 剝除，消除句級切片被誤判截斷而觸發 `fallbackSingles` 的問題。
+- **潔淨輪低訊號段免硬改 ＋ 批次保真直留 ＋ 句級規則定位兜底 (`index.mjs`)**：全輪 `concentration <= 0.16` 且單段無定位病灶／無 P0 規則時，直接過濾未定位弱規則（`exact_count` / `soft_*` 等），解決極乾淨輪次（低 AI 濃度場景）`:thinking` 空轉 16.7 秒與序數詞（`第一次／第二次／第三次`）觸發無效 `fallbackSingles` 重試的問題；批次單調品質門控擋回無定位弱段時直接安全保留原文，不再派發多餘單段重試；並為 `planSentenceWindowIsolation()` 補上 `matchSentenceFn` 規則句級兜底。
+- **修復台灣教育部標準正體字表誤轉與 Tier 2 收尾正規化 (`lib/char-fixes.mjs` / `lib/local-rules.mjs` / `index.mjs`)**：移除舊 OpenCC `s2t` 字表中 `"栗":"慄"`、`"峰":"峯"`、`"群":"羣"` 誤轉（修復實機 `栗色→慄色`、`人群→人羣`、`山峰→山峯`），新增 `PHRASE_FIXES` 語境區分（`战栗/不寒而栗→戰慄/不寒而慄`，並自癒 `慄色→栗色`）及港標異體字歸一化（`衆/僞/峯/羣/溼/爲/裏`），並於 Tier 2 寫回前統一套用字形與半形標點收尾。
+- **強化複合場景名詞與滑動截斷雙字冷卻過濾 (`lib/multi-turn-thermostat.mjs`)**：`isStylisticMannerismCandidate()` 與 `sanitizeLegacyHistoryEntries()` 新增複合場地／器物詞（`長廊通道`、`山麓`、`設計圖`、`眼鏡` 等）與跨詞截斷雙字（`然抬`、`臂抬`、`刻抬`、`推眼`）過濾，自動清洗舊存檔。
+
+## 1.54.0
+
+### Feature & Optimization：論文＋高 Star 專案＋中文 Humanizer 生態實證升級（提速 4.5×＋防二次平面化＋五層消融驗證）
+
+- **宿主錨定句級切片隔離 (`lib/sentence-window.mjs` / `index.mjs`)**：依 **Aider Edit Format Benchmark** 與 **CoEdIT (`arXiv:2305.09857`)**，新增引號／括號深度感知分句器 `splitQuoteSafeSentences()`、`planSentenceWindowIsolation()` 與純位移 `.slice()` 原位拼接 `spliceSentenceWindow()`（免疫 `$&`/`$$`/`$1` 替換污染）；長段局部病灶僅送修病灶句窗，乾淨句鎖死宿主記憶體。
+- **任務難度分級思考閥門與 `smart_2` 分桶修復 (`lib/tier2-scheduler.mjs` / `index.mjs`)**：依 **ICML 2025 (`arXiv:2412.21187`)** 與 **`arXiv:2410.21333`**，新增 `tier2ReasoningPolicy`（預設 `'auto_tiered'`）：句級切片與輕段採 `'low'`、結構重組與重試升 `'medium'`，並攔截存檔遺留 `high`/`xhigh` 長思考。修復 `bestOfN: 'smart_2'` 將普通段強升 `nBatch=2` 導致串流早派發歸零的問題，並為複雜對白啟用雙溫直覺採樣 `[0.55, 0.90]`。
+- **中文與繁中 Humanizer 生態 ＋ DSH `polish.md` 專屬去痕 (`lib/local-rules.mjs` / `lib/char-fixes.mjs`)**：整合 **`op7418/Humanizer-zh`**、**`Humanizer-zh-TW`**、**`humanizer.TW`**、**`humanizer-zh-TW-Pro`**、**`speak-human-tw`** 與 DSH 官方小說審稿規範，新增 4 類歐化句殼（`appositive_role_opener` / `euro_passive_suo` / `euro_scope_superlative` / `abstract_noun_suffix` 含物理量詞豁免）、6 類中文敘事病灶（`negative_simile` / `progressive_antithesis` / `counting_triad` / `anatomy_emotion_report` 含醫療豁免 / `speech_aftermath_cliche` / `corporate_buzzword` 含職場商戰豁免）、漢字鄰接半形標點正規化（`...`/`!`/`?` → `……`/`！`/`？`，保護 URL／HTML／小數／英文）及高智商正式語域角色豁免（`isFormalRegisterVoice()`）。
+- **TTCW 防無菌化具象保真門控 (`lib/local-rules.mjs`)**：依 **CHI 2024 TTCW (`arXiv:2309.14556`)** 與 `Humanizer-zh` 防無菌化原則，新增 `extractConcreteSensoryAnchors()` 與 `calcSpecificityRetention()`，於 `evaluateMonotonicImprovement()` 阻斷砍除具象意象或將緊湊修飾詞稀釋成白話長句的改寫（標記 `literary-flattening`）。
+- **Slop-Forensics 領域名詞豁免冷卻 ＋ 2～4 字日系專名閉包 (`lib/multi-turn-thermostat.mjs` / `lib/local-rules.mjs`)**：修復實戰 `burstCooldown` 誤傷（4 字日系／複姓人名、`通訊`、`車內`、`電梯`、`設備`、`進外套內` 等）；載入舊存檔時以 `sanitizeLegacyHistoryEntries()` 無損清洗；互動場景對白率容忍上限放寬至 `86%`；單段實物動作拆句豁免 `dialogue_sandwich`；句法同構改以分句字數向量相似度判定（`arXiv:2407.00211`）。
+- **Flash 正向微對照、CharacterEval 原話兜底與推測式並行護欄 (`lib/multi-turn-thermostat.mjs` / `lib/decision-judge.mjs` / `index.mjs`)**：依 **`arXiv:2503.22395`** 於 Flash 檔位提供 `❌→✅` 正向微對照（保留長期教訓前綴）；新增 `extractFallbackVoicesFromCard()` 0-Token 原話標本兜底與 `interview_question` / `waiting_ending` 結尾分類；雙語境 `0ms` 生成前短路（`input + lastTurnTail + activeCast`，模糊輪 Flash 逾時 `<=950ms`）；必跑多段輪 `judgePostTurnFlavor` 與 Tier 2 並行；`judgeBatchRewriteFidelity()` 改為 `Promise.all` 並行；`<56 KB` 軟收斂淘汰冷會話歷史。
+- **五層零 Bug ＋ 消融驗證**：新增 `tests/invariants-fuzz.test.mjs`（1,200+ 隨機模糊與冪等存檔測試）、`tests/real-log-backtest.test.mjs`（實戰翻車現場回測）、`tests/live-flash-ab-bench.mjs`（可選真機 A/B 腳本），並升級 `tests/corpus-eval.mjs --ablate`（64+ 配對語料逐條消融門檻）與 `tests/tier2-bench.mjs`（實機 `deepseek-v4.1-flash:thinking` 延遲校準基準）。
+
 ## 1.53.0
 
 ### Feature & Optimization：預算防截斷打包、RRF 範例輪轉、單調不退化門控、長期教訓、外觀硬鎖與單段精準撤銷
